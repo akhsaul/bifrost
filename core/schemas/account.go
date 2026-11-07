@@ -160,6 +160,7 @@ type Key struct {
 	CodexKeyConfig         *CodexKeyConfig         `json:"codex_key_config,omitempty"`          // Codex-specific key configuration (OAuth refresh token)
 	ModalKeyConfig         *ModalKeyConfig         `json:"modal_key_config,omitempty"`          // Modal-specific key configuration (per-deployment username/region/model)
 	ZedKeyConfig           *ZedKeyConfig           `json:"zed_key_config,omitempty"`            // Zed-specific key configuration (user_id + access_token blob)
+	CodeBuddyKeyConfig     *CodeBuddyKeyConfig     `json:"codebuddy_key_config,omitempty"`      // CodeBuddy-specific key configuration (OAuth refresh token & user ID)
 	Enabled                *bool                   `json:"enabled,omitempty"`                   // Whether the key is active (default:true)
 	UseForBatchAPI         *bool                   `json:"use_for_batch_api,omitempty"`         // Whether this key can be used for batch API operations (default:false for new keys, migrated keys default to true)
 	UseAnthropicEndpoints  *bool                   `json:"use_anthropic_endpoints,omitempty"`   // Whether to use anthropic endpoints for this key
@@ -1386,6 +1387,20 @@ type ZedKeyConfig struct {
 	AccessToken    SecretVar  `json:"access_token"`              // Raw access_token JSON blob from Zed login, verbatim (required)
 	SystemID       *SecretVar `json:"system_id,omitempty"`       // x-zed-system-id. Empty means DefaultZedSystemID.
 	OrganizationID *SecretVar `json:"organization_id,omitempty"` // Billing org. Empty means auto-resolve from default_organization_id.
+}
+
+// CodeBuddyKeyConfig holds the credential material for a CodeBuddy account.
+//
+// A CodeBuddy key works in two modes, checked in this order by the provider:
+//  1. Key.Value holds a static API key/access token, sent verbatim as "Bearer <value>".
+//  2. CodeBuddyKeyConfig holds the refresh token and user ID from the CLI OAuth flow;
+//     Bifrost exchanges it at https://www.codebuddy.ai/v2/plugin/auth/token/refresh for a
+//     short-lived access token, sent as "Bearer <access_token>".
+type CodeBuddyKeyConfig struct {
+	UserID       SecretVar `json:"user_id,omitempty"`       // CodeBuddy user ID (UUID)
+	RefreshToken SecretVar `json:"refresh_token,omitempty"` // OAuth refresh token from the CLI flow (required in OAuth mode)
+	AccessToken  SecretVar `json:"access_token,omitempty"`  // Initial or cached access token (optional)
+	Email        SecretVar `json:"email,omitempty"`         // User email/nickname (optional, for display and key naming)
 }
 
 // Account defines the interface for managing provider accounts and their configurations.

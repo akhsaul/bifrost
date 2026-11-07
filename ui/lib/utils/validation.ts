@@ -653,6 +653,20 @@ export function hasCodexAccessToken(value: string | { value?: string; ref?: stri
 	return !!value.value?.trim() || !!value.ref?.trim();
 }
 
+// hasCodeBuddyAccessToken reports whether a static CodeBuddy access token is present on a provider key.
+export function hasCodeBuddyAccessToken(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
+// hasCodeBuddyOAuthRefresh reports whether a CodeBuddy OAuth refresh token is present.
+export function hasCodeBuddyOAuthRefresh(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
 // hasCodexOAuthRefresh reports whether a Codex OAuth refresh token is present.
 export function hasCodexOAuthRefresh(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
 	if (!value) return false;

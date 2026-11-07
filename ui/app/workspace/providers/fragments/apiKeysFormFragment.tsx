@@ -22,11 +22,16 @@ import {
 	useStartZedLoginFlowMutation,
 	usePollZedLoginAuthMutation,
 	type ZedLoginChallenge,
+	useStartCodeBuddyOAuthStateMutation,
+	usePollCodeBuddyOAuthTokenMutation,
+	type CodeBuddyOAuthChallenge,
 } from "@/lib/store/apis/providersApi";
 import {
 	hasAntigravityOAuthRefresh,
 	hasClineApiToken,
 	hasClineOAuthRefresh,
+	hasCodeBuddyAccessToken,
+	hasCodeBuddyOAuthRefresh,
 	hasCodexAccessToken,
 	hasCodexOAuthRefresh,
 	hasCopilotApiToken,
@@ -34,7 +39,7 @@ import {
 	isRedacted,
 } from "@/lib/utils/validation";
 import { getErrorMessage } from "@/lib/store/apis/baseApi";
-import { CheckCircle2, Info, Loader2, RefreshCw, Copy, Check } from "lucide-react";
+import { CheckCircle2, Info, Loader2, RefreshCw, Copy, Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Control, UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
@@ -193,6 +198,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const isDatabricks = effectiveProvider === "databricks";
 	const isGithubCopilot = effectiveProvider === "github-copilot";
 	const isCline = effectiveProvider === "cline";
+	const isCodeBuddy = effectiveProvider === "codebuddy";
 	const isCodex = effectiveProvider === "codex";
 	const isZed = effectiveProvider === "zed";
 	const isModal = effectiveProvider === "modal";
@@ -204,6 +210,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	// the refresh token genuinely is optional, and vice versa.
 	const clineOAuthSuffix = hasClineApiToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const clineKeySuffix = hasClineOAuthRefresh(form.watch("key.cline_key_config.refresh_token")) ? "(Optional)" : "";
+	const codebuddyOAuthSuffix = hasCodeBuddyAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
+	const codebuddyKeySuffix = hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token")) ? "(Optional)" : "";
 	const codexOAuthSuffix = hasCodexAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const codexKeySuffix = hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) ? "(Optional)" : "";
 	const isKeylessProvider = isOllama || isSGL;
@@ -230,6 +238,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [sageMakerAuthType, setSageMakerAuthType] = useState<"iam_role" | "explicit" | "api_key">("iam_role");
 	// Auth type state for Cline: 'oauth' or 'manual'
 	const [clineAuthType, setClineAuthType] = useState<"oauth" | "manual">("oauth");
+	// Auth type state for CodeBuddy: 'oauth' or 'manual'
+	const [codebuddyAuthType, setCodebuddyAuthType] = useState<"oauth" | "manual">("oauth");
 	// Auth type state for Codex: 'oauth' or 'manual'
 	const [codexAuthType, setCodexAuthType] = useState<"oauth" | "manual">("oauth");
 	// Auth type state for Zed: 'oauth' or 'manual'
@@ -276,6 +286,18 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [zedCopied, setZedCopied] = useState(false);
 	const zedPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 	const zedPollActive = useRef(false);
+
+	// CodeBuddy OAuth CLI flow state. Bifrost requests state + authUrl, operator approves in browser,
+	// and the UI polls the poll endpoint every 2 seconds until the token is minted.
+	const [startCodeBuddyOAuthState, { isLoading: isStartingCodeBuddyFlow }] = useStartCodeBuddyOAuthStateMutation();
+	const [pollCodeBuddyOAuthToken] = usePollCodeBuddyOAuthTokenMutation();
+	const [codebuddyChallenge, setCodebuddyChallenge] = useState<CodeBuddyOAuthChallenge | null>(null);
+	const [codebuddyPolling, setCodebuddyPolling] = useState(false);
+	const [codebuddyError, setCodebuddyError] = useState<string | null>(null);
+	const [codebuddyExpiresLeft, setCodebuddyExpiresLeft] = useState(0);
+	const [codebuddyCopied, setCodebuddyCopied] = useState(false);
+	const codebuddyPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+	const codebuddyPollActive = useRef(false);
 
 	// Codex OAuth (PKCE browser-login) state. The backend only mints the
 	// authorize URL + PKCE verifier — every OpenAI call runs in the
@@ -353,6 +375,29 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			}
 		}
 	}, [isCline, form, form.formState.defaultValues]);
+
+	// Detect CodeBuddy auth type
+	useEffect(() => {
+		if (form.formState.isDirty) return;
+		if (isCodeBuddy) {
+			const authType = form.getValues("key.codebuddy_key_config._auth_type");
+			if (authType) {
+				setCodebuddyAuthType(authType);
+			} else {
+				const hasManualCreds = Boolean(
+					form.getValues("key.value")?.value ||
+					form.getValues("key.codebuddy_key_config.user_id")?.value,
+				);
+				if (hasManualCreds) {
+					setCodebuddyAuthType("manual");
+					form.setValue("key.codebuddy_key_config._auth_type", "manual");
+				} else {
+					setCodebuddyAuthType("oauth");
+					form.setValue("key.codebuddy_key_config._auth_type", "oauth");
+				}
+			}
+		}
+	}, [isCodeBuddy, form, form.formState.defaultValues]);
 
 	// Detect Codex auth type
 	useEffect(() => {
@@ -658,6 +703,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (clinePollTimer.current) clearInterval(clinePollTimer.current);
 			zedPollActive.current = false;
 			if (zedPollTimer.current) clearInterval(zedPollTimer.current);
+			codebuddyPollActive.current = false;
+			if (codebuddyPollTimer.current) clearInterval(codebuddyPollTimer.current);
 		};
 	}, []);
 
@@ -836,6 +883,80 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 		}
 	};
 
+	const stopCodeBuddyPolling = () => {
+		codebuddyPollActive.current = false;
+		setCodebuddyPolling(false);
+		if (codebuddyPollTimer.current) {
+			clearInterval(codebuddyPollTimer.current);
+			codebuddyPollTimer.current = null;
+		}
+	};
+
+	const handleCodeBuddyConnect = async () => {
+		setCodebuddyError(null);
+		stopCodeBuddyPolling();
+		try {
+			const challenge = await startCodeBuddyOAuthState().unwrap();
+			if (!challenge?.state || !challenge?.auth_url) {
+				throw new Error("No OAuth challenge returned");
+			}
+			setCodebuddyChallenge(challenge);
+			setCodebuddyExpiresLeft(300);
+			window.open(challenge.auth_url, "_blank", "noopener,noreferrer");
+			codebuddyPollActive.current = true;
+			setCodebuddyPolling(true);
+			codebuddyPollTimer.current = setInterval(() => {
+				void pollCodeBuddyOnce(challenge.state);
+			}, 2000);
+		} catch (err: any) {
+			setCodebuddyError(err?.data?.error || err?.message || "Failed to start CodeBuddy OAuth flow");
+		}
+	};
+
+	const pollCodeBuddyOnce = async (state: string) => {
+		if (!codebuddyPollActive.current) return;
+		try {
+			const res = await pollCodeBuddyOAuthToken({ state }).unwrap();
+			if (!codebuddyPollActive.current) return;
+			if (res.status === "success" && res.refresh_token) {
+				stopCodeBuddyPolling();
+				form.setValue("key.codebuddy_key_config.refresh_token", { value: res.refresh_token, ref: "" }, { shouldDirty: true, shouldValidate: true });
+				if (res.access_token) {
+					form.setValue("key.codebuddy_key_config.access_token", { value: res.access_token, ref: "" }, { shouldDirty: true });
+				}
+				if (res.user_id) {
+					form.setValue("key.codebuddy_key_config.user_id", { value: res.user_id, ref: "" }, { shouldDirty: true });
+				}
+				if (res.email) {
+					form.setValue("key.codebuddy_key_config.email", { value: res.email, ref: "" }, { shouldDirty: true });
+				}
+				form.setValue("key.value", { value: "", ref: "" }, { shouldDirty: true });
+				const currentName = form.getValues("key.name");
+				if (!currentName || currentName.startsWith("oauth-codebuddy-") || currentName.startsWith("codebuddy-")) {
+					const displayName = res.email?.trim() || res.user_id || "account";
+					form.setValue("key.name", `oauth-codebuddy-${displayName}`, {
+						shouldDirty: true,
+						shouldValidate: true,
+					});
+				}
+				form.clearErrors("key.value");
+				await form.trigger();
+				setCodebuddyChallenge(null);
+				toast.success(res.email ? `CodeBuddy connected as ${res.email}!` : "CodeBuddy OAuth connected successfully!");
+			}
+			setCodebuddyExpiresLeft((s) => {
+				if (s <= 2) {
+					stopCodeBuddyPolling();
+					setCodebuddyError("The authorization request expired. Start over to get a new one.");
+					return 0;
+				}
+				return s - 2;
+			});
+		} catch (err: any) {
+			if (!codebuddyPollActive.current) return;
+		}
+	};
+
 	// Detect auth type from existing form values when editing
 	useEffect(() => {
 		if (form.formState.isDirty) return;
@@ -1003,7 +1124,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				/>
 			</div>
 			{/* Hide API Key field for providers with dedicated auth tabs */}
-			{!isAzure && !isBedrock && !isBedrockMantle && !isSageMaker && !isVertex && !isAntigravity && !isDatabricks && !isOpenAICompatible && !isGithubCopilot && !isZed && !isCline && !isCodex && (
+			{!isAzure && !isBedrock && !isBedrockMantle && !isSageMaker && !isVertex && !isAntigravity && !isDatabricks && !isOpenAICompatible && !isGithubCopilot && !isZed && !isCline && !isCodex && !isCodeBuddy && (
 				<FormField
 					control={control}
 					name={`key.value`}
@@ -2030,6 +2151,182 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								<FormDescription>Leave blank for the built-in Cline client.</FormDescription>
 								<FormControl>
 									<SecretVarInput data-testid="key-input-cline-client-id" placeholder="client_01K3A541FN8TA3EPPHTD2325AR" {...field} />
+								</FormControl>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				</div>
+			)}
+			{isCodeBuddy && (
+				<div className="space-y-4">
+					<Separator className="my-6" />
+					<div className="space-y-2">
+						<FormLabel>Authentication Method</FormLabel>
+						<Tabs
+							value={codebuddyAuthType}
+							onValueChange={(v) => {
+								const t = v as "oauth" | "manual";
+								setCodebuddyAuthType(t);
+								form.setValue("key.codebuddy_key_config._auth_type", t, { shouldDirty: true });
+							}}
+						>
+							<TabsList className="grid w-full grid-cols-2">
+								<TabsTrigger data-testid="apikey-codebuddy-oauth-tab" value="oauth">
+									CodeBuddy OAuth (Recommended)
+								</TabsTrigger>
+								<TabsTrigger data-testid="apikey-codebuddy-manual-tab" value="manual">
+									Manual Key
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</div>
+
+					{codebuddyAuthType === "oauth" ? (
+						<div className="bg-muted/20 space-y-3 rounded-md border p-4">
+							<div className="flex items-center justify-between gap-2">
+								<div>
+									<div className="text-sm font-semibold">Connect with CodeBuddy (OAuth)</div>
+									<p className="text-muted-foreground text-xs">
+										Approve in your browser; Bifrost automatically exchanges and rotates the tokens. No manual key needed.
+									</p>
+								</div>
+								<Button
+									type="button"
+									variant={codebuddyChallenge || hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token")) ? "outline" : "default"}
+									size="sm"
+									data-testid="codebuddy-oauth-connect-btn"
+									onClick={handleCodeBuddyConnect}
+									disabled={isStartingCodeBuddyFlow || codebuddyPolling}
+								>
+									{isStartingCodeBuddyFlow || codebuddyPolling ? (
+										<Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+									) : (
+										<RefreshCw className="mr-2 h-3.5 w-3.5" />
+									)}
+									{codebuddyPolling
+										? "Waiting for approval…"
+										: hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token"))
+											? "Reconnect"
+											: "Authenticate"}
+								</Button>
+							</div>
+							{codebuddyError && <p className="text-destructive text-xs">{codebuddyError}</p>}
+							{codebuddyChallenge && (
+								<div className="space-y-2 rounded-md border p-3">
+									<div className="flex items-center justify-between gap-2">
+										<span className="text-muted-foreground text-xs">Waiting for browser authorization...</span>
+										<span className="text-muted-foreground text-xs">expires in {codebuddyExpiresLeft}s</span>
+									</div>
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											className="text-xs"
+											data-testid="codebuddy-oauth-open-btn"
+											onClick={() => window.open(codebuddyChallenge.auth_url, "_blank", "noopener,noreferrer")}
+										>
+											<ExternalLink className="mr-2 h-3.5 w-3.5" />
+											Open authorization page
+										</Button>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											className="text-xs"
+											data-testid="codebuddy-oauth-copy-url-btn"
+											onClick={async () => {
+												await navigator.clipboard.writeText(codebuddyChallenge.auth_url);
+												setCodebuddyCopied(true);
+												setTimeout(() => setCodebuddyCopied(false), 2000);
+											}}
+										>
+											{codebuddyCopied ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{codebuddyCopied ? "Copied!" : "Copy URL"}
+										</Button>
+									</div>
+								</div>
+							)}
+							<FormField
+								control={control}
+								name="key.codebuddy_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token {codebuddyOAuthSuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-codebuddy-refresh-token"
+												placeholder="Auto-populated by Authenticate, or paste a CodeBuddy refresh token"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>
+											OAuth refresh token used to mint short-lived CodeBuddy access tokens automatically.
+										</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					) : (
+						<div className="space-y-4">
+							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
+								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+								<p className="text-muted-foreground text-sm">
+									CodeBuddy accepts either credential. Fill in <strong>one</strong> of the two. A <strong>static access token</strong> or
+									paste an <strong>OAuth refresh token</strong> from the CLI flow.
+								</p>
+							</div>
+							<FormField
+								control={control}
+								name="key.value"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Access Token (API Key) {codebuddyKeySuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-codebuddy-access-token"
+												placeholder="access-token or env.CODEBUDDY_ACCESS_TOKEN"
+												type="text"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Static CodeBuddy access token / API key for direct usage.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							<FormField
+								control={control}
+								name="key.codebuddy_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token {codebuddyOAuthSuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-codebuddy-manual-refresh-token"
+												placeholder="refresh-token or env.CODEBUDDY_REFRESH_TOKEN"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Paste an OAuth refresh token from the CLI flow.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					)}
+
+					<FormField
+						control={control}
+						name="key.codebuddy_key_config.user_id"
+						render={({ field }) => (
+							<FormItem>
+								<FormLabel>User ID (Optional)</FormLabel>
+								<FormDescription>Leave blank to auto-detect from the token or profile.</FormDescription>
+								<FormControl>
+									<SecretVarInput data-testid="key-input-codebuddy-user-id" placeholder="e.g. 12345678" {...field} />
 								</FormControl>
 								<FormMessage />
 							</FormItem>

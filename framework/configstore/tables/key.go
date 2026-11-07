@@ -155,6 +155,12 @@ type TableKey struct {
 	CodexAccessToken  *schemas.SecretVar `gorm:"type:text" json:"codex_access_token,omitempty"`
 	CodexAccountID    *schemas.SecretVar `gorm:"type:text" json:"codex_account_id,omitempty"`
 
+	// CodeBuddy config fields (embedded)
+	CodeBuddyUserID       *schemas.SecretVar `gorm:"column:codebuddy_user_id;type:text" json:"codebuddy_user_id,omitempty"`
+	CodeBuddyRefreshToken *schemas.SecretVar `gorm:"column:codebuddy_refresh_token;type:text" json:"codebuddy_refresh_token,omitempty"`
+	CodeBuddyAccessToken  *schemas.SecretVar `gorm:"column:codebuddy_access_token;type:text" json:"codebuddy_access_token,omitempty"`
+	CodeBuddyEmail        *schemas.SecretVar `gorm:"column:codebuddy_email;type:text" json:"codebuddy_email,omitempty"`
+
 	// Modal config fields (embedded)
 	ModalModel         *string            `gorm:"type:varchar(255)" json:"modal_model,omitempty"`
 	ModalEndpointModel *string            `gorm:"type:varchar(255)" json:"modal_endpoint_model,omitempty"`
@@ -188,7 +194,9 @@ type TableKey struct {
 	ClineKeyConfig         *schemas.ClineKeyConfig         `gorm:"-" json:"cline_key_config,omitempty"`
 	CodexKeyConfig         *schemas.CodexKeyConfig         `gorm:"-" json:"codex_key_config,omitempty"`
 	ModalKeyConfig         *schemas.ModalKeyConfig         `gorm:"-" json:"modal_key_config,omitempty"`
-	ZedKeyConfig           *schemas.ZedKeyConfig           `gorm:"-" json:"zed_key_config,omitempty"`}
+	ZedKeyConfig           *schemas.ZedKeyConfig           `gorm:"-" json:"zed_key_config,omitempty"`
+	CodeBuddyKeyConfig     *schemas.CodeBuddyKeyConfig     `gorm:"-" json:"codebuddy_key_config,omitempty"`
+}
 
 // TableName sets the table name for each model
 func (TableKey) TableName() string { return "config_keys" }
@@ -783,6 +791,38 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		k.CodexAccessToken = nil
 		k.CodexAccountID = nil
 	}
+	// CodeBuddy. Every SecretVar is value-copied before assignment
+	if k.CodeBuddyKeyConfig != nil {
+		if k.CodeBuddyKeyConfig.UserID.IsSet() {
+			v := k.CodeBuddyKeyConfig.UserID
+			k.CodeBuddyUserID = &v
+		} else {
+			k.CodeBuddyUserID = nil
+		}
+		if k.CodeBuddyKeyConfig.RefreshToken.IsSet() {
+			v := k.CodeBuddyKeyConfig.RefreshToken
+			k.CodeBuddyRefreshToken = &v
+		} else {
+			k.CodeBuddyRefreshToken = nil
+		}
+		if k.CodeBuddyKeyConfig.AccessToken.IsSet() {
+			v := k.CodeBuddyKeyConfig.AccessToken
+			k.CodeBuddyAccessToken = &v
+		} else {
+			k.CodeBuddyAccessToken = nil
+		}
+		if k.CodeBuddyKeyConfig.Email.IsSet() {
+			v := k.CodeBuddyKeyConfig.Email
+			k.CodeBuddyEmail = &v
+		} else {
+			k.CodeBuddyEmail = nil
+		}
+	} else {
+		k.CodeBuddyUserID = nil
+		k.CodeBuddyRefreshToken = nil
+		k.CodeBuddyAccessToken = nil
+		k.CodeBuddyEmail = nil
+	}
 	// Modal. Model and endpoint_model are plain strings (identifiers, not
 	// secrets); username/region are SecretVars and value-copied per the
 	// invariant above.
@@ -1065,6 +1105,19 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		if err := encryptSecretVarPtr(&k.CodexAccountID); err != nil {
 			return fmt.Errorf("failed to encrypt codex account id: %w", err)
 		}
+		// CodeBuddy
+		if err := encryptSecretVarPtr(&k.CodeBuddyUserID); err != nil {
+			return fmt.Errorf("failed to encrypt codebuddy user id: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.CodeBuddyRefreshToken); err != nil {
+			return fmt.Errorf("failed to encrypt codebuddy refresh token: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.CodeBuddyAccessToken); err != nil {
+			return fmt.Errorf("failed to encrypt codebuddy access token: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.CodeBuddyEmail); err != nil {
+			return fmt.Errorf("failed to encrypt codebuddy email: %w", err)
+		}
 		// Modal. Username/region are proxy credentials; model/endpoint_model are
 		// plain identifiers and need no encryption.
 		if err := encryptSecretVarPtr(&k.ModalUsername); err != nil {
@@ -1297,6 +1350,19 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if err := decryptSecretVarPtr(&k.CodexAccountID); err != nil {
 			return fmt.Errorf("failed to decrypt codex account id: %w", err)
+		}
+		// CodeBuddy
+		if err := decryptSecretVarPtr(&k.CodeBuddyUserID); err != nil {
+			return fmt.Errorf("failed to decrypt codebuddy user id: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.CodeBuddyRefreshToken); err != nil {
+			return fmt.Errorf("failed to decrypt codebuddy refresh token: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.CodeBuddyAccessToken); err != nil {
+			return fmt.Errorf("failed to decrypt codebuddy access token: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.CodeBuddyEmail); err != nil {
+			return fmt.Errorf("failed to decrypt codebuddy email: %w", err)
 		}
 		// Modal
 		if err := decryptSecretVarPtr(&k.ModalUsername); err != nil {
@@ -1668,6 +1734,25 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		k.CodexKeyConfig = config
 	} else {
 		k.CodexKeyConfig = nil
+	}
+	// Reconstruct CodeBuddy config if any field is present
+	if k.CodeBuddyUserID != nil || k.CodeBuddyRefreshToken != nil || k.CodeBuddyAccessToken != nil || k.CodeBuddyEmail != nil {
+		config := &schemas.CodeBuddyKeyConfig{}
+		if k.CodeBuddyUserID != nil {
+			config.UserID = *k.CodeBuddyUserID
+		}
+		if k.CodeBuddyRefreshToken != nil {
+			config.RefreshToken = *k.CodeBuddyRefreshToken
+		}
+		if k.CodeBuddyAccessToken != nil {
+			config.AccessToken = *k.CodeBuddyAccessToken
+		}
+		if k.CodeBuddyEmail != nil {
+			config.Email = *k.CodeBuddyEmail
+		}
+		k.CodeBuddyKeyConfig = config
+	} else {
+		k.CodeBuddyKeyConfig = nil
 	}
 	// Reconstruct Zed config if any field is present
 	if k.ZedUserID != nil || k.ZedAccessToken != nil || k.ZedSystemID != nil || k.ZedOrganizationID != nil {

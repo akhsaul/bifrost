@@ -18,6 +18,7 @@ import (
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/antigravity"
 	"github.com/maximhq/bifrost/core/providers/cline"
+	"github.com/maximhq/bifrost/core/providers/codebuddy"
 	"github.com/maximhq/bifrost/core/providers/codex"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/providers/zed"
@@ -321,6 +322,9 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	// Cline OAuth (WorkOS device flow) helper endpoints
 	r.POST("/api/providers/cline/oauth/device", lib.ChainMiddlewares(h.startClineDeviceFlow, middlewares...))
 	r.POST("/api/providers/cline/oauth/poll", lib.ChainMiddlewares(h.pollClineDeviceFlow, middlewares...))
+	// CodeBuddy OAuth helper endpoints
+	r.POST("/api/providers/codebuddy/oauth/state", lib.ChainMiddlewares(h.startCodeBuddyOAuthState, middlewares...))
+	r.POST("/api/providers/codebuddy/oauth/poll", lib.ChainMiddlewares(h.pollCodeBuddyOAuthToken, middlewares...))
 	// Zed browser-login helper endpoints
 	r.POST("/api/providers/zed/oauth/device", lib.ChainMiddlewares(h.startZedLoginFlow, middlewares...))
 	r.POST("/api/providers/zed/oauth/poll", lib.ChainMiddlewares(h.pollZedLoginFlow, middlewares...))
@@ -2367,6 +2371,99 @@ func (h *ProviderHandler) pollClineDeviceFlow(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if result.Status == cline.DevicePollDenied {
+		SendError(ctx, fasthttp.StatusForbidden, result.Message)
+		return
+	}
+
+	data, err := sonic.Marshal(result)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+// codebuddyOAuthBase overrides the CodeBuddy base URL for OAuth helper tests. Empty means production.
+var codebuddyOAuthBase = ""
+
+type codebuddyStatePayload struct {
+	BaseURL string `json:"base_url,omitempty"`
+}
+
+// startCodeBuddyOAuthState handles POST /api/providers/codebuddy/oauth/state.
+func (h *ProviderHandler) startCodeBuddyOAuthState(ctx *fasthttp.RequestCtx) {
+	var payload codebuddyStatePayload
+	if len(ctx.PostBody()) > 0 {
+		_ = sonic.Unmarshal(ctx.PostBody(), &payload)
+	}
+
+	baseURL := codebuddyOAuthBase
+	if baseURL == "" {
+		baseURL = payload.BaseURL
+	}
+
+	challenge, bifrostErr := codebuddy.StartOAuthFlow(ctx, nil, baseURL)
+	if bifrostErr != nil {
+		msg := "Failed to start CodeBuddy OAuth flow"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		status := fasthttp.StatusBadGateway
+		if bifrostErr.StatusCode != nil && *bifrostErr.StatusCode >= 400 && *bifrostErr.StatusCode < 600 {
+			status = *bifrostErr.StatusCode
+		}
+		SendError(ctx, status, msg)
+		return
+	}
+
+	data, err := sonic.Marshal(challenge)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+type codebuddyPollPayload struct {
+	State   string `json:"state"`
+	BaseURL string `json:"base_url,omitempty"`
+}
+
+// pollCodeBuddyOAuthToken handles POST /api/providers/codebuddy/oauth/poll.
+func (h *ProviderHandler) pollCodeBuddyOAuthToken(ctx *fasthttp.RequestCtx) {
+	var payload codebuddyPollPayload
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(payload.State) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "state is required")
+		return
+	}
+
+	baseURL := codebuddyOAuthBase
+	if baseURL == "" {
+		baseURL = payload.BaseURL
+	}
+
+	result, bifrostErr := codebuddy.PollOAuthToken(ctx, nil, payload.State, baseURL)
+	if bifrostErr != nil {
+		msg := "Failed to poll CodeBuddy OAuth token"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		SendError(ctx, fasthttp.StatusBadGateway, msg)
+		return
+	}
+	if result.Status == codebuddy.PollStatusExpired {
+		SendError(ctx, fasthttp.StatusGone, result.Message)
+		return
+	}
+	if result.Status == codebuddy.PollStatusDenied {
 		SendError(ctx, fasthttp.StatusForbidden, result.Message)
 		return
 	}

@@ -239,6 +239,24 @@ export interface ZedLoginChallenge {
 	expires_in: number;
 }
 
+export interface CodeBuddyOAuthChallenge {
+	state: string;
+	auth_url: string;
+}
+
+export interface CodeBuddyOAuthPollRequest {
+	state: string;
+}
+
+export interface CodeBuddyOAuthPollResponse {
+	status: "pending" | "success";
+	access_token?: string;
+	refresh_token?: string;
+	expires_in?: number;
+	user_id?: string;
+	email?: string;
+}
+
 export interface ZedLoginPollRequest {
 	session_id: string;
 }
@@ -760,6 +778,21 @@ export const providersApi = baseApi.injectEndpoints({
 			}),
 		}),
 
+		startCodeBuddyOAuthState: builder.mutation<CodeBuddyOAuthChallenge, void>({
+			query: () => ({
+				url: "/providers/codebuddy/oauth/state",
+				method: "POST",
+			}),
+		}),
+
+		pollCodeBuddyOAuthToken: builder.mutation<CodeBuddyOAuthPollResponse, CodeBuddyOAuthPollRequest>({
+			query: (body) => ({
+				url: "/providers/codebuddy/oauth/poll",
+				method: "POST",
+				body,
+			}),
+		}),
+
 		// Active Quota Endpoints
 		getKeyQuota: builder.query<KeyQuotaSummary, { provider: string; key_id: string }>({
 			query: ({ provider, key_id }) => ({
@@ -812,6 +845,8 @@ export const {
 	useExchangeCodexAuthCodeMutation,
 	useStartZedLoginFlowMutation,
 	usePollZedLoginAuthMutation,
+	useStartCodeBuddyOAuthStateMutation,
+	usePollCodeBuddyOAuthTokenMutation,
 	useGetKeyQuotaQuery,
 	useLazyGetKeyQuotaQuery,
 	useGetModelsQuotaQuery,

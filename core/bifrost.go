@@ -33,6 +33,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/cerebras"
 	"github.com/maximhq/bifrost/core/providers/cline"
 	"github.com/maximhq/bifrost/core/providers/cloudflare"
+	"github.com/maximhq/bifrost/core/providers/codebuddy"
 	"github.com/maximhq/bifrost/core/providers/codex"
 	"github.com/maximhq/bifrost/core/providers/cohere"
 	"github.com/maximhq/bifrost/core/providers/databricks"
@@ -5291,6 +5292,8 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 		return cerebras.NewCerebrasProvider(config, bifrost.logger)
 	case schemas.Cline:
 		return cline.NewClineProvider(config, bifrost.logger)
+	case schemas.CodeBuddy:
+		return codebuddy.NewCodeBuddyProvider(config, bifrost.logger)
 	case schemas.Codex:
 		return codex.NewCodexProvider(config, bifrost.logger)
 	case schemas.Zed:

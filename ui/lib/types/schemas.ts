@@ -737,6 +737,38 @@ export const codexKeyConfigSchema = z
 		}
 	});
 
+// codebuddyKeyConfigComplete reports whether the OAuth refresh token is present. It is
+// the check the outer key schema uses to decide whether this block is a real credential.
+export const codebuddyKeyConfigComplete = (data: { refresh_token?: unknown } | undefined): boolean => {
+	if (!data) return false;
+	const d = data as Record<string, { value?: string; ref?: string } | undefined>;
+	return isSecretVarSet(d.refresh_token);
+};
+
+// CodeBuddy key config schema. All fields are optional because the whole block is
+// optional: a static access token in `value` is the other valid auth mode. Once
+// the operator starts filling this block in, the refresh token becomes required.
+export const codebuddyKeyConfigSchema = z
+	.object({
+		_auth_type: z.enum(["oauth", "manual"]).optional(),
+		user_id: secretVarSchema.optional(),
+		refresh_token: secretVarSchema.optional(),
+		access_token: secretVarSchema.optional(),
+		email: secretVarSchema.optional(),
+	})
+	.superRefine((data, ctx) => {
+		const started =
+			isSecretVarSet(data.user_id) ||
+			isSecretVarSet(data.refresh_token) ||
+			isSecretVarSet(data.access_token) ||
+			isSecretVarSet(data.email);
+		if (!started) return;
+
+		if (!isSecretVarSet(data.refresh_token)) {
+			ctx.addIssue({ code: "custom", path: ["refresh_token"], message: "Required when using OAuth" });
+		}
+	});
+
 // zedKeyConfigComplete reports whether a Zed login pair is present. It is
 // the check the outer key schema uses to decide whether this block is a real
 // credential: Zed has no top-level API key — the LLM token is minted from
@@ -960,6 +992,7 @@ export const modelProviderKeySchema = z
 		databricks_key_config: databricksKeyConfigSchema.optional(),
 		github_copilot_key_config: githubCopilotKeyConfigSchema.optional(),
 		cline_key_config: clineKeyConfigSchema.optional(),
+		codebuddy_key_config: codebuddyKeyConfigSchema.optional(),
 		codex_key_config: codexKeyConfigSchema.optional(),
 		zed_key_config: zedKeyConfigSchema.optional(),
 		modal_key_config: modalKeyConfigSchema.optional(),
@@ -1012,6 +1045,10 @@ export const modelProviderKeySchema = z
 			}
 			// Cline authenticates from its OAuth refresh token when no static API key is given.
 			if (clineKeyConfigComplete(data.cline_key_config)) {
+				return true;
+			}
+			// CodeBuddy authenticates from its OAuth refresh token when no static access token is given.
+			if (codebuddyKeyConfigComplete(data.codebuddy_key_config)) {
 				return true;
 			}
 			// Codex authenticates from its OAuth refresh token when no static access token is given.

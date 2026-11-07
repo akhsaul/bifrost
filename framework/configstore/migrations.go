@@ -589,6 +589,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_video_token_pricing_column"}, run: migrationAddVideoTokenPricingColumn},
 	{IDs: []string{"add_voice_live_pricing_columns"}, run: migrationAddVoiceLivePricingColumns},
 	{IDs: []string{"add_codex_key_config_columns"}, run: migrationAddCodexKeyConfigColumns},
+	{IDs: []string{"add_codebuddy_key_config_columns"}, run: migrationAddCodeBuddyKeyConfigColumns},
 	{IDs: []string{"cleanup_antigravity_oauth_keys"}, run: migrationCleanupAntigravityOAuthKeys},
 }
 
@@ -14509,6 +14510,45 @@ func migrationAddCodexKeyConfigColumns(ctx context.Context, db *gorm.DB, logger 
 // nothing to undo.
 func rollbackCodexKeyConfigColumns(*gorm.DB) error {
 	return fmt.Errorf("add_codex_key_config_columns is non-rollbackable: dropping the codex_* columns would permanently delete every stored OAuth refresh token, which OpenAI cannot re-supply and must be re-obtained through the interactive PKCE flow; the columns are additive and older binaries safely ignore them")
+}
+
+// codebuddyKeyConfigColumns are the CodeBuddy OAuth credential columns on the key table.
+var codebuddyKeyConfigColumns = []string{
+	"codebuddy_user_id",
+	"codebuddy_refresh_token",
+	"codebuddy_access_token",
+	"codebuddy_email",
+}
+
+// migrationAddCodeBuddyKeyConfigColumns adds the CodeBuddy OAuth credential columns to the key table.
+func migrationAddCodeBuddyKeyConfigColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_codebuddy_key_config_columns"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, column := range codebuddyKeyConfigColumns {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableKey{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: rollbackCodeBuddyKeyConfigColumns,
+	}})
+
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", migrationName, err)
+	}
+	return nil
+}
+
+// rollbackCodeBuddyKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
+func rollbackCodeBuddyKeyConfigColumns(*gorm.DB) error {
+	return fmt.Errorf("add_codebuddy_key_config_columns is non-rollbackable: dropping the codebuddy_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
 }
 
 // migrationCleanupAntigravityOAuthKeys removes legacy duplicate value and access_token

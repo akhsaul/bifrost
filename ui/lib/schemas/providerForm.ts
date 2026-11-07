@@ -5,6 +5,8 @@ import {
 	antigravityKeyConfigSchema,
 	clineKeyConfigComplete,
 	clineKeyConfigSchema,
+	codebuddyKeyConfigComplete,
+	codebuddyKeyConfigSchema,
 	githubCopilotKeyConfigComplete,
 	githubCopilotKeyConfigSchema,
 	oauthKeyConfigComplete,
@@ -311,6 +313,7 @@ const KeySchema = z.object({
 	replicate_key_config: ReplicateKeyConfigSchema.optional(),
 	github_copilot_key_config: githubCopilotKeyConfigSchema.optional(),
 	cline_key_config: clineKeyConfigSchema.optional(),
+	codebuddy_key_config: codebuddyKeyConfigSchema.optional(),
 	codex_key_config: CodexLoginKeyConfigSchema,
 	antigravity_key_config: antigravityKeyConfigSchema.optional(),
 	zed_key_config: ZedLoginKeyConfigSchema,
@@ -427,6 +430,14 @@ export const ProviderFormSchema = z
 						ctx.addIssue({
 							code: z.ZodIssueCode.custom,
 							message: "Set a Cline API key, or fill in the OAuth refresh token",
+							path: ["keys", index, "value"],
+						});
+					}
+				} else if (effectiveProviderType === "codebuddy") {
+					if (!key.value.trim() && !codebuddyKeyConfigComplete(key.codebuddy_key_config)) {
+						ctx.addIssue({
+							code: z.ZodIssueCode.custom,
+							message: "Set a CodeBuddy access token, or fill in the OAuth refresh token",
 							path: ["keys", index, "value"],
 						});
 					}

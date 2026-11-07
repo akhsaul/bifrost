@@ -1770,9 +1770,6 @@ func TestSelectKeyForProviderRequestType_AdditionalModels(t *testing.T) {
 		}
 	})
 }
-		}
-	})
-}
 
 // Test key rotation in executeRequestWithRetries on rate-limit errors
 func TestExecuteRequestWithRetries_KeyRotation(t *testing.T) {

@@ -878,6 +878,26 @@ func (h *ProviderHandler) mergeUpdatedKey(oldRawKey, updateKey schemas.Key) (sch
 			}
 		}
 	}
+	if mergedKey.CodeBuddyKeyConfig != nil {
+		var old *schemas.CodeBuddyKeyConfig
+		if oldRawKey.CodeBuddyKeyConfig != nil {
+			old = oldRawKey.CodeBuddyKeyConfig
+		}
+		for _, field := range []struct {
+			name    string
+			updated *schemas.SecretVar
+			stored  *schemas.SecretVar
+		}{
+			{"user_id", &mergedKey.CodeBuddyKeyConfig.UserID, codebuddyFieldOrNil(old, func(c *schemas.CodeBuddyKeyConfig) *schemas.SecretVar { return &c.UserID })},
+			{"refresh_token", &mergedKey.CodeBuddyKeyConfig.RefreshToken, codebuddyFieldOrNil(old, func(c *schemas.CodeBuddyKeyConfig) *schemas.SecretVar { return &c.RefreshToken })},
+			{"access_token", &mergedKey.CodeBuddyKeyConfig.AccessToken, codebuddyFieldOrNil(old, func(c *schemas.CodeBuddyKeyConfig) *schemas.SecretVar { return &c.AccessToken })},
+			{"email", &mergedKey.CodeBuddyKeyConfig.Email, codebuddyFieldOrNil(old, func(c *schemas.CodeBuddyKeyConfig) *schemas.SecretVar { return &c.Email })},
+		} {
+			if err := preserve(field.updated, field.stored, "codebuddy_key_config."+field.name); err != nil {
+				return schemas.Key{}, err
+			}
+		}
+	}
 	if mergedKey.ZedKeyConfig != nil {
 		var old *schemas.ZedKeyConfig
 		if oldRawKey.ZedKeyConfig != nil {
@@ -1027,6 +1047,14 @@ func codexFieldOrNil(config *schemas.CodexKeyConfig, pick func(*schemas.CodexKey
 
 // zedFieldOrNil is fieldOrNil for Zed key configs.
 func zedFieldOrNil(config *schemas.ZedKeyConfig, pick func(*schemas.ZedKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
+	if config == nil {
+		return nil
+	}
+	return pick(config)
+}
+
+// codebuddyFieldOrNil is fieldOrNil for CodeBuddy key configs.
+func codebuddyFieldOrNil(config *schemas.CodeBuddyKeyConfig, pick func(*schemas.CodeBuddyKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
 	if config == nil {
 		return nil
 	}
@@ -1314,6 +1342,19 @@ func validateProviderKeyURL(provider schemas.ModelProvider, key schemas.Key) err
 		}
 		if !key.CodexKeyConfig.RefreshToken.IsSet() {
 			return fmt.Errorf("codex_key_config.refresh_token is required for Codex keys")
+		}
+	case schemas.CodeBuddy:
+		if key.CodeBuddyKeyConfig == nil {
+			if key.Value.IsSet() {
+				return nil
+			}
+			return fmt.Errorf("codebuddy_key_config is required for CodeBuddy keys without a value")
+		}
+		if !key.CodeBuddyKeyConfig.RefreshToken.IsSet() {
+			if key.Value.IsSet() {
+				return nil
+			}
+			return fmt.Errorf("codebuddy_key_config.refresh_token is required for CodeBuddy keys")
 		}
 	case schemas.Zed:
 		// A Zed key always carries zed_key_config: the user login cannot live

@@ -469,6 +469,22 @@ export const DefaultCodexKeyConfig: CodexKeyConfig = {
 	account_id: { value: "", ref: "" },
 } as const satisfies Required<CodexKeyConfig>;
 
+// CodeBuddyKeyConfig matching Go's schemas.CodeBuddyKeyConfig
+export interface CodeBuddyKeyConfig {
+	user_id?: SecretVar;
+	refresh_token?: SecretVar;
+	access_token?: SecretVar;
+	email?: SecretVar;
+}
+
+// Default CodeBuddyKeyConfig
+export const DefaultCodeBuddyKeyConfig: CodeBuddyKeyConfig = {
+	user_id: { value: "", ref: "" },
+	refresh_token: { value: "", ref: "" },
+	access_token: { value: "", ref: "" },
+	email: { value: "", ref: "" },
+} as const satisfies Required<CodeBuddyKeyConfig>;
+
 // Key structure matching Go's schemas.Key
 export interface ModelProviderKey {
 	id: string;
@@ -495,6 +511,7 @@ export interface ModelProviderKey {
 	databricks_key_config?: DatabricksKeyConfig;
 	github_copilot_key_config?: GithubCopilotKeyConfig;
 	cline_key_config?: ClineKeyConfig;
+	codebuddy_key_config?: CodeBuddyKeyConfig;
 	codex_key_config?: CodexKeyConfig;
 	cloudflare_key_config?: CloudflareKeyConfig;
 	oauth_key_config?: OAuthKeyConfig;

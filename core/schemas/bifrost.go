@@ -106,6 +106,7 @@ const (
 	Codex           ModelProvider = "codex"
 	Zed             ModelProvider = "zed"
 	JinaAI          ModelProvider = "jina-ai"
+	CodeBuddy       ModelProvider = "codebuddy"
 )
 
 // SupportedBaseProviders is the list of base providers allowed for custom providers.
@@ -179,6 +180,7 @@ var StandardProviders = []ModelProvider{
 	Codex,
 	Zed,
 	JinaAI,
+	CodeBuddy,
 }
 
 // RequestType represents the type of request being made to a provider.

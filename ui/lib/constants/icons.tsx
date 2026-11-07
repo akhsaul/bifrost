@@ -212,6 +212,29 @@ export const ProviderIcons = {
 			/>
 		);
 	},
+	codebuddy: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+			>
+				<rect width="24" height="24" rx="6" fill="#2563EB" />
+				<path
+					d="M7 9L10 12L7 15M17 9L14 12L17 15"
+					stroke="white"
+					strokeWidth="2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+				<circle cx="12" cy="12" r="1.5" fill="#38BDF8" />
+			</svg>
+		);
+	},
 	codex: ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 		return (

@@ -2180,6 +2180,7 @@ func mergeProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbKeys 
 					GithubCopilotKeyConfig: dbKey.GithubCopilotKeyConfig,
 					ClineKeyConfig:         dbKey.ClineKeyConfig,
 					CodexKeyConfig:         dbKey.CodexKeyConfig,
+					CodeBuddyKeyConfig:     dbKey.CodeBuddyKeyConfig,
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
@@ -2278,6 +2279,7 @@ func reconcileProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbK
 					GithubCopilotKeyConfig: dbKey.GithubCopilotKeyConfig,
 					ClineKeyConfig:         dbKey.ClineKeyConfig,
 					CodexKeyConfig:         dbKey.CodexKeyConfig,
+					CodeBuddyKeyConfig:     dbKey.CodeBuddyKeyConfig,
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
@@ -9255,6 +9257,14 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 			key.CodexKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
 		}
 	}
+	if provider == schemas.CodeBuddy && key.CodeBuddyKeyConfig != nil {
+		if updates.RefreshToken != "" {
+			key.CodeBuddyKeyConfig.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+		}
+		if updates.AccessToken != "" {
+			key.CodeBuddyKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+		}
+	}
 
 	updatedConfig := existingConfig
 	updatedConfig.Keys = append([]schemas.Key(nil), existingConfig.Keys...)
@@ -9485,6 +9495,14 @@ func (c *Config) GetAllKeys() ([]configstoreTables.TableKey, error) {
 				cfg.RefreshToken = *cfg.RefreshToken.Redacted()
 				cfg.AccessToken = *cfg.AccessToken.Redacted()
 				configStoreKey.CodexKeyConfig = &cfg
+			}
+			if key.CodeBuddyKeyConfig != nil {
+				cfg := *key.CodeBuddyKeyConfig // safe copy
+				cfg.UserID = *cfg.UserID.Redacted()
+				cfg.RefreshToken = *cfg.RefreshToken.Redacted()
+				cfg.AccessToken = *cfg.AccessToken.Redacted()
+				cfg.Email = *cfg.Email.Redacted()
+				configStoreKey.CodeBuddyKeyConfig = &cfg
 			}
 			if key.ModalKeyConfig != nil {
 				cfg := *key.ModalKeyConfig // safe copy

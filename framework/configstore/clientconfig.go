@@ -1002,6 +1002,14 @@ func (p *ProviderConfig) Redacted() *ProviderConfig {
 				AccountID:    key.CodexKeyConfig.AccountID,
 			}
 		}
+		if key.CodeBuddyKeyConfig != nil {
+			redactedConfig.Keys[i].CodeBuddyKeyConfig = &schemas.CodeBuddyKeyConfig{
+				UserID:       key.CodeBuddyKeyConfig.UserID,
+				RefreshToken: *key.CodeBuddyKeyConfig.RefreshToken.Redacted(),
+				AccessToken:  *key.CodeBuddyKeyConfig.AccessToken.Redacted(),
+				Email:        key.CodeBuddyKeyConfig.Email,
+			}
+		}
 		if key.ModalKeyConfig != nil {
 			// Username/region are proxy credentials and redacted; model forms are
 			// plain identifiers and surfaced as-is.
@@ -1434,6 +1442,14 @@ func generateKeyHash(key schemas.Key, aliases []byte) (string, error) {
 	// Hash CodexKeyConfig
 	if key.CodexKeyConfig != nil {
 		data, err := sonic.Marshal(key.CodexKeyConfig)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+	// Hash CodeBuddyKeyConfig
+	if key.CodeBuddyKeyConfig != nil {
+		data, err := sonic.Marshal(key.CodeBuddyKeyConfig)
 		if err != nil {
 			return "", err
 		}
