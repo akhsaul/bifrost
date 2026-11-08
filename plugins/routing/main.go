@@ -122,7 +122,7 @@ type RoutingPlugin struct {
 	// classification text is forwarded as it always was.
 	guardrailEvaluator atomic.Pointer[schemas.GuardrailTextEvaluator]
 
-	decisionRequestExecutor  atomic.Pointer[DecisionRequestExecutor]
+	decisionRequestExecutor atomic.Pointer[DecisionRequestExecutor]
 }
 
 // Init initializes and returns a routing plugin instance.

@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/fasthttp/router"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/plugins/guardrails"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
-	"github.com/fasthttp/router"
 	"github.com/valyala/fasthttp"
 )
 

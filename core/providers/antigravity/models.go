@@ -341,5 +341,3 @@ func FetchAvailableModelsFromAPI(
 
 	return models, nil
 }
-
-

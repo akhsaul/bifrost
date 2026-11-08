@@ -824,6 +824,9 @@
         },
         "zed": {
           "$ref": "#/$defs/provider_with_zed_config"
+        },
+        "qoder": {
+          "$ref": "#/$defs/provider"
         }
       },
       "additionalProperties": true
@@ -14685,7 +14688,8 @@
             "wafer",
             "cloudflare",
             "typesafe",
-            "jina-ai"
+            "jina-ai",
+            "qoder"
           ],
           "description": "Base provider type to extend"
         },

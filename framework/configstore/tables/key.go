@@ -104,14 +104,13 @@ type TableKey struct {
 	// Cloudflare config fields (embedded)
 	CloudflareAccountID *schemas.SecretVar `gorm:"type:text" json:"cloudflare_account_id,omitempty"`
 
-
 	// Antigravity config fields (embedded)
-	AntigravityProjectID     *schemas.SecretVar `gorm:"type:text" json:"antigravity_project_id,omitempty"`
-	AntigravityRefreshToken  *schemas.SecretVar `gorm:"type:text" json:"antigravity_refresh_token,omitempty"`
-	AntigravityAccessToken   *schemas.SecretVar `gorm:"-" json:"antigravity_access_token,omitempty"`
-	AntigravityClientID      *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_id,omitempty"`
-	AntigravityClientSecret  *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_secret,omitempty"`
-	AntigravityClientProfile *string            `gorm:"type:varchar(50)" json:"antigravity_client_profile,omitempty"`	// Databricks config fields (embedded)
+	AntigravityProjectID         *schemas.SecretVar `gorm:"type:text" json:"antigravity_project_id,omitempty"`
+	AntigravityRefreshToken      *schemas.SecretVar `gorm:"type:text" json:"antigravity_refresh_token,omitempty"`
+	AntigravityAccessToken       *schemas.SecretVar `gorm:"-" json:"antigravity_access_token,omitempty"`
+	AntigravityClientID          *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_id,omitempty"`
+	AntigravityClientSecret      *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_secret,omitempty"`
+	AntigravityClientProfile     *string            `gorm:"type:varchar(50)" json:"antigravity_client_profile,omitempty"` // Databricks config fields (embedded)
 	DatabricksWorkspaceURL       *schemas.SecretVar `gorm:"type:text" json:"databricks_workspace_url,omitempty"`
 	DatabricksClientID           *schemas.SecretVar `gorm:"type:text" json:"databricks_client_id,omitempty"`
 	DatabricksClientSecret       *schemas.SecretVar `gorm:"type:text" json:"databricks_client_secret,omitempty"`
@@ -627,7 +626,6 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 	} else {
 		k.CloudflareAccountID = nil
 	}
-
 
 	if k.AntigravityKeyConfig != nil {
 		if k.AntigravityKeyConfig.ProjectID != nil && k.AntigravityKeyConfig.ProjectID.IsSet() {

@@ -17,13 +17,13 @@ import (
 
 type dummyTestLogger struct{}
 
-func (dummyTestLogger) Debug(string, ...any)                                  {}
-func (dummyTestLogger) Info(string, ...any)                                   {}
-func (dummyTestLogger) Warn(string, ...any)                                   {}
-func (dummyTestLogger) Error(string, ...any)                                  {}
-func (dummyTestLogger) Fatal(string, ...any)                                  {}
-func (dummyTestLogger) SetLevel(schemas.LogLevel)                             {}
-func (dummyTestLogger) SetOutputType(schemas.LoggerOutputType)                 {}
+func (dummyTestLogger) Debug(string, ...any)                   {}
+func (dummyTestLogger) Info(string, ...any)                    {}
+func (dummyTestLogger) Warn(string, ...any)                    {}
+func (dummyTestLogger) Error(string, ...any)                   {}
+func (dummyTestLogger) Fatal(string, ...any)                   {}
+func (dummyTestLogger) SetLevel(schemas.LogLevel)              {}
+func (dummyTestLogger) SetOutputType(schemas.LoggerOutputType) {}
 func (dummyTestLogger) LogHTTPRequest(schemas.LogLevel, string) schemas.LogEventBuilder {
 	return schemas.NoopLogEvent
 }

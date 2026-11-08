@@ -3,14 +3,14 @@ package jinaai
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"testing"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
 )
 
 func TestEmbedding_SingleTextAndPrefixStripping(t *testing.T) {

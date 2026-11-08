@@ -77,7 +77,6 @@ type CachedToken struct {
 	ProjectID   string
 }
 
-
 var UseNewOAuthMethod = true
 
 var (
@@ -248,7 +247,7 @@ func FetchUserQuotaSummary(
 	req.SetRequestURI(targetURL)
 	req.Header.SetContentType("application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer " + accessToken)
+	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", GetUserAgent(profile))
 	req.SetBody(bodyBytes)
 
@@ -728,7 +727,7 @@ func BuildAntigravityAuthURLPKCE(redirectURI, state string) (string, string, str
 	if redirectURI != "" {
 		params.Set("redirect_uri", redirectURI)
 	}
-	
+
 	scopes := []string{
 		"https://www.googleapis.com/auth/cloud-platform",
 		"https://www.googleapis.com/auth/userinfo.email",
@@ -738,7 +737,7 @@ func BuildAntigravityAuthURLPKCE(redirectURI, state string) (string, string, str
 		"https://www.googleapis.com/auth/aicode",
 		"openid",
 	}
-	
+
 	if state == "" {
 		state = generateRandomState()
 	}
@@ -749,7 +748,7 @@ func BuildAntigravityAuthURLPKCE(redirectURI, state string) (string, string, str
 	params.Set("code_challenge", challenge)
 	params.Set("code_challenge_method", "S256")
 	StorePendingCodeVerifier(state, verifier)
-	
+
 	params.Set("scope", strings.Join(scopes, " "))
 	params.Set("access_type", "offline")
 	params.Set("prompt", "consent")

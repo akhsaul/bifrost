@@ -137,7 +137,6 @@ func TestIsRequestTypeAllowed(t *testing.T) {
 	if pluginPlural.isRequestTypeAllowed("chat_completion") {
 		t.Error("expected chat_completion to NOT be allowed")
 	}
-	}
 }
 
 func TestUnmarshalJSON_TTLFormats(t *testing.T) {

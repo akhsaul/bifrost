@@ -129,7 +129,7 @@ type ClientConfig struct {
 	AsyncJobResultTTL                       int                                   `json:"async_job_result_ttl"`                          // Default TTL for async job results in seconds (default: 3600 = 1 hour)
 	RequiredHeaders                         []string                              `json:"required_headers,omitempty"`                    // Headers that must be present on every request (case-insensitive)
 	LoggingHeaders                          []string                              `json:"logging_headers,omitempty"`                     // Headers to capture in log metadata
-	RedactSensitiveHeaders                  []string                              `json:"redact_sensitive_headers,omitempty"`          // Outgoing headers whose values are redacted in logs
+	RedactSensitiveHeaders                  []string                              `json:"redact_sensitive_headers,omitempty"`            // Outgoing headers whose values are redacted in logs
 	WhitelistedRoutes                       []string                              `json:"whitelisted_routes,omitempty"`                  // Routes that bypass auth middleware
 	HideDeletedVirtualKeysInFilters         bool                                  `json:"hide_deleted_virtual_keys_in_filters"`          // Hide deleted virtual keys from logs/MCP filter data
 	DeleteExpiredVirtualKeys                bool                                  `json:"delete_expired_virtual_keys"`                   // Delete expired virtual keys by default; a key's delete_after_expire overrides this

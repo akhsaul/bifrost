@@ -162,12 +162,12 @@ func (t *TargetModelItem) UnmarshalJSON(data []byte) error {
 }
 
 type RoutingTarget struct {
-	Provider      *string           `json:"provider,omitempty"` // nil = use incoming provider
-	Model         *string           `json:"model,omitempty"`    // nil = use incoming model
-	Models        []TargetModelItem `json:"models,omitempty"`   // optional multi-model with explicit priorities (group_adaptive)
-	KeyID         *string           `json:"key_id,omitempty"`   // nil = no key pin
-	Weight        float64           `json:"weight"`             // probability weight (weighted/adaptive/group_adaptive); must be > 0
-	Priority      *int              `json:"priority,omitempty"` // integer rank >= 1 (lower = higher precedence) for the "priority" strategy
+	Provider      *string           `json:"provider,omitempty"`        // nil = use incoming provider
+	Model         *string           `json:"model,omitempty"`           // nil = use incoming model
+	Models        []TargetModelItem `json:"models,omitempty"`          // optional multi-model with explicit priorities (group_adaptive)
+	KeyID         *string           `json:"key_id,omitempty"`          // nil = no key pin
+	Weight        float64           `json:"weight"`                    // probability weight (weighted/adaptive/group_adaptive); must be > 0
+	Priority      *int              `json:"priority,omitempty"`        // integer rank >= 1 (lower = higher precedence) for the "priority" strategy
 	TTFTTimeoutMs *int              `json:"ttft_timeout_ms,omitempty"` // nil or 0 = no TTFT deadline
 }
 

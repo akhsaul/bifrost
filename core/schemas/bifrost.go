@@ -107,6 +107,7 @@ const (
 	Zed             ModelProvider = "zed"
 	JinaAI          ModelProvider = "jina-ai"
 	CodeBuddy       ModelProvider = "codebuddy"
+	Qoder           ModelProvider = "qoder"
 )
 
 // SupportedBaseProviders is the list of base providers allowed for custom providers.
@@ -181,6 +182,7 @@ var StandardProviders = []ModelProvider{
 	Zed,
 	JinaAI,
 	CodeBuddy,
+	Qoder,
 }
 
 // RequestType represents the type of request being made to a provider.
@@ -2147,8 +2149,8 @@ type BifrostResponseExtraFields struct {
 type RoutingInfo struct {
 	// What actually handled this attempt
 	Provider ModelProvider `json:"provider,omitempty"`
-	Model    string        `json:"model,omitempty"` // model name passed to this attempt's key
-	Key      string        `json:"key,omitempty"`   // KeyName of the key used
+	Model    string        `json:"model,omitempty"`  // model name passed to this attempt's key
+	Key      string        `json:"key,omitempty"`    // KeyName of the key used
 	KeyID    string        `json:"key_id,omitempty"` // ID of the key used
 
 	// Populated only when Model matched an entry in this key's Aliases map

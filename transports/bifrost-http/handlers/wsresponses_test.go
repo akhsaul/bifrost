@@ -59,7 +59,7 @@ func (s testWSHandlerStore) GetMCPHeaderCombinedAllowlist() schemas.WhiteList {
 }
 
 func (s testWSHandlerStore) ShouldAllowPerRequestStorageOverride() bool      { return false }
-func (s testWSHandlerStore) ShouldContentLoggingOnError() bool              { return false }
+func (s testWSHandlerStore) ShouldContentLoggingOnError() bool               { return false }
 func (s testWSHandlerStore) ShouldAllowPerRequestRawOverride() bool          { return false }
 func (s testWSHandlerStore) ShouldAllowDirectKeys() bool                     { return s.allowDirectKeys }
 func (s testWSHandlerStore) ShouldSendExtraFieldsInHeaders() bool            { return false }

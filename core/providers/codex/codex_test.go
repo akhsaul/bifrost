@@ -373,7 +373,7 @@ func testJWTWithExpAndPlan(t *testing.T, exp int64, accountID, planType string) 
 		authMap["chatgpt_plan_type"] = planType
 	}
 	payload, err := json.Marshal(map[string]interface{}{
-		"exp": exp,
+		"exp":                         exp,
 		"https://api.openai.com/auth": authMap,
 	})
 	if err != nil {
@@ -468,4 +468,3 @@ func TestCodexListModels_UsesPlanFromJWT(t *testing.T) {
 		t.Errorf("expected model ID 'codex/gpt-6-luna', got %s", resp.Data[0].ID)
 	}
 }
-

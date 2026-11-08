@@ -2675,4 +2675,3 @@ func (h *ProviderHandler) getModelsQuota(ctx *fasthttp.RequestCtx) {
 	ctx.SetStatusCode(fasthttp.StatusOK)
 	ctx.SetBody(data)
 }
-

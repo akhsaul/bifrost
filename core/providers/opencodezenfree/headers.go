@@ -216,12 +216,14 @@ func ResolveSessionID(ctx *schemas.BifrostContext, configExtraHeaders map[string
 
 // ResolveProjectID resolves x-opencode-project:
 // 1. Context/config extra headers (x-opencode-project and common client variants):
-//    - Used directly if provided by the client.
+//   - Used directly if provided by the client.
+//
 // 2. Working directory from system prompt:
-//    - Parses "working directory: <dir>\n" or "<env>Working directory: <dir></env>".
-//    - If found and not "?", hashed via SHA-1.
+//   - Parses "working directory: <dir>\n" or "<env>Working directory: <dir></env>".
+//   - If found and not "?", hashed via SHA-1.
+//
 // 3. Fallback:
-//    - SHA-1 of "global": "9dc20b006142d921ea0474629eab5930bc3cea00".
+//   - SHA-1 of "global": "9dc20b006142d921ea0474629eab5930bc3cea00".
 //
 // NOTE: Bifrost operates at the gateway layer and never invokes external executables (such as git).
 func ResolveProjectID(ctx *schemas.BifrostContext, configExtraHeaders map[string]schemas.SecretVar, systemPrompts ...string) string {

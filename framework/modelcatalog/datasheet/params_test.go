@@ -278,5 +278,3 @@ func TestLoadModelCapabilities_CarriesServerSideModel(t *testing.T) {
 		t.Fatalf("ServerSideModel = %+v, want deepseek-flash", caps)
 	}
 }
-	}
-}

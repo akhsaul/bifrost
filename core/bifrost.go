@@ -62,6 +62,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/parasail"
 	"github.com/maximhq/bifrost/core/providers/perplexity"
 	"github.com/maximhq/bifrost/core/providers/poolside"
+	"github.com/maximhq/bifrost/core/providers/qoder"
 	"github.com/maximhq/bifrost/core/providers/replicate"
 	"github.com/maximhq/bifrost/core/providers/runware"
 	"github.com/maximhq/bifrost/core/providers/runway"
@@ -5294,6 +5295,8 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 		return cline.NewClineProvider(config, bifrost.logger)
 	case schemas.CodeBuddy:
 		return codebuddy.NewCodeBuddyProvider(config, bifrost.logger)
+	case schemas.Qoder:
+		return qoder.NewQoderProvider(config, bifrost.logger)
 	case schemas.Codex:
 		return codex.NewCodexProvider(config, bifrost.logger)
 	case schemas.Zed:

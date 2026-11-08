@@ -263,7 +263,7 @@ func (cp *ChatParameters) UnmarshalJSON(data []byte) error {
 		ReasoningEffort    *string `json:"reasoning_effort"` // only for input
 		ReasoningMaxTokens *int    `json:"reasoning_max_tokens"`
 		ReasoningDisplay   *string `json:"reasoning_display"`
-	Summary   *string `json:"summary,omitempty"`    // Reasoning output summary style: "auto" | "brief" | "detailed" (provider-specific)
+		Summary            *string `json:"summary,omitempty"` // Reasoning output summary style: "auto" | "brief" | "detailed" (provider-specific)
 	}
 
 	aux.Alias = (*Alias)(cp)

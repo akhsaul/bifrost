@@ -27,7 +27,7 @@ func loadGuardrailsConfig(ctx context.Context, config *Config, configData *Confi
 			}
 		}
 	}
-	
+
 	// Fallback to file config if db load fails/not found, or if file is source of truth?
 	// Wait, for guardrails, do we support file config? We did map it in ConfigData.
 	// So we can do that.

@@ -315,10 +315,10 @@ func (p *TestGovernancePlugin) createShortCircuit(toolName, message string) *sch
 
 // TestModifyRequestPlugin modifies MCP requests in PreHook
 type TestModifyRequestPlugin struct {
-	mu                 sync.RWMutex
-	argumentModifier   func(string) string
-	toolNameModifier   func(string) string
-	shouldModify       bool
+	mu               sync.RWMutex
+	argumentModifier func(string) string
+	toolNameModifier func(string) string
+	shouldModify     bool
 }
 
 // NewTestModifyRequestPlugin creates a new test modify request plugin

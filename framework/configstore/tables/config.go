@@ -139,4 +139,3 @@ type TableGovernanceConfig struct {
 
 // TableName sets the table name for each model
 func (TableGovernanceConfig) TableName() string { return "governance_config" }
-

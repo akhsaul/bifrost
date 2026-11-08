@@ -641,4 +641,3 @@ func TestDebugClineReqConversion(t *testing.T) {
 		t.Errorf("expected reasoning effort 'low', got %#v", chatReq.Params.Reasoning)
 	}
 }
-
