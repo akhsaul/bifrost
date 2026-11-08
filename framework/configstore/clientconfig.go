@@ -1038,6 +1038,15 @@ func (p *ProviderConfig) Redacted() *ProviderConfig {
 			}
 			redactedConfig.Keys[i].ZedKeyConfig = zedCfg
 		}
+		if key.TraycerKeyConfig != nil {
+			redactedConfig.Keys[i].TraycerKeyConfig = &schemas.TraycerKeyConfig{
+				RefreshToken:   *key.TraycerKeyConfig.RefreshToken.Redacted(),
+				AccessToken:    *key.TraycerKeyConfig.AccessToken.Redacted(),
+				AccountContext: key.TraycerKeyConfig.AccountContext,
+				UserID:         key.TraycerKeyConfig.UserID,
+				Email:          key.TraycerKeyConfig.Email,
+			}
+		}
 	}
 	return &redactedConfig
 }
@@ -1466,6 +1475,14 @@ func generateKeyHash(key schemas.Key, aliases []byte) (string, error) {
 	// Hash ZedKeyConfig
 	if key.ZedKeyConfig != nil {
 		data, err := sonic.Marshal(key.ZedKeyConfig)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+	// Hash TraycerKeyConfig
+	if key.TraycerKeyConfig != nil {
+		data, err := sonic.Marshal(key.TraycerKeyConfig)
 		if err != nil {
 			return "", err
 		}

@@ -5719,6 +5719,58 @@ func TestMigrationAddCodexKeyConfigColumns_NonRollbackable(t *testing.T) {
 		"the account id must survive the refused rollback")
 }
 
+func TestMigrationAddTraycerKeyConfigColumns_NonRollbackable(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	columns := []string{
+		"traycer_refresh_token",
+		"traycer_access_token",
+		"traycer_account_context",
+		"traycer_user_id",
+		"traycer_email",
+	}
+
+	require.NoError(t, db.AutoMigrate(&tables.TableKey{}))
+	for _, column := range columns {
+		require.NoError(t, db.Migrator().DropColumn(&tables.TableKey{}, column))
+	}
+
+	require.NoError(t, migrationAddTraycerKeyConfigColumns(ctx, db, testMigrationLogger))
+	for _, column := range columns {
+		require.True(t, db.Migrator().HasColumn(&tables.TableKey{}, column),
+			"migration should have added %s", column)
+	}
+
+	seed := &tables.TableKey{
+		Name:       "traycer-rollback",
+		ProviderID: 1,
+		Provider:   "traycer",
+		KeyID:      "traycer-rollback-1",
+		TraycerKeyConfig: &schemas.TraycerKeyConfig{
+			RefreshToken: *schemas.NewSecretVar("traycer-refresh-token-value"),
+			UserID:       "usr_123",
+		},
+	}
+	require.NoError(t, db.Create(seed).Error)
+
+	err := rollbackTraycerKeyConfigColumns(db)
+	require.Error(t, err, "rollback must refuse: dropping the columns destroys refresh tokens")
+	assert.Contains(t, err.Error(), "non-rollbackable")
+	for _, column := range columns {
+		assert.True(t, db.Migrator().HasColumn(&tables.TableKey{}, column),
+			"a refused rollback must leave %s intact", column)
+	}
+
+	var got tables.TableKey
+	require.NoError(t, db.Where("key_id = ?", seed.KeyID).First(&got).Error)
+	require.NotNil(t, got.TraycerKeyConfig)
+	assert.Equal(t, "traycer-refresh-token-value", got.TraycerKeyConfig.RefreshToken.GetValue(),
+		"the refresh token must survive the refused rollback")
+	assert.Equal(t, "usr_123", got.TraycerKeyConfig.UserID,
+		"the user id must survive the refused rollback")
+}
+
 // TestMigrationCleanupAntigravityOAuthKeys pins the cleanup that drops the legacy
 // duplicate value and the never-reused access_token from Antigravity OAuth keys,
 // leaving refresh_token and project_id as the only persisted credentials.

@@ -12,6 +12,8 @@ import {
 	oauthKeyConfigComplete,
 	oauthKeyConfigSchema,
 	secretVarSchema,
+	traycerKeyConfigComplete,
+	traycerKeyConfigSchema,
 	zedKeyConfigComplete,
 } from "@/lib/types/schemas";
 import { isValidAliases, isValidVertexAuthCredentials } from "@/lib/utils/validation";
@@ -315,6 +317,7 @@ const KeySchema = z.object({
 	cline_key_config: clineKeyConfigSchema.optional(),
 	codebuddy_key_config: codebuddyKeyConfigSchema.optional(),
 	codex_key_config: CodexLoginKeyConfigSchema,
+	traycer_key_config: traycerKeyConfigSchema.optional(),
 	antigravity_key_config: antigravityKeyConfigSchema.optional(),
 	zed_key_config: ZedLoginKeyConfigSchema,
 	oauth_key_config: oauthKeyConfigSchema.optional(),
@@ -446,6 +449,14 @@ export const ProviderFormSchema = z
 						ctx.addIssue({
 							code: z.ZodIssueCode.custom,
 							message: "Set a Codex access token, or fill in the OAuth refresh token",
+							path: ["keys", index, "value"],
+						});
+					}
+				} else if (effectiveProviderType === "traycer") {
+					if (!key.value.trim() && !traycerKeyConfigComplete(key.traycer_key_config)) {
+						ctx.addIssue({
+							code: z.ZodIssueCode.custom,
+							message: "Set a Traycer access token, or authenticate with the device code flow",
 							path: ["keys", index, "value"],
 						});
 					}

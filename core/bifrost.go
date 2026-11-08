@@ -71,6 +71,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/sgl"
 	"github.com/maximhq/bifrost/core/providers/tokenharbor"
 	"github.com/maximhq/bifrost/core/providers/tokenrouter"
+	"github.com/maximhq/bifrost/core/providers/traycer"
 	"github.com/maximhq/bifrost/core/providers/typesafe"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/providers/vertex"
@@ -5297,6 +5298,8 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 		return codebuddy.NewCodeBuddyProvider(config, bifrost.logger)
 	case schemas.Qoder:
 		return qoder.NewQoderProvider(config, bifrost.logger)
+	case schemas.Traycer:
+		return traycer.NewTraycerProvider(config, bifrost.logger)
 	case schemas.Codex:
 		return codex.NewCodexProvider(config, bifrost.logger)
 	case schemas.Zed:

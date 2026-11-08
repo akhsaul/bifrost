@@ -51,6 +51,7 @@ export const KnownProvidersNames = [
 	"sgl",
 	"tokenharbor",
 	"tokenrouter",
+	"traycer",
 	"typesafe",
 	"vertex",
 	"vllm",
@@ -232,6 +233,7 @@ export const ProviderLabels: Record<ProviderName, string> = {
 	bai: "B.ai",
 	antigravity: "Antigravity",
 	"jina-ai": "Jina AI",
+	traycer: "Traycer",
 } as const;
 
 // Helper function to get provider label, supporting custom providers

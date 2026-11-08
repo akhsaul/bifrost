@@ -278,6 +278,29 @@ export interface ClineDevicePollResponse {
 	message?: string;
 }
 
+export interface TraycerDeviceChallenge {
+	device_code: string;
+	user_code: string;
+	verification_uri: string;
+	verification_uri_complete: string;
+	expires_in: number;
+	interval: number;
+}
+
+export interface TraycerDevicePollRequest {
+	device_code: string;
+	key_name?: string;
+}
+
+export interface TraycerDevicePollResponse {
+	status: "pending" | "success" | "expired" | "denied" | "error";
+	refresh_token?: string;
+	access_token?: string;
+	email?: string;
+	user_id?: string;
+	message?: string;
+}
+
 export interface CodexAuthUrlResponse {
 	auth_url: string;
 	code_verifier: string;
@@ -793,6 +816,22 @@ export const providersApi = baseApi.injectEndpoints({
 			}),
 		}),
 
+		startTraycerDeviceFlow: builder.mutation<TraycerDeviceChallenge, { host_label?: string } | void>({
+			query: (body) => ({
+				url: "/providers/traycer/oauth/device",
+				method: "POST",
+				body: body || {},
+			}),
+		}),
+
+		pollTraycerDeviceAuth: builder.mutation<TraycerDevicePollResponse, TraycerDevicePollRequest>({
+			query: (body) => ({
+				url: "/providers/traycer/oauth/poll",
+				method: "POST",
+				body,
+			}),
+		}),
+
 		// Active Quota Endpoints
 		getKeyQuota: builder.query<KeyQuotaSummary, { provider: string; key_id: string }>({
 			query: ({ provider, key_id }) => ({
@@ -847,6 +886,8 @@ export const {
 	usePollZedLoginAuthMutation,
 	useStartCodeBuddyOAuthStateMutation,
 	usePollCodeBuddyOAuthTokenMutation,
+	useStartTraycerDeviceFlowMutation,
+	usePollTraycerDeviceAuthMutation,
 	useGetKeyQuotaQuery,
 	useLazyGetKeyQuotaQuery,
 	useGetModelsQuotaQuery,

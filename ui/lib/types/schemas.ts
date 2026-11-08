@@ -769,6 +769,37 @@ export const codebuddyKeyConfigSchema = z
 		}
 	});
 
+// traycerKeyConfigComplete reports whether the OAuth refresh token is present.
+export const traycerKeyConfigComplete = (data: { refresh_token?: unknown } | undefined): boolean => {
+	if (!data) return false;
+	const d = data as Record<string, { value?: string; ref?: string } | undefined>;
+	return isSecretVarSet(d.refresh_token);
+};
+
+// Traycer key config schema.
+export const traycerKeyConfigSchema = z
+	.object({
+		_auth_type: z.enum(["oauth", "manual"]).optional(),
+		refresh_token: secretVarSchema.optional(),
+		access_token: secretVarSchema.optional(),
+		account_context: z.string().optional(),
+		user_id: z.string().optional(),
+		email: z.string().optional(),
+	})
+	.superRefine((data, ctx) => {
+		const started =
+			isSecretVarSet(data.refresh_token) ||
+			isSecretVarSet(data.access_token) ||
+			Boolean(data.account_context) ||
+			Boolean(data.user_id) ||
+			Boolean(data.email);
+		if (!started) return;
+
+		if (!isSecretVarSet(data.refresh_token)) {
+			ctx.addIssue({ code: "custom", path: ["refresh_token"], message: "Required when using OAuth" });
+		}
+	});
+
 // zedKeyConfigComplete reports whether a Zed login pair is present. It is
 // the check the outer key schema uses to decide whether this block is a real
 // credential: Zed has no top-level API key — the LLM token is minted from
@@ -994,6 +1025,7 @@ export const modelProviderKeySchema = z
 		cline_key_config: clineKeyConfigSchema.optional(),
 		codebuddy_key_config: codebuddyKeyConfigSchema.optional(),
 		codex_key_config: codexKeyConfigSchema.optional(),
+		traycer_key_config: traycerKeyConfigSchema.optional(),
 		zed_key_config: zedKeyConfigSchema.optional(),
 		modal_key_config: modalKeyConfigSchema.optional(),
 		cloudflare_key_config: cloudflareKeyConfigSchema.optional(),
@@ -1053,6 +1085,10 @@ export const modelProviderKeySchema = z
 			}
 			// Codex authenticates from its OAuth refresh token when no static access token is given.
 			if (codexKeyConfigComplete(data.codex_key_config)) {
+				return true;
+			}
+			// Traycer authenticates from its OAuth refresh token when no static access token is given.
+			if (traycerKeyConfigComplete(data.traycer_key_config)) {
 				return true;
 			}
 			// Zed authenticates from its login pair (user_id + access_token);

@@ -842,6 +842,33 @@ export const ProviderIcons = {
 			</span>
 		);
 	},
+	traycer: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+			>
+				<rect width="24" height="24" rx="6" fill="#7C3AED" />
+				<path
+					d="M12 4L19 8V16L12 20L5 16V8L12 4Z"
+					stroke="white"
+					strokeWidth="1.75"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+				<path
+					d="M12 8L16 10.5V14.5L12 17L8 14.5V10.5L12 8Z"
+					fill="#A78BFA"
+				/>
+				<circle cx="12" cy="12.5" r="1.5" fill="white" />
+			</svg>
+		);
+	},
 	xai: ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 

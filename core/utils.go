@@ -82,7 +82,7 @@ func providerRequiresKey(providerKey schemas.ModelProvider, customConfig *schema
 // Some providers like Vertex and Bedrock have their credentials in additional key configs.
 // Ollama and SGL are keyless (API Key is optional) but use per-key server URLs.
 func CanProviderKeyValueBeEmpty(providerKey schemas.ModelProvider) bool {
-	return providerKey == schemas.Vertex || providerKey == schemas.Bedrock || providerKey == schemas.BedrockMantle || providerKey == schemas.SageMaker || providerKey == schemas.VLLM || providerKey == schemas.Azure || providerKey == schemas.Ollama || providerKey == schemas.SGL || providerKey == schemas.Databricks || providerKey == schemas.OpencodeZenFree || providerKey == schemas.Cline || providerKey == schemas.Codex || providerKey == schemas.GithubCopilot || providerKey == schemas.Antigravity || providerKey == schemas.Zed || providerKey == schemas.CodeBuddy
+	return providerKey == schemas.Vertex || providerKey == schemas.Bedrock || providerKey == schemas.BedrockMantle || providerKey == schemas.SageMaker || providerKey == schemas.VLLM || providerKey == schemas.Azure || providerKey == schemas.Ollama || providerKey == schemas.SGL || providerKey == schemas.Databricks || providerKey == schemas.OpencodeZenFree || providerKey == schemas.Cline || providerKey == schemas.Codex || providerKey == schemas.GithubCopilot || providerKey == schemas.Antigravity || providerKey == schemas.Zed || providerKey == schemas.CodeBuddy || providerKey == schemas.Traycer
 }
 
 // isKeySkippingAllowed gates SkipKeySelection on the provider this attempt resolved to. The flag
@@ -234,6 +234,19 @@ func validateKey(providerKey schemas.ModelProvider, key *schemas.Key) error {
 		if key.CodeBuddyKeyConfig == nil || strings.TrimSpace(key.CodeBuddyKeyConfig.RefreshToken.GetValue()) == "" {
 			return fmt.Errorf("codebuddy_key_config.refresh_token is required when value is not set")
 		}
+	case schemas.Traycer:
+		// Two auth modes, either is sufficient: a static JWT access token in
+		// value, or an OAuth refresh token in traycer_key_config (or credentials
+		// dynamically loaded from environment / ~/.traycer/cli/credentials).
+		if strings.TrimSpace(key.Value.GetValue()) != "" {
+			break
+		}
+		if key.TraycerKeyConfig != nil && strings.TrimSpace(key.TraycerKeyConfig.RefreshToken.GetValue()) != "" {
+			break
+		}
+		// If neither static key nor explicit refresh token is provided, the key can be resolved
+		// at runtime from TRAYCER_API_KEY, TRAYCER_REFRESH_TOKEN, or ~/.traycer/cli/credentials.
+		break
 	case schemas.Modal:
 		// Each Modal key targets exactly one deployment: model is the identifier
 		// sent in the request body, endpoint_model is the host segment baked into

@@ -939,6 +939,29 @@ func (h *ProviderHandler) mergeUpdatedKey(oldRawKey, updateKey schemas.Key) (sch
 			}
 		}
 	}
+	if mergedKey.TraycerKeyConfig != nil {
+		var old *schemas.TraycerKeyConfig
+		if oldRawKey.TraycerKeyConfig != nil {
+			old = oldRawKey.TraycerKeyConfig
+		}
+		for _, field := range []struct {
+			name    string
+			updated *schemas.SecretVar
+			stored  *schemas.SecretVar
+		}{
+			{"refresh_token", &mergedKey.TraycerKeyConfig.RefreshToken, traycerFieldOrNil(old, func(c *schemas.TraycerKeyConfig) *schemas.SecretVar { return &c.RefreshToken })},
+			{"access_token", &mergedKey.TraycerKeyConfig.AccessToken, traycerFieldOrNil(old, func(c *schemas.TraycerKeyConfig) *schemas.SecretVar { return &c.AccessToken })},
+		} {
+			if err := preserve(field.updated, field.stored, "traycer_key_config."+field.name); err != nil {
+				return schemas.Key{}, err
+			}
+		}
+		if mergedKey.TraycerKeyConfig.AccessToken.IsSet() && !mergedKey.Value.IsSet() {
+			mergedKey.Value = mergedKey.TraycerKeyConfig.AccessToken
+		} else if mergedKey.Value.IsSet() && !mergedKey.TraycerKeyConfig.AccessToken.IsSet() {
+			mergedKey.TraycerKeyConfig.AccessToken = mergedKey.Value
+		}
+	}
 
 	mergedKey.ConfigHash = oldRawKey.ConfigHash
 	mergedKey.Status = oldRawKey.Status
@@ -1055,6 +1078,14 @@ func zedFieldOrNil(config *schemas.ZedKeyConfig, pick func(*schemas.ZedKeyConfig
 
 // codebuddyFieldOrNil is fieldOrNil for CodeBuddy key configs.
 func codebuddyFieldOrNil(config *schemas.CodeBuddyKeyConfig, pick func(*schemas.CodeBuddyKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
+	if config == nil {
+		return nil
+	}
+	return pick(config)
+}
+
+// traycerFieldOrNil is fieldOrNil for Traycer key configs.
+func traycerFieldOrNil(config *schemas.TraycerKeyConfig, pick func(*schemas.TraycerKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
 	if config == nil {
 		return nil
 	}
@@ -1355,6 +1386,16 @@ func validateProviderKeyURL(provider schemas.ModelProvider, key schemas.Key) err
 				return nil
 			}
 			return fmt.Errorf("codebuddy_key_config.refresh_token is required for CodeBuddy keys")
+		}
+	case schemas.Traycer:
+		if key.TraycerKeyConfig == nil {
+			if key.Value.IsSet() {
+				return nil
+			}
+			return fmt.Errorf("traycer_key_config is required for Traycer keys without a value")
+		}
+		if !key.TraycerKeyConfig.RefreshToken.IsSet() && !key.TraycerKeyConfig.AccessToken.IsSet() && !key.Value.IsSet() {
+			return fmt.Errorf("traycer_key_config.refresh_token or access token is required for Traycer keys")
 		}
 	case schemas.Zed:
 		// A Zed key always carries zed_key_config: the user login cannot live

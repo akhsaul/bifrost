@@ -25,6 +25,9 @@ import {
 	useStartCodeBuddyOAuthStateMutation,
 	usePollCodeBuddyOAuthTokenMutation,
 	type CodeBuddyOAuthChallenge,
+	useStartTraycerDeviceFlowMutation,
+	usePollTraycerDeviceAuthMutation,
+	type TraycerDeviceChallenge,
 } from "@/lib/store/apis/providersApi";
 import {
 	hasAntigravityOAuthRefresh,
@@ -35,6 +38,8 @@ import {
 	hasCodexAccessToken,
 	hasCodexOAuthRefresh,
 	hasCopilotApiToken,
+	hasTraycerAccessToken,
+	hasTraycerOAuthRefresh,
 	hasZedCredentials,
 	isRedacted,
 } from "@/lib/utils/validation";
@@ -202,6 +207,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const isCodex = effectiveProvider === "codex";
 	const isZed = effectiveProvider === "zed";
 	const isModal = effectiveProvider === "modal";
+	const isTraycer = effectiveProvider === "traycer";
 	// Reactive, so the App-credential labels stay truthful. Once a Copilot token is present
 	// those fields genuinely are optional, and a static "(Required)" would contradict the
 	// section note telling the operator they can leave them blank.
@@ -214,6 +220,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const codebuddyKeySuffix = hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token")) ? "(Optional)" : "";
 	const codexOAuthSuffix = hasCodexAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const codexKeySuffix = hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) ? "(Optional)" : "";
+	const traycerOAuthSuffix = hasTraycerAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
+	const traycerKeySuffix = hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "(Optional)" : "";
 	const isKeylessProvider = isOllama || isSGL;
 	const supportsBatchAPI = BATCH_SUPPORTED_PROVIDERS.includes(effectiveProvider);
 
@@ -244,6 +252,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [codexAuthType, setCodexAuthType] = useState<"oauth" | "manual">("oauth");
 	// Auth type state for Zed: 'oauth' or 'manual'
 	const [zedAuthType, setZedAuthType] = useState<"oauth" | "manual">("oauth");
+	// Auth type state for Traycer: 'oauth' or 'manual'
+	const [traycerAuthType, setTraycerAuthType] = useState<"oauth" | "manual">("oauth");
 	// Pinned OAuth redirect: Google Antigravity OAuth client is registered with
 	// https://antigravity.google/oauth-callback, so auth-url generation and code
 	// exchange must use this URI.
@@ -298,6 +308,18 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [codebuddyCopied, setCodebuddyCopied] = useState(false);
 	const codebuddyPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 	const codebuddyPollActive = useRef(false);
+
+	// Traycer OAuth device flow state. Bifrost requests device code + verification URL,
+	// user approves in browser, and UI polls until the token is minted.
+	const [startTraycerDeviceFlow, { isLoading: isStartingTraycerFlow }] = useStartTraycerDeviceFlowMutation();
+	const [pollTraycerDeviceAuth] = usePollTraycerDeviceAuthMutation();
+	const [traycerChallenge, setTraycerChallenge] = useState<TraycerDeviceChallenge | null>(null);
+	const [traycerPolling, setTraycerPolling] = useState(false);
+	const [traycerError, setTraycerError] = useState<string | null>(null);
+	const [traycerExpiresLeft, setTraycerExpiresLeft] = useState(0);
+	const [traycerCopied, setTraycerCopied] = useState<"url" | "code" | null>(null);
+	const traycerPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+	const traycerPollActive = useRef(false);
 
 	// Codex OAuth (PKCE browser-login) state. The backend only mints the
 	// authorize URL + PKCE verifier — every OpenAI call runs in the
@@ -444,6 +466,30 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			}
 		}
 	}, [isZed, form, form.formState.defaultValues]);
+
+	// Detect Traycer auth type
+	useEffect(() => {
+		if (form.formState.isDirty) return;
+		if (isTraycer) {
+			const authType = form.getValues("key.traycer_key_config._auth_type");
+			if (authType) {
+				setTraycerAuthType(authType);
+			} else {
+				const hasManualCreds = Boolean(
+					form.getValues("key.value") ||
+					form.getValues("key.traycer_key_config.access_token")?.value,
+				);
+				const hasOAuth = Boolean(form.getValues("key.traycer_key_config.refresh_token")?.value);
+				if (hasManualCreds && !hasOAuth) {
+					setTraycerAuthType("manual");
+					form.setValue("key.traycer_key_config._auth_type", "manual");
+				} else {
+					setTraycerAuthType("oauth");
+					form.setValue("key.traycer_key_config._auth_type", "oauth");
+				}
+			}
+		}
+	}, [isTraycer, form, form.formState.defaultValues]);
 
 	const handleGoogleLogin = async () => {
 		setAuthError(null);
@@ -705,6 +751,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (zedPollTimer.current) clearInterval(zedPollTimer.current);
 			codebuddyPollActive.current = false;
 			if (codebuddyPollTimer.current) clearInterval(codebuddyPollTimer.current);
+			traycerPollActive.current = false;
+			if (traycerPollTimer.current) clearInterval(traycerPollTimer.current);
 		};
 	}, []);
 
@@ -957,6 +1005,101 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 		}
 	};
 
+	const stopTraycerPolling = () => {
+		traycerPollActive.current = false;
+		setTraycerPolling(false);
+		if (traycerPollTimer.current) {
+			clearInterval(traycerPollTimer.current);
+			traycerPollTimer.current = null;
+		}
+	};
+
+	const handleTraycerConnect = async () => {
+		setTraycerError(null);
+		stopTraycerPolling();
+		try {
+			const challenge = await startTraycerDeviceFlow().unwrap();
+			if (!challenge?.device_code || !challenge?.verification_uri_complete) {
+				throw new Error("No device challenge returned");
+			}
+			setTraycerChallenge(challenge);
+			setTraycerExpiresLeft(challenge.expires_in || 900);
+			window.open(challenge.verification_uri_complete, "_blank", "noopener,noreferrer");
+			traycerPollActive.current = true;
+			setTraycerPolling(true);
+			traycerPollTimer.current = setInterval(() => {
+				void pollTraycerOnce(challenge.device_code);
+			}, (challenge.interval || 5) * 1000);
+		} catch (err: any) {
+			setTraycerError(err?.data?.error || err?.message || "Failed to start Traycer device flow");
+		}
+	};
+
+	const pollTraycerOnce = async (deviceCode: string) => {
+		if (!traycerPollActive.current) return;
+		try {
+			const res = await pollTraycerDeviceAuth({ device_code: deviceCode }).unwrap();
+			if (!traycerPollActive.current) return;
+			const accessToken = res.access_token || (res as any).token;
+			const refreshToken = res.refresh_token || (res as any).refreshToken;
+			const email = res.email || (res as any).user?.email;
+			const userId = res.user_id || (res as any).user?.id;
+
+			if (res.status === "success" && (refreshToken || accessToken)) {
+				stopTraycerPolling();
+				if (refreshToken) {
+					form.setValue("key.traycer_key_config.refresh_token", { value: refreshToken, ref: "" }, { shouldDirty: true, shouldValidate: true });
+				}
+				if (accessToken) {
+					form.setValue("key.traycer_key_config.access_token", { value: accessToken, ref: "" }, { shouldDirty: true });
+					form.setValue("key.value", { value: accessToken, ref: "" }, { shouldDirty: true });
+				}
+				if (userId) {
+					form.setValue("key.traycer_key_config.user_id", userId, { shouldDirty: true });
+				}
+				if (email) {
+					form.setValue("key.traycer_key_config.email", email, { shouldDirty: true });
+				}
+				const currentName = form.getValues("key.name");
+				if (!currentName || currentName.startsWith("oauth-traycer-") || currentName.startsWith("traycer-")) {
+					const displayName = email?.trim() || userId || "account";
+					form.setValue("key.name", `oauth-traycer-${displayName}`, {
+						shouldDirty: true,
+						shouldValidate: true,
+					});
+				}
+				form.clearErrors("key.value");
+				await form.trigger();
+				setTraycerChallenge(null);
+				toast.success(email ? `Traycer connected as ${email}!` : "Traycer OAuth connected successfully!");
+			} else if (res.status === "expired" || res.status === "denied" || res.status === "error") {
+				stopTraycerPolling();
+				setTraycerError(res.message || `Device flow ${res.status}. Start over to get a new code.`);
+			}
+			setTraycerExpiresLeft((s) => {
+				if (s <= 5) {
+					stopTraycerPolling();
+					setTraycerError("The device code expired. Start over to get a new one.");
+					return 0;
+				}
+				return s - 5;
+			});
+		} catch (err: any) {
+			if (!traycerPollActive.current) return;
+		}
+	};
+
+	const handleTraycerCopy = async (kind: "url" | "code") => {
+		if (!traycerChallenge) return;
+		try {
+			await navigator.clipboard.writeText(kind === "url" ? traycerChallenge.verification_uri_complete : traycerChallenge.user_code);
+			setTraycerCopied(kind);
+			setTimeout(() => setTraycerCopied(null), 2500);
+		} catch {
+			toast.error("Failed to copy to clipboard");
+		}
+	};
+
 	// Detect auth type from existing form values when editing
 	useEffect(() => {
 		if (form.formState.isDirty) return;
@@ -1124,7 +1267,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				/>
 			</div>
 			{/* Hide API Key field for providers with dedicated auth tabs */}
-			{!isAzure && !isBedrock && !isBedrockMantle && !isSageMaker && !isVertex && !isAntigravity && !isDatabricks && !isOpenAICompatible && !isGithubCopilot && !isZed && !isCline && !isCodex && !isCodeBuddy && (
+			{!isAzure && !isBedrock && !isBedrockMantle && !isSageMaker && !isVertex && !isAntigravity && !isDatabricks && !isOpenAICompatible && !isGithubCopilot && !isZed && !isCline && !isCodex && !isCodeBuddy && !isTraycer && (
 				<FormField
 					control={control}
 					name={`key.value`}
@@ -2754,6 +2897,194 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								<FormDescription>Leave blank to use the default_organization_id from Zed.</FormDescription>
 								<FormControl>
 									<SecretVarInput data-testid="key-input-zed-organization-id" placeholder="org_***" {...field} />
+								</FormControl>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				</div>
+			)}
+			{isTraycer && (
+				<div className="space-y-4">
+					<Separator className="my-6" />
+					<div className="space-y-2">
+						<FormLabel>Authentication Method</FormLabel>
+						<Tabs
+							value={traycerAuthType}
+							onValueChange={(v) => {
+								const t = v as "oauth" | "manual";
+								setTraycerAuthType(t);
+								form.setValue("key.traycer_key_config._auth_type", t, { shouldDirty: true });
+							}}
+						>
+							<TabsList className="grid w-full grid-cols-2">
+								<TabsTrigger data-testid="apikey-traycer-oauth-tab" value="oauth">
+									Traycer OAuth (Recommended)
+								</TabsTrigger>
+								<TabsTrigger data-testid="apikey-traycer-manual-tab" value="manual">
+									Manual Token
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</div>
+
+					{traycerAuthType === "oauth" ? (
+						<div className="bg-muted/20 space-y-3 rounded-md border p-4">
+							<div className="flex items-center justify-between gap-2">
+								<div>
+									<div className="text-sm font-semibold">Connect with Traycer (OAuth)</div>
+									<p className="text-muted-foreground text-xs">
+										Approve in your browser; Bifrost automatically retrieves and manages the access and refresh tokens.
+									</p>
+								</div>
+								<Button
+									type="button"
+									variant={traycerChallenge || hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "outline" : "default"}
+									size="sm"
+									data-testid="traycer-oauth-connect-btn"
+									onClick={handleTraycerConnect}
+									disabled={isStartingTraycerFlow || traycerPolling}
+								>
+									{isStartingTraycerFlow || traycerPolling ? (
+										<Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+									) : (
+										<RefreshCw className="mr-2 h-3.5 w-3.5" />
+									)}
+									{traycerPolling
+										? "Waiting for approval…"
+										: hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token"))
+											? "Reconnect"
+											: "Authenticate"}
+								</Button>
+							</div>
+							{traycerError && <p className="text-destructive text-xs">{traycerError}</p>}
+							{traycerChallenge && (
+								<div className="space-y-2 rounded-md border p-3">
+									<div className="flex items-center justify-between gap-2">
+										<span className="text-xs font-medium">
+											User code:{" "}
+											<span data-testid="traycer-oauth-user-code" className="font-mono text-sm">
+												{traycerChallenge.user_code}
+											</span>
+										</span>
+										<span className="text-muted-foreground text-xs">expires in {traycerExpiresLeft}s</span>
+									</div>
+									<div className="flex flex-wrap gap-2">
+										<Button type="button" variant="outline" size="sm" className="text-xs" asChild>
+											<a
+												href={traycerChallenge.verification_uri_complete}
+												target="_blank"
+												rel="noopener noreferrer"
+												data-testid="traycer-oauth-open-tab-btn"
+											>
+												Open approval tab
+											</a>
+										</Button>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											className="text-xs"
+											data-testid="traycer-oauth-copy-url-btn"
+											onClick={() => void handleTraycerCopy("url")}
+										>
+											{traycerCopied === "url" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{traycerCopied === "url" ? "Copied!" : "Copy URL"}
+										</Button>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											className="text-xs"
+											data-testid="traycer-oauth-copy-code-btn"
+											onClick={() => void handleTraycerCopy("code")}
+										>
+											{traycerCopied === "code" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{traycerCopied === "code" ? "Copied!" : "Copy code"}
+										</Button>
+									</div>
+									{traycerPolling && <p className="text-muted-foreground text-xs">Checking approval every 5 seconds…</p>}
+								</div>
+							)}
+							<FormField
+								control={control}
+								name="key.traycer_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token {traycerOAuthSuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-traycer-refresh-token"
+												placeholder="Auto-populated by Authenticate, or paste a Traycer refresh token"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>
+											OAuth refresh token used to mint short-lived Traycer access tokens automatically.
+										</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					) : (
+						<div className="space-y-4">
+							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
+								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+								<p className="text-muted-foreground text-sm">
+									Traycer accepts a <strong>static Bearer access token</strong> or an <strong>OAuth refresh token</strong>.
+									Fill in at least one credential.
+								</p>
+							</div>
+							<FormField
+								control={control}
+								name="key.value"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Access Token (API Key) {traycerKeySuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-traycer-access-token"
+												placeholder="Traycer Bearer access token or env.TRAYCER_API_KEY"
+												type="text"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Static Traycer access token for direct API calls.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							<FormField
+								control={control}
+								name="key.traycer_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token (Optional)</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-traycer-manual-refresh-token"
+												placeholder="refresh-token or env.TRAYCER_REFRESH_TOKEN"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Optional refresh token used to renew expired access tokens.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					)}
+
+					<FormField
+						control={control}
+						name="key.traycer_key_config.account_context"
+						render={({ field }) => (
+							<FormItem>
+								<FormLabel>Account Context (Optional)</FormLabel>
+								<FormDescription>Account context header sent to Traycer (defaults to PERSONAL).</FormDescription>
+								<FormControl>
+									<Input data-testid="key-input-traycer-account-context" placeholder="PERSONAL" {...field} />
 								</FormControl>
 								<FormMessage />
 							</FormItem>

@@ -161,6 +161,7 @@ type Key struct {
 	ModalKeyConfig         *ModalKeyConfig         `json:"modal_key_config,omitempty"`          // Modal-specific key configuration (per-deployment username/region/model)
 	ZedKeyConfig           *ZedKeyConfig           `json:"zed_key_config,omitempty"`            // Zed-specific key configuration (user_id + access_token blob)
 	CodeBuddyKeyConfig     *CodeBuddyKeyConfig     `json:"codebuddy_key_config,omitempty"`      // CodeBuddy-specific key configuration (OAuth refresh token & user ID)
+	TraycerKeyConfig       *TraycerKeyConfig       `json:"traycer_key_config,omitempty"`        // Traycer-specific key configuration (OAuth refresh token)
 	Enabled                *bool                   `json:"enabled,omitempty"`                   // Whether the key is active (default:true)
 	UseForBatchAPI         *bool                   `json:"use_for_batch_api,omitempty"`         // Whether this key can be used for batch API operations (default:false for new keys, migrated keys default to true)
 	UseAnthropicEndpoints  *bool                   `json:"use_anthropic_endpoints,omitempty"`   // Whether to use anthropic endpoints for this key
@@ -1401,6 +1402,21 @@ type CodeBuddyKeyConfig struct {
 	RefreshToken SecretVar `json:"refresh_token,omitempty"` // OAuth refresh token from the CLI flow (required in OAuth mode)
 	AccessToken  SecretVar `json:"access_token,omitempty"`  // Initial or cached access token (optional)
 	Email        SecretVar `json:"email,omitempty"`         // User email/nickname (optional, for display and key naming)
+}
+
+// TraycerKeyConfig holds the credential material for a Traycer account.
+//
+// A Traycer key works in two modes, checked in this order by the provider:
+//  1. Key.Value holds a static JWT access token, sent verbatim as "Bearer <value>".
+//  2. TraycerKeyConfig holds the refresh token from the device-code login flow;
+//     Bifrost exchanges it at https://authn.traycer.ai/api/v3/auth/refresh for a
+//     short-lived access token, sent as "Bearer <access_token>".
+type TraycerKeyConfig struct {
+	RefreshToken   SecretVar `json:"refresh_token,omitempty"`   // OAuth refresh token from the device authorization flow
+	AccessToken    SecretVar `json:"access_token,omitempty"`    // Initial or cached access token (optional)
+	AccountContext string    `json:"account_context,omitempty"` // x-traycer-account-context header value (defaults to "PERSONAL")
+	UserID         string    `json:"user_id,omitempty"`         // Traycer user ID (optional)
+	Email          string    `json:"email,omitempty"`           // User email (optional, for display and key naming)
 }
 
 // Account defines the interface for managing provider accounts and their configurations.

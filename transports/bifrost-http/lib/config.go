@@ -2183,6 +2183,7 @@ func mergeProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbKeys 
 					CodeBuddyKeyConfig:     dbKey.CodeBuddyKeyConfig,
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
+					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
 					Enabled:                dbKey.Enabled,
@@ -2282,6 +2283,7 @@ func reconcileProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbK
 					CodeBuddyKeyConfig:     dbKey.CodeBuddyKeyConfig,
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
+					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
 					Enabled:                dbKey.Enabled,
@@ -9265,6 +9267,14 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 			key.CodeBuddyKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
 		}
 	}
+	if provider == schemas.Traycer && key.TraycerKeyConfig != nil {
+		if updates.RefreshToken != "" {
+			key.TraycerKeyConfig.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+		}
+		if updates.AccessToken != "" {
+			key.TraycerKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+		}
+	}
 
 	updatedConfig := existingConfig
 	updatedConfig.Keys = append([]schemas.Key(nil), existingConfig.Keys...)
@@ -9523,6 +9533,12 @@ func (c *Config) GetAllKeys() ([]configstoreTables.TableKey, error) {
 					cfg.OrganizationID = cfg.OrganizationID.Redacted()
 				}
 				configStoreKey.ZedKeyConfig = &cfg
+			}
+			if key.TraycerKeyConfig != nil {
+				cfg := *key.TraycerKeyConfig // safe copy
+				cfg.RefreshToken = *cfg.RefreshToken.Redacted()
+				cfg.AccessToken = *cfg.AccessToken.Redacted()
+				configStoreKey.TraycerKeyConfig = &cfg
 			}
 			keys = append(keys, configStoreKey)
 		}

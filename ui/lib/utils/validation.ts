@@ -674,6 +674,20 @@ export function hasCodexOAuthRefresh(value: string | { value?: string; ref?: str
 	return !!value.value?.trim() || !!value.ref?.trim();
 }
 
+// hasTraycerAccessToken reports whether a static Traycer access token is present on a provider key.
+export function hasTraycerAccessToken(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
+// hasTraycerOAuthRefresh reports whether a Traycer OAuth refresh token is present.
+export function hasTraycerOAuthRefresh(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
 // hasZedCredentials reports whether a Zed user_id/access_token pair is present.
 export function hasZedCredentials(
 	userId: string | { value?: string; ref?: string; type?: string } | null | undefined,

@@ -485,6 +485,24 @@ export const DefaultCodeBuddyKeyConfig: CodeBuddyKeyConfig = {
 	email: { value: "", ref: "" },
 } as const satisfies Required<CodeBuddyKeyConfig>;
 
+// TraycerKeyConfig matching Go's schemas.TraycerKeyConfig
+export interface TraycerKeyConfig {
+	refresh_token?: SecretVar;
+	access_token?: SecretVar;
+	account_context?: string;
+	user_id?: string;
+	email?: string;
+}
+
+// Default TraycerKeyConfig
+export const DefaultTraycerKeyConfig: TraycerKeyConfig = {
+	refresh_token: { value: "", ref: "" },
+	access_token: { value: "", ref: "" },
+	account_context: "PERSONAL",
+	user_id: "",
+	email: "",
+} as const satisfies Required<TraycerKeyConfig>;
+
 // Key structure matching Go's schemas.Key
 export interface ModelProviderKey {
 	id: string;
@@ -513,6 +531,7 @@ export interface ModelProviderKey {
 	cline_key_config?: ClineKeyConfig;
 	codebuddy_key_config?: CodeBuddyKeyConfig;
 	codex_key_config?: CodexKeyConfig;
+	traycer_key_config?: TraycerKeyConfig;
 	cloudflare_key_config?: CloudflareKeyConfig;
 	oauth_key_config?: OAuthKeyConfig;
 	config_hash?: string; // Present when config is synced from config.json

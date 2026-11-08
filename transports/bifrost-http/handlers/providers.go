@@ -20,6 +20,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/cline"
 	"github.com/maximhq/bifrost/core/providers/codebuddy"
 	"github.com/maximhq/bifrost/core/providers/codex"
+	"github.com/maximhq/bifrost/core/providers/traycer"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/providers/zed"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -331,6 +332,9 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	// Codex OAuth (PKCE browser-login) helper endpoints
 	r.GET("/api/providers/codex/oauth/auth-url", lib.ChainMiddlewares(h.getCodexAuthURL, middlewares...))
 	r.POST("/api/providers/codex/oauth/exchange", lib.ChainMiddlewares(h.exchangeCodexAuthCode, middlewares...))
+	// Traycer device-code login helper endpoints
+	r.POST("/api/providers/traycer/oauth/device", lib.ChainMiddlewares(h.startTraycerDeviceFlow, middlewares...))
+	r.POST("/api/providers/traycer/oauth/poll", lib.ChainMiddlewares(h.pollTraycerDeviceFlow, middlewares...))
 	// Quota Information endpoints
 	r.GET("/api/providers/{provider}/keys/{key_id}/quota", lib.ChainMiddlewares(h.getKeyQuota, middlewares...))
 	r.GET("/api/providers/{provider}/keys/{key_id}/models-quota", lib.ChainMiddlewares(h.getModelsQuota, middlewares...))
@@ -2371,6 +2375,92 @@ func (h *ProviderHandler) pollClineDeviceFlow(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if result.Status == cline.DevicePollDenied {
+		SendError(ctx, fasthttp.StatusForbidden, result.Message)
+		return
+	}
+
+	data, err := sonic.Marshal(result)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+type traycerDevicePayload struct {
+	ClientID  string `json:"client_id,omitempty"`
+	HostLabel string `json:"host_label,omitempty"`
+}
+
+var traycerOAuthAuthnBase = ""
+
+// startTraycerDeviceFlow handles POST /api/providers/traycer/oauth/device.
+func (h *ProviderHandler) startTraycerDeviceFlow(ctx *fasthttp.RequestCtx) {
+	var payload traycerDevicePayload
+	if len(ctx.PostBody()) > 0 {
+		if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+			return
+		}
+	}
+
+	challenge, bifrostErr := traycer.StartDeviceAuth(ctx, traycer.DeviceFlowClient(), payload.ClientID, payload.HostLabel, traycerOAuthAuthnBase)
+	if bifrostErr != nil {
+		msg := "Failed to start Traycer device flow"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		status := fasthttp.StatusBadGateway
+		if bifrostErr.StatusCode != nil && *bifrostErr.StatusCode >= 400 && *bifrostErr.StatusCode < 600 {
+			status = *bifrostErr.StatusCode
+		}
+		SendError(ctx, status, msg)
+		return
+	}
+
+	data, err := sonic.Marshal(challenge)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+type traycerDevicePollPayload struct {
+	DeviceCode string `json:"device_code"`
+	ClientID   string `json:"client_id,omitempty"`
+}
+
+// pollTraycerDeviceFlow handles POST /api/providers/traycer/oauth/poll.
+func (h *ProviderHandler) pollTraycerDeviceFlow(ctx *fasthttp.RequestCtx) {
+	var payload traycerDevicePollPayload
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(payload.DeviceCode) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "device_code is required")
+		return
+	}
+
+	result, bifrostErr := traycer.PollDeviceAuth(ctx, traycer.DeviceFlowClient(), payload.ClientID, payload.DeviceCode, traycerOAuthAuthnBase)
+	if bifrostErr != nil {
+		msg := "Failed to poll Traycer device flow"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		SendError(ctx, fasthttp.StatusBadGateway, msg)
+		return
+	}
+	if result.Status == traycer.DevicePollExpired {
+		SendError(ctx, fasthttp.StatusGone, result.Message)
+		return
+	}
+	if result.Status == traycer.DevicePollDenied {
 		SendError(ctx, fasthttp.StatusForbidden, result.Message)
 		return
 	}

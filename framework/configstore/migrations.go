@@ -591,6 +591,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_codex_key_config_columns"}, run: migrationAddCodexKeyConfigColumns},
 	{IDs: []string{"add_codebuddy_key_config_columns"}, run: migrationAddCodeBuddyKeyConfigColumns},
 	{IDs: []string{"cleanup_antigravity_oauth_keys"}, run: migrationCleanupAntigravityOAuthKeys},
+	{IDs: []string{"add_traycer_key_config_columns"}, run: migrationAddTraycerKeyConfigColumns},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -14550,6 +14551,46 @@ func migrationAddCodeBuddyKeyConfigColumns(ctx context.Context, db *gorm.DB, log
 // rollbackCodeBuddyKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
 func rollbackCodeBuddyKeyConfigColumns(*gorm.DB) error {
 	return fmt.Errorf("add_codebuddy_key_config_columns is non-rollbackable: dropping the codebuddy_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
+}
+
+// traycerKeyConfigColumns are the Traycer OAuth credential columns on the key table.
+var traycerKeyConfigColumns = []string{
+	"traycer_refresh_token",
+	"traycer_access_token",
+	"traycer_account_context",
+	"traycer_user_id",
+	"traycer_email",
+}
+
+// migrationAddTraycerKeyConfigColumns adds the Traycer OAuth credential columns to the key table.
+func migrationAddTraycerKeyConfigColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_traycer_key_config_columns"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, column := range traycerKeyConfigColumns {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableKey{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: rollbackTraycerKeyConfigColumns,
+	}})
+
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", migrationName, err)
+	}
+	return nil
+}
+
+// rollbackTraycerKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
+func rollbackTraycerKeyConfigColumns(*gorm.DB) error {
+	return fmt.Errorf("add_traycer_key_config_columns is non-rollbackable: dropping the traycer_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
 }
 
 // migrationCleanupAntigravityOAuthKeys removes legacy duplicate value and access_token

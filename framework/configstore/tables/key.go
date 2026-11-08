@@ -172,6 +172,13 @@ type TableKey struct {
 	ZedSystemID       *schemas.SecretVar `gorm:"type:text" json:"zed_system_id,omitempty"`
 	ZedOrganizationID *schemas.SecretVar `gorm:"type:text" json:"zed_organization_id,omitempty"`
 
+	// Traycer config fields (embedded)
+	TraycerRefreshToken   *schemas.SecretVar `gorm:"column:traycer_refresh_token;type:text" json:"traycer_refresh_token,omitempty"`
+	TraycerAccessToken    *schemas.SecretVar `gorm:"column:traycer_access_token;type:text" json:"traycer_access_token,omitempty"`
+	TraycerAccountContext *string            `gorm:"column:traycer_account_context;type:varchar(100)" json:"traycer_account_context,omitempty"`
+	TraycerUserID         *string            `gorm:"column:traycer_user_id;type:varchar(255)" json:"traycer_user_id,omitempty"`
+	TraycerEmail          *string            `gorm:"column:traycer_email;type:varchar(255)" json:"traycer_email,omitempty"`
+
 	// Virtual fields for runtime use (not stored in DB)
 	Models                 schemas.WhiteList               `gorm:"-" json:"models"` // ["*"] allows all models; empty denies all (deny-by-default)
 	BlacklistedModels      schemas.BlackList               `gorm:"-" json:"blacklisted_models"`
@@ -195,6 +202,7 @@ type TableKey struct {
 	ModalKeyConfig         *schemas.ModalKeyConfig         `gorm:"-" json:"modal_key_config,omitempty"`
 	ZedKeyConfig           *schemas.ZedKeyConfig           `gorm:"-" json:"zed_key_config,omitempty"`
 	CodeBuddyKeyConfig     *schemas.CodeBuddyKeyConfig     `gorm:"-" json:"codebuddy_key_config,omitempty"`
+	TraycerKeyConfig       *schemas.TraycerKeyConfig       `gorm:"-" json:"traycer_key_config,omitempty"`
 }
 
 // TableName sets the table name for each model
@@ -821,6 +829,45 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		k.CodeBuddyAccessToken = nil
 		k.CodeBuddyEmail = nil
 	}
+	// Traycer. Every SecretVar is value-copied before assignment
+	if k.TraycerKeyConfig != nil {
+		if k.TraycerKeyConfig.RefreshToken.IsSet() {
+			v := k.TraycerKeyConfig.RefreshToken
+			k.TraycerRefreshToken = &v
+		} else {
+			k.TraycerRefreshToken = nil
+		}
+		if k.TraycerKeyConfig.AccessToken.IsSet() {
+			v := k.TraycerKeyConfig.AccessToken
+			k.TraycerAccessToken = &v
+		} else {
+			k.TraycerAccessToken = nil
+		}
+		if k.TraycerKeyConfig.AccountContext != "" {
+			ac := k.TraycerKeyConfig.AccountContext
+			k.TraycerAccountContext = &ac
+		} else {
+			k.TraycerAccountContext = nil
+		}
+		if k.TraycerKeyConfig.UserID != "" {
+			uid := k.TraycerKeyConfig.UserID
+			k.TraycerUserID = &uid
+		} else {
+			k.TraycerUserID = nil
+		}
+		if k.TraycerKeyConfig.Email != "" {
+			em := k.TraycerKeyConfig.Email
+			k.TraycerEmail = &em
+		} else {
+			k.TraycerEmail = nil
+		}
+	} else {
+		k.TraycerRefreshToken = nil
+		k.TraycerAccessToken = nil
+		k.TraycerAccountContext = nil
+		k.TraycerUserID = nil
+		k.TraycerEmail = nil
+	}
 	// Modal. Model and endpoint_model are plain strings (identifiers, not
 	// secrets); username/region are SecretVars and value-copied per the
 	// invariant above.
@@ -1138,6 +1185,13 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		if err := encryptSecretVarPtr(&k.ZedOrganizationID); err != nil {
 			return fmt.Errorf("failed to encrypt zed organization id: %w", err)
 		}
+		// Traycer
+		if err := encryptSecretVarPtr(&k.TraycerRefreshToken); err != nil {
+			return fmt.Errorf("failed to encrypt traycer refresh token: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.TraycerAccessToken); err != nil {
+			return fmt.Errorf("failed to encrypt traycer access token: %w", err)
+		}
 		k.EncryptionStatus = EncryptionStatusEncrypted
 	}
 	return nil
@@ -1368,6 +1422,13 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if err := decryptSecretVarPtr(&k.ModalRegion); err != nil {
 			return fmt.Errorf("failed to decrypt modal region: %w", err)
+		}
+		// Traycer
+		if err := decryptSecretVarPtr(&k.TraycerRefreshToken); err != nil {
+			return fmt.Errorf("failed to decrypt traycer refresh token: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.TraycerAccessToken); err != nil {
+			return fmt.Errorf("failed to decrypt traycer access token: %w", err)
 		}
 	}
 
@@ -1789,6 +1850,28 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		k.ModalKeyConfig = config
 	} else {
 		k.ModalKeyConfig = nil
+	}
+	// Reconstruct Traycer config if any field is present
+	if k.TraycerRefreshToken != nil || k.TraycerAccessToken != nil || k.TraycerAccountContext != nil || k.TraycerUserID != nil || k.TraycerEmail != nil {
+		config := &schemas.TraycerKeyConfig{}
+		if k.TraycerRefreshToken != nil {
+			config.RefreshToken = *k.TraycerRefreshToken
+		}
+		if k.TraycerAccessToken != nil {
+			config.AccessToken = *k.TraycerAccessToken
+		}
+		if k.TraycerAccountContext != nil {
+			config.AccountContext = *k.TraycerAccountContext
+		}
+		if k.TraycerUserID != nil {
+			config.UserID = *k.TraycerUserID
+		}
+		if k.TraycerEmail != nil {
+			config.Email = *k.TraycerEmail
+		}
+		k.TraycerKeyConfig = config
+	} else {
+		k.TraycerKeyConfig = nil
 	}
 	return nil
 }
