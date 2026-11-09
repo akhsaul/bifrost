@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -15,6 +16,14 @@ import (
 	schemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/valyala/fasthttp"
 )
+
+type traycerRotationState struct {
+	mu                sync.Mutex
+	configuredRefresh string
+	rotatedRefresh    string
+	lastAccessToken   string
+	skipInitialToken  bool
+}
 
 // TraycerProvider implements the schemas.Provider interface for Traycer.
 type TraycerProvider struct {
@@ -25,7 +34,9 @@ type TraycerProvider struct {
 	sendBackRawRequest   bool
 	sendBackRawResponse  bool
 	customProviderConfig *schemas.CustomProviderConfig
+	keyCredentialUpdater schemas.KeyCredentialUpdater
 	tokens               *tokencache.Cache[string]
+	rotationStates       sync.Map // cacheKey -> *traycerRotationState
 	authnBaseURL         string
 }
 
@@ -67,6 +78,7 @@ func NewTraycerProvider(config *schemas.ProviderConfig, logger schemas.Logger) (
 		sendBackRawRequest:   config.SendBackRawRequest,
 		sendBackRawResponse:  config.SendBackRawResponse,
 		customProviderConfig: config.CustomProviderConfig,
+		keyCredentialUpdater: config.KeyCredentialUpdater,
 		tokens:               tokencache.New[string](tokencache.Options{}),
 		authnBaseURL:         authnBase,
 	}, nil
@@ -77,18 +89,49 @@ func (provider *TraycerProvider) GetProviderKey() schemas.ModelProvider {
 	return schemas.Traycer
 }
 
-// resolveAccessToken resolves a valid JWT access token for the request.
-func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext, key schemas.Key) (string, *schemas.BifrostError) {
+func (provider *TraycerProvider) getRotationState(cacheKey string) *traycerRotationState {
+	if existing, ok := provider.rotationStates.Load(cacheKey); ok {
+		return existing.(*traycerRotationState)
+	}
+	actual, _ := provider.rotationStates.LoadOrStore(cacheKey, &traycerRotationState{})
+	return actual.(*traycerRotationState)
+}
+
+func extractKeyCredentials(key schemas.Key) (string, string) {
 	explicitVal := strings.TrimSpace(key.Value.GetValue())
 	var explicitRefresh string
 	if key.TraycerKeyConfig != nil {
-		if key.TraycerKeyConfig.AccessToken.GetValue() != "" && explicitVal == "" {
-			explicitVal = strings.TrimSpace(key.TraycerKeyConfig.AccessToken.GetValue())
+		if acc := strings.TrimSpace(key.TraycerKeyConfig.AccessToken.GetValue()); acc != "" {
+			explicitVal = acc
 		}
 		explicitRefresh = strings.TrimSpace(key.TraycerKeyConfig.RefreshToken.GetValue())
 	}
+	return ResolveInitialToken(explicitVal, explicitRefresh)
+}
 
-	token, refreshToken := ResolveInitialToken(explicitVal, explicitRefresh)
+// invalidateAccessToken evicts a cached OAuth access token after an upstream 401 so
+// the next resolveAccessToken call forces a fresh token exchange via the refresh token.
+func (provider *TraycerProvider) invalidateAccessToken(key schemas.Key) bool {
+	_, refreshToken := extractKeyCredentials(key)
+	if refreshToken == "" {
+		return false
+	}
+	cacheKey := traycerCacheKey(key, refreshToken)
+	rotState := provider.getRotationState(cacheKey)
+	rotState.mu.Lock()
+	rotState.skipInitialToken = true
+	rotState.mu.Unlock()
+	provider.tokens.Invalidate(cacheKey)
+	return true
+}
+
+func isUnauthorizedError(bErr *schemas.BifrostError) bool {
+	return bErr != nil && bErr.StatusCode != nil && *bErr.StatusCode == fasthttp.StatusUnauthorized
+}
+
+// resolveAccessToken resolves a valid JWT access token for the request.
+func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext, key schemas.Key) (string, *schemas.BifrostError) {
+	token, refreshToken := extractKeyCredentials(key)
 
 	// If no refresh token is available, return the static/environment token if present
 	if refreshToken == "" {
@@ -102,19 +145,37 @@ func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext,
 	}
 
 	// Use tokencache to exchange or refresh the token
-	cacheKey := traycerCacheKey(refreshToken)
+	cacheKey := traycerCacheKey(key, refreshToken)
+
 	entry, bErr := provider.tokens.Get(ctx, cacheKey, func(c context.Context, prev *tokencache.Entry[string]) (*tokencache.Entry[string], *schemas.BifrostError) {
-		lastToken := ""
-		if prev != nil {
+		rotState := provider.getRotationState(cacheKey)
+		rotState.mu.Lock()
+		if rotState.configuredRefresh != "" && refreshToken != rotState.configuredRefresh && refreshToken != rotState.rotatedRefresh {
+			rotState.configuredRefresh = refreshToken
+			rotState.rotatedRefresh = ""
+			rotState.lastAccessToken = ""
+			rotState.skipInitialToken = false
+		}
+		if rotState.configuredRefresh == "" {
+			rotState.configuredRefresh = refreshToken
+		}
+		activeRefresh := refreshToken
+		if rotState.rotatedRefresh != "" {
+			activeRefresh = rotState.rotatedRefresh
+		}
+		lastToken := rotState.lastAccessToken
+		skipInitial := rotState.skipInitialToken
+		rotState.mu.Unlock()
+
+		if prev != nil && prev.Value != "" {
 			lastToken = prev.Value
-		} else {
+		} else if lastToken == "" {
 			lastToken = token
 		}
 
-		// If initial token is unexpired and we don't have a cached entry yet, use it directly
-		if prev == nil && token != "" {
-			exp := extractJWTExpiry(token)
-			if time.Until(exp) > 60*time.Second {
+		// If initial token is unexpired, has not been invalidated, and we have not rotated yet, use it directly
+		if prev == nil && !skipInitial && activeRefresh == refreshToken && token != "" {
+			if exp, ok := parseJWTExpiry(token); ok && time.Until(exp) > 60*time.Second {
 				return &tokencache.Entry[string]{
 					Value:     token,
 					ExpiresAt: exp,
@@ -123,21 +184,41 @@ func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext,
 			}
 		}
 
-		newAccess, newRefresh, err := RefreshAccessToken(c, provider.client, refreshToken, lastToken, provider.authnBaseURL)
+		newAccess, newRefresh, err := RefreshAccessToken(c, provider.client, activeRefresh, lastToken, provider.authnBaseURL)
 		if err != nil {
-			// If refresh failed but we still have an initial unexpired token, fall back to it
-			if token != "" {
-				exp := extractJWTExpiry(token)
-				return &tokencache.Entry[string]{
-					Value:     token,
-					ExpiresAt: exp,
-					RefreshAt: exp.Add(-60 * time.Second),
-				}, nil
+			// Only fall back to initial token if it has not been invalidated and is actually unexpired
+			if !skipInitial && token != "" {
+				if exp, ok := parseJWTExpiry(token); ok && time.Until(exp) > 60*time.Second {
+					return &tokencache.Entry[string]{
+						Value:     token,
+						ExpiresAt: exp,
+						RefreshAt: exp.Add(-60 * time.Second),
+					}, nil
+				}
 			}
 			return nil, err
 		}
 
-		_ = newRefresh // new refresh token can be used on subsequent cycles
+		persistedRefresh := activeRefresh
+		if trimmed := strings.TrimSpace(newRefresh); trimmed != "" {
+			persistedRefresh = trimmed
+		}
+
+		rotState.mu.Lock()
+		rotState.rotatedRefresh = persistedRefresh
+		rotState.lastAccessToken = newAccess
+		rotState.skipInitialToken = true
+		rotState.mu.Unlock()
+
+		if provider.keyCredentialUpdater != nil && key.ID != "" && (persistedRefresh != "" || newAccess != "") {
+			go func(kID, rTok, aTok string) {
+				_ = provider.keyCredentialUpdater(context.Background(), schemas.Traycer, kID, schemas.KeyCredentialUpdate{
+					RefreshToken: rTok,
+					AccessToken:  aTok,
+				})
+			}(key.ID, persistedRefresh, newAccess)
+		}
+
 		expiresAt := extractJWTExpiry(newAccess)
 		return &tokencache.Entry[string]{
 			Value:     newAccess,
@@ -152,31 +233,49 @@ func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext,
 	return entry.Value, nil
 }
 
-func traycerCacheKey(refreshToken string) string {
+func traycerCacheKey(key schemas.Key, refreshToken string) string {
+	if id := strings.TrimSpace(key.ID); id != "" {
+		return "traycer:key:" + id
+	}
 	h := sha256.New()
 	h.Write([]byte(refreshToken))
-	return "traycer:" + hex.EncodeToString(h.Sum(nil))
+	return "traycer:rt:" + hex.EncodeToString(h.Sum(nil))
 }
 
-func extractJWTExpiry(token string) time.Time {
+func parseJWTExpiry(token string) (time.Time, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) >= 2 {
 		payloadSegment := parts[1]
-		// add padding if needed
-		switch len(payloadSegment) % 4 {
-		case 2:
-			payloadSegment += "=="
-		case 3:
-			payloadSegment += "="
-		}
 		if data, err := base64.RawURLEncoding.DecodeString(payloadSegment); err == nil {
 			var claims struct {
 				Exp int64 `json:"exp"`
 			}
 			if err := sonic.Unmarshal(data, &claims); err == nil && claims.Exp > 0 {
-				return time.Unix(claims.Exp, 0)
+				return time.Unix(claims.Exp, 0), true
+			}
+		} else {
+			switch len(payloadSegment) % 4 {
+			case 2:
+				payloadSegment += "=="
+			case 3:
+				payloadSegment += "="
+			}
+			if data, err := base64.URLEncoding.DecodeString(payloadSegment); err == nil {
+				var claims struct {
+					Exp int64 `json:"exp"`
+				}
+				if err := sonic.Unmarshal(data, &claims); err == nil && claims.Exp > 0 {
+					return time.Unix(claims.Exp, 0), true
+				}
 			}
 		}
+	}
+	return time.Time{}, false
+}
+
+func extractJWTExpiry(token string) time.Time {
+	if exp, ok := parseJWTExpiry(token); ok {
+		return exp
 	}
 	// Fallback: 15 minutes from now
 	return time.Now().Add(15 * time.Minute)

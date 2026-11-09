@@ -7508,6 +7508,15 @@ func executeRequestWithRetries[T any](
 					}
 					statusCode := 503
 					errType := "no_eligible_keys"
+					var extraFields schemas.BifrostErrorExtraFields
+					if bifrostError != nil {
+						extraFields.RawRequest = bifrostError.ExtraFields.RawRequest
+						extraFields.RawResponse = bifrostError.ExtraFields.RawResponse
+						extraFields.Latency = bifrostError.ExtraFields.Latency
+						extraFields.ConvertedRequestType = bifrostError.ExtraFields.ConvertedRequestType
+						extraFields.DroppedCompatPluginParams = bifrostError.ExtraFields.DroppedCompatPluginParams
+						extraFields.BilledUsage = bifrostError.ExtraFields.BilledUsage
+					}
 					return zero, &schemas.BifrostError{
 						IsBifrostError: false,
 						StatusCode:     &statusCode,
@@ -7516,6 +7525,7 @@ func executeRequestWithRetries[T any](
 							Type:    &errType,
 							Message: err.Error(),
 						},
+						ExtraFields: extraFields,
 					}
 				}
 				if errors.Is(err, errAllKeysDead) {
@@ -7537,6 +7547,16 @@ func executeRequestWithRetries[T any](
 					}
 					statusCode := 502
 					errType := "upstream_credentials_exhausted"
+					var extraFields schemas.BifrostErrorExtraFields
+					if bifrostError != nil {
+						extraFields.RawRequest = bifrostError.ExtraFields.RawRequest
+						extraFields.RawResponse = bifrostError.ExtraFields.RawResponse
+						extraFields.Latency = bifrostError.ExtraFields.Latency
+						extraFields.ConvertedRequestType = bifrostError.ExtraFields.ConvertedRequestType
+						extraFields.DroppedCompatPluginParams = bifrostError.ExtraFields.DroppedCompatPluginParams
+						extraFields.BilledUsage = bifrostError.ExtraFields.BilledUsage
+					}
+					extraFields.ErrorType = schemas.ErrorTypeProviderCredentialsExhausted
 					return zero, &schemas.BifrostError{
 						IsBifrostError: false,
 						StatusCode:     &statusCode,
@@ -7545,9 +7565,7 @@ func executeRequestWithRetries[T any](
 							Type:    &errType,
 							Message: err.Error(),
 						},
-						ExtraFields: schemas.BifrostErrorExtraFields{
-							ErrorType: schemas.ErrorTypeProviderCredentialsExhausted,
-						},
+						ExtraFields: extraFields,
 					}
 				}
 				statusCode := 500

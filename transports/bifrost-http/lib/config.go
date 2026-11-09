@@ -9273,6 +9273,9 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 		}
 		if updates.AccessToken != "" {
 			key.TraycerKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+			if key.Value.IsSet() {
+				key.Value = *schemas.NewSecretVar(updates.AccessToken)
+			}
 		}
 	}
 
@@ -9285,6 +9288,10 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 		if err := c.ConfigStore.UpdateProviderKey(ctx, provider, keyID, key); err != nil {
 			logger.Warn("failed to persist updated credentials for provider %s key %s: %v", provider, keyID, err)
 			return err
+		}
+		if storedKey, err := c.ConfigStore.GetProviderKey(ctx, provider, keyID); err == nil && storedKey != nil {
+			updatedConfig.Keys[index] = *storedKey
+			c.Providers[provider] = updatedConfig
 		}
 	}
 

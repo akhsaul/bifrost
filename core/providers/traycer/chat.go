@@ -23,7 +23,7 @@ func (provider *TraycerProvider) ChatCompletion(ctx *schemas.BifrostContext, key
 
 	token, bErr := provider.resolveAccessToken(ctx, key)
 	if bErr != nil {
-		return nil, bErr
+		return nil, provider.enrichChatTokenError(ctx, bErr, request)
 	}
 
 	accountContext := DefaultAccountContext
@@ -31,10 +31,21 @@ func (provider *TraycerProvider) ChatCompletion(ctx *schemas.BifrostContext, key
 		accountContext = key.TraycerKeyConfig.AccountContext
 	}
 
+	resp, err := provider.doChatCompletion(ctx, token, accountContext, key, request)
+	if err != nil && isUnauthorizedError(err) && provider.invalidateAccessToken(key) {
+		token, bErr = provider.resolveAccessToken(ctx, key)
+		if bErr != nil {
+			return nil, provider.enrichChatTokenError(ctx, bErr, request)
+		}
+		return provider.doChatCompletion(ctx, token, accountContext, key, request)
+	}
+	return resp, err
+}
+
+func (provider *TraycerProvider) doChatCompletion(ctx *schemas.BifrostContext, token, accountContext string, key schemas.Key, request *schemas.BifrostChatRequest) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
 	if IsGeminiModel(request.Model, "") {
 		return provider.handleGeminiChatCompletion(ctx, token, accountContext, key, request)
 	}
-
 	return provider.handleOpenAIChatCompletion(ctx, token, accountContext, key, request)
 }
 
@@ -46,7 +57,7 @@ func (provider *TraycerProvider) ChatCompletionStream(ctx *schemas.BifrostContex
 
 	token, bErr := provider.resolveAccessToken(ctx, key)
 	if bErr != nil {
-		return nil, bErr
+		return nil, provider.enrichChatTokenError(ctx, bErr, request)
 	}
 
 	accountContext := DefaultAccountContext
@@ -54,11 +65,46 @@ func (provider *TraycerProvider) ChatCompletionStream(ctx *schemas.BifrostContex
 		accountContext = key.TraycerKeyConfig.AccountContext
 	}
 
+	stream, err := provider.doChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, token, accountContext, key, request)
+	if err != nil && isUnauthorizedError(err) && provider.invalidateAccessToken(key) {
+		token, bErr = provider.resolveAccessToken(ctx, key)
+		if bErr != nil {
+			return nil, provider.enrichChatTokenError(ctx, bErr, request)
+		}
+		return provider.doChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, token, accountContext, key, request)
+	}
+	return stream, err
+}
+
+func (provider *TraycerProvider) doChatCompletionStream(ctx *schemas.BifrostContext, postHookRunner schemas.PostHookRunner, postHookSpanFinalizer func(context.Context), token, accountContext string, key schemas.Key, request *schemas.BifrostChatRequest) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 	if IsGeminiModel(request.Model, "") {
 		return provider.handleGeminiChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, token, accountContext, key, request)
 	}
-
 	return provider.handleOpenAIChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, token, accountContext, key, request)
+}
+
+func (provider *TraycerProvider) enrichChatTokenError(ctx *schemas.BifrostContext, bErr *schemas.BifrostError, request *schemas.BifrostChatRequest) *schemas.BifrostError {
+	if bErr == nil {
+		return nil
+	}
+	var jsonData []byte
+	if providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest) && request != nil {
+		if IsGeminiModel(request.Model, "") {
+			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (providerUtils.RequestBodyWithExtraParams, error) {
+				return gemini.ToGeminiChatCompletionRequest(ctx, request)
+			})
+		} else {
+			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (providerUtils.RequestBodyWithExtraParams, error) {
+				return openai.ToOpenAIChatRequest(ctx, request), nil
+			})
+		}
+	}
+	existingRawResp := bErr.ExtraFields.RawResponse
+	enriched := providerUtils.EnrichError(ctx, bErr, jsonData, nil, provider.sendBackRawRequest, provider.sendBackRawResponse)
+	if providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse) && enriched.ExtraFields.RawResponse == nil {
+		enriched.ExtraFields.RawResponse = existingRawResp
+	}
+	return enriched
 }
 
 // handleGeminiChatCompletion executes a unary request against /inference/gemini/models/{model}:generateContent
@@ -99,7 +145,7 @@ func (provider *TraycerProvider) handleGeminiChatCompletion(ctx *schemas.Bifrost
 	}
 
 	if resp.StatusCode() != fasthttp.StatusOK {
-		return nil, providerUtils.EnrichError(ctx, parseTraycerErrorWithMetadata(resp, schemas.ChatCompletionRequest, request.Model), jsonData, nil, provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
+		return nil, providerUtils.EnrichError(ctx, parseTraycerErrorWithMetadata(resp, schemas.ChatCompletionRequest, request.Model), jsonData, resp.Body(), provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
 	}
 
 	var geminiResp gemini.GenerateContentResponse
@@ -111,6 +157,9 @@ func (provider *TraycerProvider) handleGeminiChatCompletion(ctx *schemas.Bifrost
 	}
 
 	bifrostResponse := geminiResp.ToBifrostChatResponse()
+	if bifrostResponse == nil {
+		bifrostResponse = &schemas.BifrostChatResponse{}
+	}
 	bifrostResponse.ExtraFields.Latency = latency.Milliseconds()
 	bifrostResponse.ExtraFields.ProviderResponseHeaders = providerResponseHeaders
 

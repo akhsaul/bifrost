@@ -75,6 +75,10 @@ func ResolveInitialToken(explicitVal, explicitRefresh string) (token string, ref
 	token = strings.TrimSpace(explicitVal)
 	refreshToken = strings.TrimSpace(explicitRefresh)
 
+	if token != "" || refreshToken != "" {
+		return token, refreshToken
+	}
+
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("TRAYCER_API_KEY"))
 	}

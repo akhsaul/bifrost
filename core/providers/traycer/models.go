@@ -23,12 +23,24 @@ func (provider *TraycerProvider) ListModels(ctx *schemas.BifrostContext, keys []
 }
 
 func (provider *TraycerProvider) listModelsByKey(ctx *schemas.BifrostContext, key schemas.Key, request *schemas.BifrostListModelsRequest) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
-	unfiltered := request != nil && request.Unfiltered
-
 	token, bErr := provider.resolveAccessToken(ctx, key)
 	if bErr != nil {
 		return nil, bErr
 	}
+
+	resp, err := provider.doListModelsByKey(ctx, token, key, request)
+	if err != nil && isUnauthorizedError(err) && provider.invalidateAccessToken(key) {
+		token, bErr = provider.resolveAccessToken(ctx, key)
+		if bErr != nil {
+			return nil, bErr
+		}
+		return provider.doListModelsByKey(ctx, token, key, request)
+	}
+	return resp, err
+}
+
+func (provider *TraycerProvider) doListModelsByKey(ctx *schemas.BifrostContext, token string, key schemas.Key, request *schemas.BifrostListModelsRequest) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
+	unfiltered := request != nil && request.Unfiltered
 
 	accountContext := DefaultAccountContext
 	if key.TraycerKeyConfig != nil && key.TraycerKeyConfig.AccountContext != "" {

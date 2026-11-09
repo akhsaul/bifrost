@@ -2,6 +2,7 @@ package traycer_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -510,4 +511,271 @@ func TestTraycerChatCompletionStreamGemini(t *testing.T) {
 	assert.True(t, len(receivedMsgID) == 36)
 	assert.Equal(t, "msg_", receivedMsgID[:4])
 	assert.Equal(t, "PERSONAL", receivedAccountContext)
+}
+
+func makeTestJWT(exp time.Time) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]int64{"exp": exp.Unix()})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	return header + "." + payload + ".sig"
+}
+
+func TestTraycerRefreshTokenRotationAndPersistence(t *testing.T) {
+	token1 := makeTestJWT(time.Now().Add(30 * time.Second)) // within 60s refresh margin so next call refreshes again
+	token2 := makeTestJWT(time.Now().Add(2 * time.Hour))
+
+	refreshCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/auth/refresh":
+			refreshCalls++
+			var body map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.Header().Set("Content-Type", "application/json")
+			switch refreshCalls {
+			case 1:
+				if body["refreshToken"] != "refresh-1" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "expected refresh-1"})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(traycer.TraycerRefreshResponse{
+					Token:        token1,
+					RefreshToken: "refresh-2",
+				})
+			case 2:
+				if body["refreshToken"] != "refresh-2" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "reused old refresh token: " + body["refreshToken"]})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(traycer.TraycerRefreshResponse{
+					Token:        token2,
+					RefreshToken: "refresh-3",
+				})
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		case "/inference/gemini/models/gemini-4-argon:generateContent":
+			auth := r.Header.Get("Authorization")
+			if auth != "Bearer "+token1 && auth != "Bearer "+token2 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"statusCode":401,"error":"Unauthorized"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("TRAYCER_AUTHN_BASE_URL", server.URL)
+
+	updateCh := make(chan schemas.KeyCredentialUpdate, 4)
+	cfg := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: server.URL,
+		},
+		KeyCredentialUpdater: func(_ context.Context, provider schemas.ModelProvider, keyID string, updates schemas.KeyCredentialUpdate) error {
+			if provider == schemas.Traycer && keyID == "key-rot-1" {
+				updateCh <- updates
+			}
+			return nil
+		},
+	}
+	p, err := traycer.NewTraycerProvider(cfg, nil)
+	require.NoError(t, err)
+
+	expiredInitToken := makeTestJWT(time.Now().Add(-1 * time.Hour))
+	key := schemas.Key{
+		ID:    "key-rot-1",
+		Value: *schemas.NewSecretVar(expiredInitToken),
+		TraycerKeyConfig: &schemas.TraycerKeyConfig{
+			AccessToken:  *schemas.NewSecretVar(expiredInitToken),
+			RefreshToken: *schemas.NewSecretVar("refresh-1"),
+		},
+	}
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.Traycer,
+		Model:    "gemini-4-argon",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	// First call: refreshes refresh-1 -> refresh-2 (token1 has <60s left so it is immediately due for refresh on next call)
+	resp1, bErr1 := p.ChatCompletion(newTestContext(), key, req)
+	require.Nil(t, bErr1)
+	require.NotNil(t, resp1)
+
+	select {
+	case upd := <-updateCh:
+		assert.Equal(t, "refresh-2", upd.RefreshToken)
+		assert.Equal(t, token1, upd.AccessToken)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected KeyCredentialUpdater to be called with rotated refresh token")
+	}
+
+	// Second call: must use rotated refresh-2 even if caller still passes key with refresh-1
+	resp2, bErr2 := p.ChatCompletion(newTestContext(), key, req)
+	require.Nil(t, bErr2)
+	require.NotNil(t, resp2)
+	assert.Equal(t, 2, refreshCalls)
+}
+
+func TestTraycerRefreshFailureDoesNotFallbackToExpiredToken(t *testing.T) {
+	inferenceCalled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/auth/refresh":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","message":"refresh token expired"}`))
+		case "/inference/gemini/models/gemini-4-argon:generateContent":
+			inferenceCalled = true
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"statusCode":401,"error":"Unauthorized"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("TRAYCER_AUTHN_BASE_URL", server.URL)
+
+	cfg := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: server.URL,
+		},
+		SendBackRawRequest:  true,
+		SendBackRawResponse: true,
+	}
+	p, err := traycer.NewTraycerProvider(cfg, nil)
+	require.NoError(t, err)
+
+	expiredToken := makeTestJWT(time.Now().Add(-2 * time.Hour))
+	key := schemas.Key{
+		ID:    "key-expired-1",
+		Value: *schemas.NewSecretVar(expiredToken),
+		TraycerKeyConfig: &schemas.TraycerKeyConfig{
+			AccessToken:  *schemas.NewSecretVar(expiredToken),
+			RefreshToken: *schemas.NewSecretVar("dead-refresh-token"),
+		},
+	}
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.Traycer,
+		Model:    "gemini-4-argon",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+		},
+	}
+
+	_, bErr := p.ChatCompletion(newTestContext(), key, req)
+	require.NotNil(t, bErr)
+	assert.False(t, inferenceCalled, "must not send expired initial token to inference endpoint when refresh fails")
+	assert.NotNil(t, bErr.ExtraFields.RawRequest, "error should include raw request")
+	assert.NotNil(t, bErr.ExtraFields.RawResponse, "error should include raw response")
+}
+
+func TestTraycer401InvalidateAndRetry(t *testing.T) {
+	initialToken := makeTestJWT(time.Now().Add(1 * time.Hour))
+	freshToken := makeTestJWT(time.Now().Add(2 * time.Hour))
+
+	inferenceCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/auth/refresh":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(traycer.TraycerRefreshResponse{
+				Token:        freshToken,
+				RefreshToken: "rotated-refresh",
+			})
+		case "/inference/gemini/models/gemini-4-argon:generateContent":
+			inferenceCalls++
+			if r.Header.Get("Authorization") != "Bearer "+freshToken {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"statusCode":401,"error":"Unauthorized","code":"UNAUTHORIZED"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("TRAYCER_AUTHN_BASE_URL", server.URL)
+
+	cfg := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: server.URL,
+		},
+	}
+	p, err := traycer.NewTraycerProvider(cfg, nil)
+	require.NoError(t, err)
+
+	key := schemas.Key{
+		ID:    "key-401-retry",
+		Value: *schemas.NewSecretVar(initialToken),
+		TraycerKeyConfig: &schemas.TraycerKeyConfig{
+			AccessToken:  *schemas.NewSecretVar(initialToken),
+			RefreshToken: *schemas.NewSecretVar("valid-refresh"),
+		},
+	}
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.Traycer,
+		Model:    "gemini-4-argon",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+		},
+	}
+
+	resp, bErr := p.ChatCompletion(newTestContext(), key, req)
+	require.Nil(t, bErr)
+	require.NotNil(t, resp)
+	assert.Equal(t, 2, inferenceCalls)
+}
+
+func TestTraycerGeminiErrorIncludesRawRequestAndRawResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid argument"}}`))
+	}))
+	defer server.Close()
+
+	cfg := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: server.URL,
+		},
+		SendBackRawRequest:  true,
+		SendBackRawResponse: true,
+	}
+	p, err := traycer.NewTraycerProvider(cfg, nil)
+	require.NoError(t, err)
+
+	key := schemas.Key{
+		Value: *schemas.NewSecretVar("test-jwt-token"),
+	}
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.Traycer,
+		Model:    "gemini-4-argon",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+		},
+	}
+
+	_, bErr := p.ChatCompletion(newTestContext(), key, req)
+	require.NotNil(t, bErr)
+	assert.NotNil(t, bErr.ExtraFields.RawRequest, "RawRequest should be populated on Gemini error")
+	assert.NotNil(t, bErr.ExtraFields.RawResponse, "RawResponse should be populated on Gemini error")
 }

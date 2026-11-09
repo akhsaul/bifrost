@@ -263,7 +263,10 @@ func TestExecuteRequestWithRetries_DeadKeyRepickedDoesNotExtendLoop(t *testing.T
 func TestExecuteRequestWithRetries_AllCredentialsDeadWithinBudgetIs502(t *testing.T) {
 	ctx := rotationTestContext()
 	handler := func(k schemas.Key) (string, *schemas.BifrostError) {
-		return "", providerError(401, "invalid_request_error", "invalid_api_key", "Incorrect API key provided")
+		bErr := providerError(401, "invalid_request_error", "invalid_api_key", "Incorrect API key provided")
+		bErr.ExtraFields.RawRequest = map[string]any{"model": "gpt-4o", "key": k.ID}
+		bErr.ExtraFields.RawResponse = map[string]any{"error": "Unauthorized"}
+		return "", bErr
 	}
 
 	_, err := executeRequestWithRetries(ctx, createTestConfig(3, 0, 0), handler,
@@ -271,6 +274,9 @@ func TestExecuteRequestWithRetries_AllCredentialsDeadWithinBudgetIs502(t *testin
 		schemas.ChatCompletionRequest, schemas.OpenAI, "gpt-4o", nil, NewDefaultLogger(schemas.LogLevelError))
 	if err == nil || err.StatusCode == nil || *err.StatusCode != 502 || err.ExtraFields.ErrorType != schemas.ErrorTypeProviderCredentialsExhausted {
 		t.Fatalf("want 502 upstream_credentials_exhausted, got %v", err)
+	}
+	if err.ExtraFields.RawRequest == nil || err.ExtraFields.RawResponse == nil {
+		t.Fatalf("want RawRequest and RawResponse preserved on 502 upstream_credentials_exhausted, got RawRequest=%v RawResponse=%v", err.ExtraFields.RawRequest, err.ExtraFields.RawResponse)
 	}
 	attemptTrail(t, ctx, 2)
 }
