@@ -180,6 +180,18 @@ type Bifrost struct {
 	keyPoolFilter              schemas.KeyPoolFilter                 // optional hook to veto keys before selection (nil = all eligible)
 	kvStore                    schemas.KVStore                       // optional KV store for session stickiness (nil = disabled)
 	sessionAffinity            schemas.SessionAffinity               // decides which key a session stays on; never nil after Init
+	webSearchExecutor          WebSearchExecutor                     // optional gateway web search router for in-process web_search execution
+}
+
+// WebSearchExecutor runs gateway-routed web_search tool calls in-process.
+type WebSearchExecutor interface {
+	HasEnabledProviders() bool
+	ExecuteToolCall(ctx *schemas.BifrostContext, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage
+}
+
+// SetWebSearchExecutor attaches the gateway web search router to this Bifrost instance.
+func (bifrost *Bifrost) SetWebSearchExecutor(exec WebSearchExecutor) {
+	bifrost.webSearchExecutor = exec
 }
 
 // ProviderQueue wraps a provider's request channel with lifecycle management

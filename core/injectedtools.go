@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/internal/injectedauth"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 	"github.com/maximhq/bifrost/core/toolsearch"
 )
 
@@ -26,12 +27,13 @@ type injectedToolSource interface {
 
 // injectedToolSet is the resolved set of tools injected into one attempt.
 type injectedToolSet struct {
-	tools         []schemas.ChatTool        // function tools named as the model sees them
-	targets       map[string]injectedTarget // model-facing name -> MCP tool, for classifying and running the model's calls
-	mcpNames      map[string]string         // prefixed MCP name -> model-facing name, so MCP auto-injection never declares one twice
-	webSearchName string                    // model-facing name of the tool replacing native web search, "" when none
-	maxDepth      int                       // model turns the tool loop may run before it stops executing
-	search        *toolsearch.Session       // gateway-run search over the caller's deferred tools, nil when none
+	tools            []schemas.ChatTool        // function tools named as the model sees them
+	targets          map[string]injectedTarget // model-facing name -> MCP tool, for classifying and running the model's calls
+	mcpNames         map[string]string         // prefixed MCP name -> model-facing name, so MCP auto-injection never declares one twice
+	webSearchName    string                    // model-facing name of the tool replacing native web search, "" when none
+	maxDepth         int                       // model turns the tool loop may run before it stops executing
+	search           *toolsearch.Session       // gateway-run search over the caller's deferred tools, nil when none
+	gatewayWebSearch WebSearchExecutor         // gateway-run web search router when resolved from bifrostInternal or non-search model fallback
 }
 
 // injectedTarget is the MCP tool behind one model-facing injected tool name.
@@ -45,6 +47,9 @@ func (s *injectedToolSet) isInjected(name string) bool {
 		return false
 	}
 	if s.search != nil && name == toolsearch.ToolName {
+		return true
+	}
+	if s.gatewayWebSearch != nil && s.webSearchName != "" && name == s.webSearchName {
 		return true
 	}
 	_, ok := s.targets[name]
@@ -736,7 +741,90 @@ func (bifrost *Bifrost) injectedToolsForAttempt(ctx *schemas.BifrostContext, con
 	if bifrost.MCPManager != nil {
 		set = resolveInjectedTools(bifrost.MCPManager, config, req.RequestType, bifrost.logger)
 	}
-	return withGatewayToolSearch(set, req, baseProvider, schemas.ResolveCanonicalModel(ctx, model))
+	canonicalModel := schemas.ResolveCanonicalModel(ctx, model)
+	set = withGatewayWebSearch(set, bifrost.webSearchExecutor, config, req, baseProvider, canonicalModel)
+	return withGatewayToolSearch(set, req, baseProvider, canonicalModel)
+}
+
+func withGatewayWebSearch(set *injectedToolSet, exec WebSearchExecutor, config *schemas.ProviderConfig, req *schemas.BifrostRequest, baseProvider schemas.ModelProvider, model string) *injectedToolSet {
+	if exec == nil || !exec.HasEnabledProviders() {
+		return set
+	}
+	switch req.RequestType {
+	case schemas.ChatCompletionRequest, schemas.ChatCompletionStreamRequest, schemas.ResponsesRequest, schemas.ResponsesStreamRequest:
+	default:
+		return set
+	}
+	if set != nil && set.webSearchName != "" {
+		return set
+	}
+	// Check if the provider explicitly configured bifrostInternal/web_search in injected_tools
+	// (when MCPManager did not resolve it), OR if the request asks for native web search on a
+	// provider/model that does not natively support server-side web search.
+	explicitConfigured := false
+	toolName := schemas.InjectedToolNameWebSearch
+	if config != nil {
+		for _, ref := range config.InjectedTools {
+			if ref.MCPClientName == "bifrostInternal" && ref.ToolName == schemas.InjectedToolNameWebSearch {
+				explicitConfigured = true
+				if ref.Name != "" {
+					toolName = ref.Name
+				}
+				break
+			}
+		}
+	}
+	if !explicitConfigured && (!requestAsksForNativeWebSearch(req) || providerSupportsNativeWebSearch(baseProvider, model)) {
+		return set
+	}
+	if set == nil {
+		set = &injectedToolSet{
+			targets:  make(map[string]injectedTarget),
+			mcpNames: make(map[string]string),
+			maxDepth: schemas.DefaultMaxAgentDepth,
+		}
+	}
+	tool := search.GatewaySearchTool()
+	if tool.Function != nil {
+		tool.Function.Name = toolName
+	}
+	set.webSearchName = toolName
+	set.gatewayWebSearch = exec
+	set.tools = append(set.tools, tool)
+	return set
+}
+
+func requestAsksForNativeWebSearch(req *schemas.BifrostRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.ChatRequest != nil && req.ChatRequest.Params != nil {
+		if req.ChatRequest.Params.WebSearchOptions != nil {
+			return true
+		}
+		for _, t := range req.ChatRequest.Params.Tools {
+			if isNativeWebSearchType(string(t.Type)) {
+				return true
+			}
+		}
+	}
+	if req.ResponsesRequest != nil && req.ResponsesRequest.Params != nil {
+		for _, t := range req.ResponsesRequest.Params.Tools {
+			if isNativeWebSearchType(string(t.Type)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func providerSupportsNativeWebSearch(baseProvider schemas.ModelProvider, _ string) bool {
+	switch baseProvider {
+	case schemas.OpenAI, schemas.Anthropic, schemas.Gemini, schemas.Vertex, schemas.Azure, schemas.Perplexity, schemas.XAI, schemas.OpenRouter, schemas.OpenRouterFree:
+		return true
+	default:
+		return false
+	}
 }
 
 // withGatewayToolSearch adds the gateway tool search to set when the attempt needs it.
@@ -800,6 +888,9 @@ func (bifrost *Bifrost) executeInjectedCall(ctx *schemas.BifrostContext, set *in
 	ctx.SetValue(schemas.BifrostContextKeyInjectedToolsExecuted, true)
 	if set.search != nil && call.Function.Name != nil && *call.Function.Name == toolsearch.ToolName {
 		return set.search.Execute(call)
+	}
+	if set.gatewayWebSearch != nil && call.Function.Name != nil && *call.Function.Name == set.webSearchName {
+		return set.gatewayWebSearch.ExecuteToolCall(ctx, call)
 	}
 	toolCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
 	toolCtx.SetValue(schemas.BifrostContextKeyMCPLogID, uuid.New().String())

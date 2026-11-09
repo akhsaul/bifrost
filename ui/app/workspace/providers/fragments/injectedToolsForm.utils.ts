@@ -67,7 +67,7 @@ export function savedFormValues(saved: InjectedTool[] | null | undefined): Injec
 	return {
 		tools: (saved ?? []).map((tool) => ({
 			name: tool.name,
-			mcp_client_id: "",
+			mcp_client_id: tool.mcp_client_name === "bifrostInternal" ? "bifrostInternal" : "",
 			mcp_client_name: tool.mcp_client_name,
 			tool_name: tool.tool_name,
 		})),

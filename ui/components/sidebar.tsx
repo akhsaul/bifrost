@@ -925,6 +925,30 @@ export default function AppSidebar() {
 				hasAccess: hasRelaysAccess,
 			},
 			{
+				title: "Search",
+				url: "/workspace/search",
+				icon: Globe,
+				description: "Web search providers, LLM search models, and routing rules",
+				hasAccess: hasModelProvidersAccess || hasRoutingRulesAccess,
+				new: true,
+				subItems: [
+					{
+						title: "Search Providers",
+						url: "/workspace/search/providers",
+						icon: Boxes,
+						description: "Configure LLM search models and Tavily / Exa / Brave APIs",
+						hasAccess: hasModelProvidersAccess,
+					},
+					{
+						title: "Routing Rules",
+						url: "/workspace/search/routing-rules",
+						icon: Network,
+						description: "Search routing rules and budget/rate-limit fallbacks",
+						hasAccess: hasRoutingRulesAccess,
+					},
+				],
+			},
+			{
 				title: "Plugins",
 				url: "/workspace/plugins",
 				icon: Puzzle,

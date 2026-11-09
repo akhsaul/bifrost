@@ -30,3 +30,4 @@ export * from "./skillsApi";
 export * from "./vaultApi";
 export * from "./virtualMcpsApi";
 export * from "./webhooksApi";
+export * from "./searchApi";
