@@ -79,18 +79,16 @@ export function AgentsFilterSidebar({ filters, onFiltersChange }: SidebarProps) 
 	}, []);
 
 	const activeFilterCount = useMemo(
-		() =>
-			filters.status.length +
-			filters.upstream_auth.length +
-			filters.virtual_keys.length +
-			(filters.only_allowed_by_default ? 1 : 0),
+		() => filters.status.length + filters.upstream_auth.length + filters.virtual_keys.length + (filters.only_allowed_by_default ? 1 : 0),
 		[filters],
 	);
 
 	const handleReset = useCallback(() => onFiltersChange(EMPTY_AGENT_FILTERS), [onFiltersChange]);
 
 	if (collapsed) {
-		return <FilterSidebarTrigger activeFilterCount={activeFilterCount} onClick={toggleCollapsed} testId="agentsFilterSidebar-toggle-show" />;
+		return (
+			<FilterSidebarTrigger activeFilterCount={activeFilterCount} onClick={toggleCollapsed} testId="agentsFilterSidebar-toggle-show" />
+		);
 	}
 
 	return (

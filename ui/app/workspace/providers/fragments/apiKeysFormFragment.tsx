@@ -383,10 +383,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (authType) {
 				setClineAuthType(authType);
 			} else {
-				const hasManualCreds = Boolean(
-					form.getValues("key.value")?.value ||
-					form.getValues("key.cline_key_config.client_id")?.value,
-				);
+				const hasManualCreds = Boolean(form.getValues("key.value")?.value || form.getValues("key.cline_key_config.client_id")?.value);
 				if (hasManualCreds) {
 					setClineAuthType("manual");
 					form.setValue("key.cline_key_config._auth_type", "manual");
@@ -406,10 +403,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (authType) {
 				setCodebuddyAuthType(authType);
 			} else {
-				const hasManualCreds = Boolean(
-					form.getValues("key.value")?.value ||
-					form.getValues("key.codebuddy_key_config.user_id")?.value,
-				);
+				const hasManualCreds = Boolean(form.getValues("key.value")?.value || form.getValues("key.codebuddy_key_config.user_id")?.value);
 				if (hasManualCreds) {
 					setCodebuddyAuthType("manual");
 					form.setValue("key.codebuddy_key_config._auth_type", "manual");
@@ -430,8 +424,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				setCodexAuthType(authType);
 			} else {
 				const hasManualCreds = Boolean(
-					form.getValues("key.codex_key_config.client_id")?.value ||
-					form.getValues("key.codex_key_config.account_id")?.value,
+					form.getValues("key.codex_key_config.client_id")?.value || form.getValues("key.codex_key_config.account_id")?.value,
 				);
 				if (hasManualCreds) {
 					setCodexAuthType("manual");
@@ -453,8 +446,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				setZedAuthType(authType);
 			} else {
 				const hasManualCreds = Boolean(
-					form.getValues("key.zed_key_config.system_id")?.value ||
-					form.getValues("key.zed_key_config.organization_id")?.value,
+					form.getValues("key.zed_key_config.system_id")?.value || form.getValues("key.zed_key_config.organization_id")?.value,
 				);
 				if (hasManualCreds) {
 					setZedAuthType("manual");
@@ -475,10 +467,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (authType) {
 				setTraycerAuthType(authType);
 			} else {
-				const hasManualCreds = Boolean(
-					form.getValues("key.value") ||
-					form.getValues("key.traycer_key_config.access_token")?.value,
-				);
+				const hasManualCreds = Boolean(form.getValues("key.value") || form.getValues("key.traycer_key_config.access_token")?.value);
 				const hasOAuth = Boolean(form.getValues("key.traycer_key_config.refresh_token")?.value);
 				if (hasManualCreds && !hasOAuth) {
 					setTraycerAuthType("manual");
@@ -968,7 +957,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (!codebuddyPollActive.current) return;
 			if (res.status === "success" && res.refresh_token) {
 				stopCodeBuddyPolling();
-				form.setValue("key.codebuddy_key_config.refresh_token", { value: res.refresh_token, ref: "" }, { shouldDirty: true, shouldValidate: true });
+				form.setValue(
+					"key.codebuddy_key_config.refresh_token",
+					{ value: res.refresh_token, ref: "" },
+					{ shouldDirty: true, shouldValidate: true },
+				);
 				if (res.access_token) {
 					form.setValue("key.codebuddy_key_config.access_token", { value: res.access_token, ref: "" }, { shouldDirty: true });
 				}
@@ -1027,9 +1020,12 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			window.open(challenge.verification_uri_complete, "_blank", "noopener,noreferrer");
 			traycerPollActive.current = true;
 			setTraycerPolling(true);
-			traycerPollTimer.current = setInterval(() => {
-				void pollTraycerOnce(challenge.device_code);
-			}, (challenge.interval || 5) * 1000);
+			traycerPollTimer.current = setInterval(
+				() => {
+					void pollTraycerOnce(challenge.device_code);
+				},
+				(challenge.interval || 5) * 1000,
+			);
 		} catch (err: any) {
 			setTraycerError(err?.data?.error || err?.message || "Failed to start Traycer device flow");
 		}
@@ -1048,7 +1044,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (res.status === "success" && (refreshToken || accessToken)) {
 				stopTraycerPolling();
 				if (refreshToken) {
-					form.setValue("key.traycer_key_config.refresh_token", { value: refreshToken, ref: "" }, { shouldDirty: true, shouldValidate: true });
+					form.setValue(
+						"key.traycer_key_config.refresh_token",
+						{ value: refreshToken, ref: "" },
+						{ shouldDirty: true, shouldValidate: true },
+					);
 				}
 				if (accessToken) {
 					form.setValue("key.traycer_key_config.access_token", { value: accessToken, ref: "" }, { shouldDirty: true });
@@ -1267,55 +1267,68 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				/>
 			</div>
 			{/* Hide API Key field for providers with dedicated auth tabs */}
-			{!isAzure && !isBedrock && !isBedrockMantle && !isSageMaker && !isVertex && !isAntigravity && !isDatabricks && !isOpenAICompatible && !isGithubCopilot && !isZed && !isCline && !isCodex && !isCodeBuddy && !isTraycer && (
-				<FormField
-					control={control}
-					name={`key.value`}
-					render={({ field }) => (
-						<FormItem>
-							<FormLabel>
-								{isGithubCopilot ? "Copilot API Token" : isCline ? "Cline API Key" : isCodex ? "Codex Access Token" : "API Key"}{" "}
-								{isVLLM || isGithubCopilot ? "(Optional)" : isCline ? clineKeySuffix : isCodex ? codexKeySuffix : ""}
-							</FormLabel>
-							{isGithubCopilot && (
-								<FormDescription>
-									Requires Network Config &gt; Base URL set to the host the token was issued for, because a Copilot token does not carry
-									one. Also expires after about 30 minutes, and Bifrost cannot refresh a token it did not mint, so prefer the GitHub App
-									below for anything long-running.
-								</FormDescription>
-							)}
-							{isCline && (
-								<FormDescription>
-									A static key from the Cline dashboard, or leave blank to use OAuth below. OAuth needs no manual key: Bifrost exchanges the
-									refresh token for short-lived access tokens automatically.
-								</FormDescription>
-							)}
-							{isCodex && (
-								<FormDescription>
-									A ChatGPT session access token, or leave blank to use OAuth below. OAuth needs no manual key: Bifrost exchanges the
-									refresh token for short-lived access tokens automatically.
-								</FormDescription>
-							)}
-							<FormControl>
-								<SecretVarInput
-									placeholder={
-										isGithubCopilot
-											? "Copilot API token, or leave blank to use a GitHub App"
-											: isCline
-												? "Cline API key, or leave blank to use OAuth"
-												: isCodex
-													? "Codex access token, or leave blank to use OAuth"
-													: "API Key or env.MY_KEY"
-									}
-									type="text"
-									{...field}
-								/>
-							</FormControl>
-							<FormMessage />
-						</FormItem>
-					)}
-				/>
-			)}
+			{!isAzure &&
+				!isBedrock &&
+				!isBedrockMantle &&
+				!isSageMaker &&
+				!isVertex &&
+				!isAntigravity &&
+				!isDatabricks &&
+				!isOpenAICompatible &&
+				!isGithubCopilot &&
+				!isZed &&
+				!isCline &&
+				!isCodex &&
+				!isCodeBuddy &&
+				!isTraycer && (
+					<FormField
+						control={control}
+						name={`key.value`}
+						render={({ field }) => (
+							<FormItem>
+								<FormLabel>
+									{isGithubCopilot ? "Copilot API Token" : isCline ? "Cline API Key" : isCodex ? "Codex Access Token" : "API Key"}{" "}
+									{isVLLM || isGithubCopilot ? "(Optional)" : isCline ? clineKeySuffix : isCodex ? codexKeySuffix : ""}
+								</FormLabel>
+								{isGithubCopilot && (
+									<FormDescription>
+										Requires Network Config &gt; Base URL set to the host the token was issued for, because a Copilot token does not carry
+										one. Also expires after about 30 minutes, and Bifrost cannot refresh a token it did not mint, so prefer the GitHub App
+										below for anything long-running.
+									</FormDescription>
+								)}
+								{isCline && (
+									<FormDescription>
+										A static key from the Cline dashboard, or leave blank to use OAuth below. OAuth needs no manual key: Bifrost exchanges
+										the refresh token for short-lived access tokens automatically.
+									</FormDescription>
+								)}
+								{isCodex && (
+									<FormDescription>
+										A ChatGPT session access token, or leave blank to use OAuth below. OAuth needs no manual key: Bifrost exchanges the
+										refresh token for short-lived access tokens automatically.
+									</FormDescription>
+								)}
+								<FormControl>
+									<SecretVarInput
+										placeholder={
+											isGithubCopilot
+												? "Copilot API token, or leave blank to use a GitHub App"
+												: isCline
+													? "Cline API key, or leave blank to use OAuth"
+													: isCodex
+														? "Codex access token, or leave blank to use OAuth"
+														: "API Key or env.MY_KEY"
+										}
+										type="text"
+										{...field}
+									/>
+								</FormControl>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				)}
 			<>
 				<FormField
 					control={control}
@@ -2217,7 +2230,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 											data-testid="cline-oauth-copy-url-btn"
 											onClick={() => void handleClineCopy("url")}
 										>
-											{clineCopied === "url" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{clineCopied === "url" ? (
+												<Check className="mr-2 h-3.5 w-3.5 text-green-600" />
+											) : (
+												<Copy className="mr-2 h-3.5 w-3.5" />
+											)}
 											{clineCopied === "url" ? "Copied!" : "Copy URL"}
 										</Button>
 										<Button
@@ -2228,7 +2245,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 											data-testid="cline-oauth-copy-code-btn"
 											onClick={() => void handleClineCopy("code")}
 										>
-											{clineCopied === "code" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{clineCopied === "code" ? (
+												<Check className="mr-2 h-3.5 w-3.5 text-green-600" />
+											) : (
+												<Copy className="mr-2 h-3.5 w-3.5" />
+											)}
 											{clineCopied === "code" ? "Copied!" : "Copy code"}
 										</Button>
 									</div>
@@ -2241,8 +2262,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
 								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
 								<p className="text-muted-foreground text-sm">
-									Cline accepts either credential. Fill in <strong>one</strong> of the two. A <strong>static API key</strong> is
-									simpler for testing, or paste an <strong>OAuth refresh token</strong> from the WorkOS device flow.
+									Cline accepts either credential. Fill in <strong>one</strong> of the two. A <strong>static API key</strong> is simpler for
+									testing, or paste an <strong>OAuth refresh token</strong> from the WorkOS device flow.
 								</p>
 							</div>
 							<FormField
@@ -2336,7 +2357,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								</div>
 								<Button
 									type="button"
-									variant={codebuddyChallenge || hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token")) ? "outline" : "default"}
+									variant={
+										codebuddyChallenge || hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token"))
+											? "outline"
+											: "default"
+									}
 									size="sm"
 									data-testid="codebuddy-oauth-connect-btn"
 									onClick={handleCodeBuddyConnect}
@@ -2404,9 +2429,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 												{...field}
 											/>
 										</FormControl>
-										<FormDescription>
-											OAuth refresh token used to mint short-lived CodeBuddy access tokens automatically.
-										</FormDescription>
+										<FormDescription>OAuth refresh token used to mint short-lived CodeBuddy access tokens automatically.</FormDescription>
 										<FormMessage />
 									</FormItem>
 								)}
@@ -2669,8 +2692,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
 								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
 								<p className="text-muted-foreground text-sm">
-									Paste your Codex OAuth tokens below. The refresh token is required; the client ID defaults to
-									the built-in Codex CLI client, and the account ID defaults to auto-discovery.
+									Paste your Codex OAuth tokens below. The refresh token is required; the client ID defaults to the built-in Codex CLI
+									client, and the account ID defaults to auto-discovery.
 								</p>
 							</div>
 							<FormField
@@ -2760,7 +2783,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								<Button
 									type="button"
 									variant={
-										zedChallenge || hasZedCredentials(form.watch("key.zed_key_config.user_id"), form.watch("key.zed_key_config.access_token"))
+										zedChallenge ||
+										hasZedCredentials(form.watch("key.zed_key_config.user_id"), form.watch("key.zed_key_config.access_token"))
 											? "outline"
 											: "default"
 									}
@@ -2939,7 +2963,9 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								</div>
 								<Button
 									type="button"
-									variant={traycerChallenge || hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "outline" : "default"}
+									variant={
+										traycerChallenge || hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "outline" : "default"
+									}
 									size="sm"
 									data-testid="traycer-oauth-connect-btn"
 									onClick={handleTraycerConnect}
@@ -2988,7 +3014,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 											data-testid="traycer-oauth-copy-url-btn"
 											onClick={() => void handleTraycerCopy("url")}
 										>
-											{traycerCopied === "url" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{traycerCopied === "url" ? (
+												<Check className="mr-2 h-3.5 w-3.5 text-green-600" />
+											) : (
+												<Copy className="mr-2 h-3.5 w-3.5" />
+											)}
 											{traycerCopied === "url" ? "Copied!" : "Copy URL"}
 										</Button>
 										<Button
@@ -2999,7 +3029,11 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 											data-testid="traycer-oauth-copy-code-btn"
 											onClick={() => void handleTraycerCopy("code")}
 										>
-											{traycerCopied === "code" ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{traycerCopied === "code" ? (
+												<Check className="mr-2 h-3.5 w-3.5 text-green-600" />
+											) : (
+												<Copy className="mr-2 h-3.5 w-3.5" />
+											)}
 											{traycerCopied === "code" ? "Copied!" : "Copy code"}
 										</Button>
 									</div>
@@ -3019,9 +3053,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 												{...field}
 											/>
 										</FormControl>
-										<FormDescription>
-											OAuth refresh token used to mint short-lived Traycer access tokens automatically.
-										</FormDescription>
+										<FormDescription>OAuth refresh token used to mint short-lived Traycer access tokens automatically.</FormDescription>
 										<FormMessage />
 									</FormItem>
 								)}
@@ -3032,8 +3064,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
 								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
 								<p className="text-muted-foreground text-sm">
-									Traycer accepts a <strong>static Bearer access token</strong> or an <strong>OAuth refresh token</strong>.
-									Fill in at least one credential.
+									Traycer accepts a <strong>static Bearer access token</strong> or an <strong>OAuth refresh token</strong>. Fill in at least
+									one credential.
 								</p>
 							</div>
 							<FormField

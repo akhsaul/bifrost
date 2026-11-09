@@ -7,7 +7,13 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { getErrorMessage, useGetGuardrailsConfigQuery, useUpdateGuardrailsConfigMutation, useGetProvidersQuery, useGetModelConfigsQuery } from "@/lib/store";
+import {
+	getErrorMessage,
+	useGetGuardrailsConfigQuery,
+	useUpdateGuardrailsConfigMutation,
+	useGetProvidersQuery,
+	useGetModelConfigsQuery,
+} from "@/lib/store";
 import {
 	GUARDRAILS_PLUGIN_NAME,
 	defaultGuardrailsConfig,
@@ -60,7 +66,6 @@ function initialConditionMode(rule?: GuardrailRule | null): CELBuilderMode {
 	return rule.cel_expression?.trim() ? "cel" : "builder";
 }
 
-
 function parseConfig(raw: unknown): GuardrailsPluginConfig {
 	if (!raw || typeof raw !== "object") return defaultGuardrailsConfig();
 	const r = raw as Record<string, unknown>;
@@ -91,12 +96,9 @@ export default function GuardrailsConfigurationView() {
 	useEffect(() => {
 		const cfg = parseConfig(config);
 		setRules(cfg.guardrail_rules);
-
 	}, [config]);
 
 	const providers = parseConfig(config).guardrail_providers;
-
-
 
 	const handleSheetSave = async (saved: GuardrailRule) => {
 		const isNew = !rules.some((r) => r.id === saved.id);
@@ -173,7 +175,6 @@ export default function GuardrailsConfigurationView() {
 					<p className="text-muted-foreground text-sm">Configure guardrail rules to control when to execute guardrails.</p>
 				</div>
 				<div className="flex items-center gap-3">
-
 					<Button onClick={handleCreate} data-testid="guardrails-rule-add">
 						<Plus className="mr-1.5 h-4 w-4" /> Add Rule
 					</Button>
@@ -353,7 +354,7 @@ function RuleSheet({ open, onOpenChange, rule, providers, onSave, isSaving }: Ru
 
 	const handleQueryChange = (celExpression: string, newQuery: RuleGroupType) => {
 		setQuery(newQuery);
-		setFormState((prev) => prev ? { ...prev, cel_expression: celExpression } : null);
+		setFormState((prev) => (prev ? { ...prev, cel_expression: celExpression } : null));
 		setCelError(null);
 	};
 
@@ -362,7 +363,6 @@ function RuleSheet({ open, onOpenChange, rule, providers, onSave, isSaving }: Ru
 	};
 
 	if (!formState) return null;
-
 
 	const isEdit = rule && rule.name !== "";
 

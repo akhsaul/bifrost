@@ -111,7 +111,8 @@ const buildPayload = (config: EditorCacheConfig, mode: CacheMode): CacheConfig =
 		// a previously saved value instead of keeping it.
 		vector_store_namespace: config.vector_store_namespace?.trim() ?? "",
 		default_cache_key: config.default_cache_key?.trim() ?? "",
-		allowed_request_types: config.allowed_request_types && config.allowed_request_types.length > 0 ? config.allowed_request_types : undefined,
+		allowed_request_types:
+			config.allowed_request_types && config.allowed_request_types.length > 0 ? config.allowed_request_types : undefined,
 		cache_type: mode === "direct" ? "direct" : undefined,
 	};
 	if (mode === "direct") {
@@ -219,8 +220,7 @@ export default function CachingView() {
 		];
 		const changed = fields.some((k) => (cacheConfig[k] ?? "") !== (serverCacheConfig[k] ?? ""));
 		const arrayChanged =
-			JSON.stringify(cacheConfig.allowed_request_types ?? []) !==
-			JSON.stringify(serverCacheConfig.allowed_request_types ?? []);
+			JSON.stringify(cacheConfig.allowed_request_types ?? []) !== JSON.stringify(serverCacheConfig.allowed_request_types ?? []);
 		const modeChanged = inferMode(serverCacheConfig) !== mode;
 		return changed || arrayChanged || modeChanged;
 	}, [cacheConfig, serverCacheConfig, mode]);
@@ -560,9 +560,9 @@ export default function CachingView() {
 												onChange={(e) => updateLocal({ vector_store_namespace: e.target.value })}
 											/>
 											<p className="text-muted-foreground text-xs">
-												Bucket/index name where cache entries live. Leave blank to use the default (<code>BifrostSemanticCachePlugin</code>).
-												Changing this points the plugin at a different (possibly empty) bucket. Old entries are not deleted, they just stop
-												being queried.
+												Bucket/index name where cache entries live. Leave blank to use the default (<code>BifrostSemanticCachePlugin</code>
+												). Changing this points the plugin at a different (possibly empty) bucket. Old entries are not deleted, they just
+												stop being queried.
 											</p>
 										</div>
 										<div className="space-y-2">
@@ -600,7 +600,8 @@ export default function CachingView() {
 											className="border-input text-foreground hover:bg-accent hover:text-accent-foreground min-h-9 rounded-sm bg-transparent font-normal"
 										/>
 										<p className="text-muted-foreground text-xs">
-											Limit caching to specific request types. For example, select only <b>Embedding</b> to cache embeddings without caching LLM chat responses. Leave empty to allow all request types.
+											Limit caching to specific request types. For example, select only <b>Embedding</b> to cache embeddings without caching
+											LLM chat responses. Leave empty to allow all request types.
 										</p>
 									</div>
 								</div>

@@ -114,7 +114,6 @@ export function PrometheusFormFragment({
 	// Reset only the fields belonging to the given tab. The other tab's pending
 	// edits are preserved so a Reset on one tab feels scoped.
 
-
 	// One Save and one Reset for the whole form, matching the OTEL fragment. Save
 	// always submitted the entire config, and the per-tab gating is what hid the
 	// plugin-level toggles from anyone working on the Push tab.
@@ -187,53 +186,53 @@ export function PrometheusFormFragment({
 	return (
 		<Form {...form}>
 			<form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-					<div className="flex items-center justify-between gap-4">
-						<div className="flex flex-col gap-1">
-							<h3 className="text-sm font-medium">Overhead breakdown</h3>
-							<p className="text-muted-foreground text-xs">Export per-component Bifrost overhead latency as a histogram.</p>
-						</div>
-						<FormField
-							control={form.control}
-							name="overhead_breakdown_enabled"
-							render={({ field }) => (
-								<FormItem className="flex items-center gap-2">
-									<FormLabel className="text-muted-foreground text-sm font-medium">Enabled</FormLabel>
-									<FormControl>
-										<Switch
-											checked={field.value}
-											onCheckedChange={field.onChange}
-											disabled={!hasPrometheusAccess}
-											data-testid="prometheus-overhead-breakdown-toggle"
-										/>
-									</FormControl>
-								</FormItem>
-							)}
-						/>
+				<div className="flex items-center justify-between gap-4">
+					<div className="flex flex-col gap-1">
+						<h3 className="text-sm font-medium">Overhead breakdown</h3>
+						<p className="text-muted-foreground text-xs">Export per-component Bifrost overhead latency as a histogram.</p>
 					</div>
+					<FormField
+						control={form.control}
+						name="overhead_breakdown_enabled"
+						render={({ field }) => (
+							<FormItem className="flex items-center gap-2">
+								<FormLabel className="text-muted-foreground text-sm font-medium">Enabled</FormLabel>
+								<FormControl>
+									<Switch
+										checked={field.value}
+										onCheckedChange={field.onChange}
+										disabled={!hasPrometheusAccess}
+										data-testid="prometheus-overhead-breakdown-toggle"
+									/>
+								</FormControl>
+							</FormItem>
+						)}
+					/>
+				</div>
 
-					<div className="flex items-center justify-between gap-4">
-						<div className="flex flex-col gap-1">
-							<h3 className="text-sm font-medium">User labels</h3>
-							<p className="text-muted-foreground text-xs">Add user data labels to metrics</p>
-						</div>
-						<FormField
-							control={form.control}
-							name="user_labels_enabled"
-							render={({ field }) => (
-								<FormItem className="flex items-center gap-2">
-									<FormLabel className="text-muted-foreground text-sm font-medium">Enabled</FormLabel>
-									<FormControl>
-										<Switch
-											checked={field.value}
-											onCheckedChange={field.onChange}
-											disabled={!hasPrometheusAccess}
-											data-testid="prometheus-user-labels-toggle"
-										/>
-									</FormControl>
-								</FormItem>
-							)}
-						/>
+				<div className="flex items-center justify-between gap-4">
+					<div className="flex flex-col gap-1">
+						<h3 className="text-sm font-medium">User labels</h3>
+						<p className="text-muted-foreground text-xs">Add user data labels to metrics</p>
 					</div>
+					<FormField
+						control={form.control}
+						name="user_labels_enabled"
+						render={({ field }) => (
+							<FormItem className="flex items-center gap-2">
+								<FormLabel className="text-muted-foreground text-sm font-medium">Enabled</FormLabel>
+								<FormControl>
+									<Switch
+										checked={field.value}
+										onCheckedChange={field.onChange}
+										disabled={!hasPrometheusAccess}
+										data-testid="prometheus-user-labels-toggle"
+									/>
+								</FormControl>
+							</FormItem>
+						)}
+					/>
+				</div>
 
 				<Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "pull" | "push")}>
 					<TabsList className="gap-2">
@@ -295,7 +294,6 @@ export function PrometheusFormFragment({
 								Configure your Prometheus server to scrape this endpoint. Served only while Pull-based scraping is enabled.
 							</p>
 						</div>
-
 					</TabsContent>
 
 					{/* Push-based tab: gates the push gateway loop */}
@@ -507,7 +505,6 @@ export function PrometheusFormFragment({
 								)}
 							</div>
 						</div>
-
 					</TabsContent>
 				</Tabs>
 

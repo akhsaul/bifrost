@@ -127,9 +127,8 @@ export default function AgentGatewayView() {
 					Private Network Allowlist
 				</label>
 				<p className="text-muted-foreground text-sm">
-					Hosts, IP addresses, or CIDR ranges without a scheme or port that Agent Gateway discovery, OAuth, and runtime requests may
-					reach when they resolve to a private or loopback address.
-					Link-local and cloud metadata addresses are always blocked.
+					Hosts, IP addresses, or CIDR ranges without a scheme or port that Agent Gateway discovery, OAuth, and runtime requests may reach
+					when they resolve to a private or loopback address. Link-local and cloud metadata addresses are always blocked.
 				</p>
 				<TagInput
 					id="a2a-private-allowlist"

@@ -224,13 +224,7 @@ export const ProviderIcons = {
 				className={className}
 			>
 				<rect width="24" height="24" rx="6" fill="#2563EB" />
-				<path
-					d="M7 9L10 12L7 15M17 9L14 12L17 15"
-					stroke="white"
-					strokeWidth="2"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-				/>
+				<path d="M7 9L10 12L7 15M17 9L14 12L17 15" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
 				<circle cx="12" cy="12" r="1.5" fill="#38BDF8" />
 			</svg>
 		);
@@ -854,17 +848,8 @@ export const ProviderIcons = {
 				className={className}
 			>
 				<rect width="24" height="24" rx="6" fill="#7C3AED" />
-				<path
-					d="M12 4L19 8V16L12 20L5 16V8L12 4Z"
-					stroke="white"
-					strokeWidth="1.75"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-				/>
-				<path
-					d="M12 8L16 10.5V14.5L12 17L8 14.5V10.5L12 8Z"
-					fill="#A78BFA"
-				/>
+				<path d="M12 4L19 8V16L12 20L5 16V8L12 4Z" stroke="white" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+				<path d="M12 8L16 10.5V14.5L12 17L8 14.5V10.5L12 8Z" fill="#A78BFA" />
 				<circle cx="12" cy="12.5" r="1.5" fill="white" />
 			</svg>
 		);

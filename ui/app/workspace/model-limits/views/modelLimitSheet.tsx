@@ -238,11 +238,11 @@ export default function ModelLimitSheet({ modelConfig, onSave, onCancel }: Model
 
 				let rateLimitPayload:
 					| {
-						token_max_limit?: number | null;
-						token_reset_duration?: string | null;
-						request_max_limit?: number | null;
-						request_reset_duration?: string | null;
-					}
+							token_max_limit?: number | null;
+							token_reset_duration?: string | null;
+							request_max_limit?: number | null;
+							request_reset_duration?: string | null;
+					  }
 					| undefined;
 				if (hasRateLimit) {
 					rateLimitPayload = {
@@ -281,15 +281,15 @@ export default function ModelLimitSheet({ modelConfig, onSave, onCancel }: Model
 					budgets: budgetsPayload.length > 0 ? budgetsPayload : undefined,
 					rate_limit:
 						(data.tokenMaxLimit !== undefined && data.tokenMaxLimit !== null) ||
-							(data.requestMaxLimit !== undefined && data.requestMaxLimit !== null)
+						(data.requestMaxLimit !== undefined && data.requestMaxLimit !== null)
 							? {
-								token_max_limit: data.tokenMaxLimit,
-								token_reset_duration:
-									data.tokenMaxLimit !== undefined && data.tokenMaxLimit !== null ? data.tokenResetDuration || "1h" : undefined,
-								request_max_limit: data.requestMaxLimit,
-								request_reset_duration:
-									data.requestMaxLimit !== undefined && data.requestMaxLimit !== null ? data.requestResetDuration || "1h" : undefined,
-							}
+									token_max_limit: data.tokenMaxLimit,
+									token_reset_duration:
+										data.tokenMaxLimit !== undefined && data.tokenMaxLimit !== null ? data.tokenResetDuration || "1h" : undefined,
+									request_max_limit: data.requestMaxLimit,
+									request_reset_duration:
+										data.requestMaxLimit !== undefined && data.requestMaxLimit !== null ? data.requestResetDuration || "1h" : undefined,
+								}
 							: undefined,
 				}).unwrap();
 				toast.success("Limit created successfully");

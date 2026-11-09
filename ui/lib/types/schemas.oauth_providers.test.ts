@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	clineKeyConfigSchema,
-	codexKeyConfigSchema,
-	zedKeyConfigSchema,
-	modelProviderKeySchema,
-} from "./schemas";
+import { clineKeyConfigSchema, codexKeyConfigSchema, zedKeyConfigSchema, modelProviderKeySchema } from "./schemas";
 
 const base = { id: "k1", name: "test-key", models: ["*"], blacklisted_models: [], weight: 1 };
 const secret = (value: string) => ({ value, ref: "" });

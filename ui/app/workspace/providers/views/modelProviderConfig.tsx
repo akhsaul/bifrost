@@ -32,10 +32,10 @@ function TestProviderDialog({ provider, isKeyless, children }: { provider: Model
 	const handleTest = async () => {
 		const modelToUse = selectedModel || "default";
 		setIsTesting(true);
-		
+
 		const num1 = Math.floor(Math.random() * 10) + 1;
 		const num2 = Math.floor(Math.random() * 10) + 1;
-		
+
 		const payload: any = {
 			model: `${provider.name}/${modelToUse}`,
 			messages: [{ role: "user", content: `return only calculation for ${num1} + ${num2} = ?` }],
@@ -79,14 +79,12 @@ function TestProviderDialog({ provider, isKeyless, children }: { provider: Model
 			<DialogContent onClick={(e) => e.stopPropagation()}>
 				<DialogHeader>
 					<DialogTitle>Test Provider: {provider.name}</DialogTitle>
-					<DialogDescription>
-						Send a simple calculation test to verify the provider connection.
-					</DialogDescription>
+					<DialogDescription>Send a simple calculation test to verify the provider connection.</DialogDescription>
 				</DialogHeader>
 
 				<div className="flex flex-col gap-4 py-4">
 					{noKeys ? (
-						<div className="text-sm font-medium text-destructive">
+						<div className="text-destructive text-sm font-medium">
 							Error: This provider does not have any keys configured. Please add a key first to test it.
 						</div>
 					) : (
@@ -158,7 +156,7 @@ export default function ModelProviderConfig({ provider, onRequestDelete }: Props
 					data-testid="provider-test-btn"
 				>
 					<Play className="h-4 w-4" />
-					<span className="hidden xl:inline ml-2">Test</span>
+					<span className="ml-2 hidden xl:inline">Test</span>
 				</Button>
 			</TestProviderDialog>
 			{onRequestDelete && hasDeleteProviderAccess && (
@@ -181,7 +179,9 @@ export default function ModelProviderConfig({ provider, onRequestDelete }: Props
 						aria-label={hasUpdateProviderAccess ? "Edit provider configuration" : "View provider configuration"}
 					>
 						<SettingsIcon className="h-4 w-4" />
-						<span className="hidden @3xl/card-header:inline">{hasUpdateProviderAccess ? "Edit Provider Config" : "View Provider Config"}</span>
+						<span className="hidden @3xl/card-header:inline">
+							{hasUpdateProviderAccess ? "Edit Provider Config" : "View Provider Config"}
+						</span>
 					</Button>
 				</TooltipTrigger>
 				<TooltipContent>{hasUpdateProviderAccess ? "Edit Provider Config" : "View Provider Config"}</TooltipContent>

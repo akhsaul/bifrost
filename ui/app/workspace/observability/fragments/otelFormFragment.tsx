@@ -726,8 +726,8 @@ function OtelProfileSection({ form, control, index, hasOtelAccess, canRemove, op
 												<div className="space-y-0.5">
 													<FormLabel className="text-base">Export Raw Payloads</FormLabel>
 													<FormDescription>
-														Attach the raw provider request and response bodies to exported spans. Requires raw request/response storage
-														to be enabled on the provider.
+														Attach the raw provider request and response bodies to exported spans. Requires raw request/response storage to
+														be enabled on the provider.
 													</FormDescription>
 												</div>
 												<FormControl>

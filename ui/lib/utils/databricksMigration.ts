@@ -201,7 +201,9 @@ const portableExtraHeaders = (headers: Record<string, string> | undefined, warni
 		Object.entries(headers).filter(([key, value]) => {
 			if (key.trim().toLowerCase() === "authorization") return false;
 			if (isMaskedHeaderValue(value)) {
-				warnings.push(`The "${key}" extra header is stored as a literal value and cannot be copied; re-enter it on the Databricks provider after migrating.`);
+				warnings.push(
+					`The "${key}" extra header is stored as a literal value and cannot be copied; re-enter it on the Databricks provider after migrating.`,
+				);
 				return false;
 			}
 			return true;

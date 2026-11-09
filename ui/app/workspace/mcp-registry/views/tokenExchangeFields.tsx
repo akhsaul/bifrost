@@ -467,7 +467,9 @@ export function TokenExchangeFields({
 											data-testid="token-exchange-resource-token-endpoint-input"
 										/>
 									</FormControl>
-									<p className="text-muted-foreground text-xs">Leave empty to discover it from the audience; the server must support the jwt-bearer grant.</p>
+									<p className="text-muted-foreground text-xs">
+										Leave empty to discover it from the audience; the server must support the jwt-bearer grant.
+									</p>
 									<FormMessage />
 								</FormItem>
 							)}

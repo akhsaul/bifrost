@@ -1003,7 +1003,6 @@ export function LogDetailView({
 					<span className="text-foreground font-medium">Request details</span>
 				</div>
 				<div className="flex items-center gap-3">
-
 					{onClose ? (
 						<AlertDialog>
 							<DropdownMenu>
@@ -2435,26 +2434,26 @@ export function LogDetailView({
 									</div>
 								</>
 							)}
-					{!isContainer &&
-						!isPassthrough &&
-						(() => {
-							const outgoing = log.metadata?.outgoing_bifrost as { headers?: Record<string, string> } | undefined;
-							const headers = outgoing?.headers;
-							if (!headers || Object.keys(headers).length === 0) return null;
-							return (
-							<>
-								<DottedSeparator />
-								<div className="space-y-4">
-									<BlockHeader title="OUTGOING BIFROST" />
-									<div className="grid w-full grid-cols-3 items-start justify-between gap-4">
-										{Object.entries(headers).map(([key, value]) => (
-											<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
-										))}
-									</div>
-								</div>
-							</>
-							);
-						})()}
+						{!isContainer &&
+							!isPassthrough &&
+							(() => {
+								const outgoing = log.metadata?.outgoing_bifrost as { headers?: Record<string, string> } | undefined;
+								const headers = outgoing?.headers;
+								if (!headers || Object.keys(headers).length === 0) return null;
+								return (
+									<>
+										<DottedSeparator />
+										<div className="space-y-4">
+											<BlockHeader title="OUTGOING BIFROST" />
+											<div className="grid w-full grid-cols-3 items-start justify-between gap-4">
+												{Object.entries(headers).map(([key, value]) => (
+													<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
+												))}
+											</div>
+										</div>
+									</>
+								);
+							})()}
 					</div>
 				</details>
 				<Tabs key={log.id} value={activeTab} onValueChange={setTabParam} className="gap-2">
@@ -2970,43 +2969,43 @@ export function LogDetailView({
 																</div>
 															) : text ? (
 																<>
-																{isJson(text) ? (
-																	<CodeEditor
-																		wrap
-																		code={(() => {
-																			try {
-																				return JSON.stringify(JSON.parse(text), null, 2);
-															} catch {
-																return text;
-															}
-														})()}
-														lang="json"
-														readonly
-														autoResize
-														options={{
-															collapsibleBlocks: true,
-															showIndentLines: false,
-															disableHover: true,
-														}}
-													/>
-												) : (
-													<CollapsibleCode text={text} preview={3} mono={false} />
-												)}
-												{log.output_message.tool_calls && log.output_message.tool_calls.length > 0 && (
-													<div className="mt-2">
-														<LogChatMessageView
-															message={{ role: "assistant", content: "", tool_calls: log.output_message.tool_calls }}
-															audioFormat={audioFormat}
-															redactionMapping={activeOutputRevealMapping}
-														/>
-													</div>
-												)}
-												</>
-											) : (
+																	{isJson(text) ? (
+																		<CodeEditor
+																			wrap
+																			code={(() => {
+																				try {
+																					return JSON.stringify(JSON.parse(text), null, 2);
+																				} catch {
+																					return text;
+																				}
+																			})()}
+																			lang="json"
+																			readonly
+																			autoResize
+																			options={{
+																				collapsibleBlocks: true,
+																				showIndentLines: false,
+																				disableHover: true,
+																			}}
+																		/>
+																	) : (
+																		<CollapsibleCode text={text} preview={3} mono={false} />
+																	)}
+																	{log.output_message.tool_calls && log.output_message.tool_calls.length > 0 && (
+																		<div className="mt-2">
+																			<LogChatMessageView
+																				message={{ role: "assistant", content: "", tool_calls: log.output_message.tool_calls }}
+																				audioFormat={audioFormat}
+																				redactionMapping={activeOutputRevealMapping}
+																			/>
+																		</div>
+																	)}
+																</>
+															) : (
 																<LogChatMessageView
 																	message={log.output_message}
-														audioFormat={audioFormat}
-														redactionMapping={activeOutputRevealMapping}
+																	audioFormat={audioFormat}
+																	redactionMapping={activeOutputRevealMapping}
 																/>
 															)}
 														</MessageRow>

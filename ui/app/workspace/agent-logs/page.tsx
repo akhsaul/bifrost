@@ -331,7 +331,6 @@ export default function AgentLogsPage() {
 		[filters, loadingSessionIds, triggerGetSessionMembers],
 	);
 
-
 	const handleToggleSession = useCallback(
 		(log: AgentLogSummary) => {
 			setExpandedSessionIds((prev) => {

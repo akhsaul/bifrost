@@ -758,10 +758,7 @@ export const codebuddyKeyConfigSchema = z
 	})
 	.superRefine((data, ctx) => {
 		const started =
-			isSecretVarSet(data.user_id) ||
-			isSecretVarSet(data.refresh_token) ||
-			isSecretVarSet(data.access_token) ||
-			isSecretVarSet(data.email);
+			isSecretVarSet(data.user_id) || isSecretVarSet(data.refresh_token) || isSecretVarSet(data.access_token) || isSecretVarSet(data.email);
 		if (!started) return;
 
 		if (!isSecretVarSet(data.refresh_token)) {

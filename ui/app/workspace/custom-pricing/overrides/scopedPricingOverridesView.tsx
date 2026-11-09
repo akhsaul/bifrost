@@ -391,15 +391,17 @@ export default function ScopedPricingOverridesView() {
 
 				{/* The label is hidden below sm, leaving an icon with no accessible
 				    name, so the name is carried on the button itself. */}
-				{hasCreateAccess && (<Button
-					data-testid="pricing-override-create-btn"
-					onClick={openCreateDrawer}
-					className="gap-2 sm:ml-auto"
-					aria-label="Add pricing override"
-				>
-					<Plus className="h-4 w-4" />
-					<span className="hidden sm:inline">Add Override</span>
-				</Button>)}
+				{hasCreateAccess && (
+					<Button
+						data-testid="pricing-override-create-btn"
+						onClick={openCreateDrawer}
+						className="gap-2 sm:ml-auto"
+						aria-label="Add pricing override"
+					>
+						<Plus className="h-4 w-4" />
+						<span className="hidden sm:inline">Add Override</span>
+					</Button>
+				)}
 			</div>
 
 			<div className="mb-2 overflow-hidden rounded-sm border">

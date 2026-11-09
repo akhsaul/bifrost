@@ -30,19 +30,7 @@ import {
 } from "@/lib/store";
 import { VirtualMCP } from "@/lib/types/virtualMcps";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import {
-	Check,
-	ChevronLeft,
-	ChevronRight,
-	Copy,
-	Loader2,
-	MoreHorizontal,
-	Pencil,
-	Plus,
-	Search,
-	Server,
-	Trash2,
-} from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Loader2, MoreHorizontal, Pencil, Plus, Search, Server, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 interface VirtualMCPsTableProps {
