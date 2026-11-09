@@ -1036,3 +1036,67 @@ func BenchmarkWithGatewayToolSearch_NoDeferredTools(b *testing.B) {
 		}
 	}
 }
+
+type fakeWebSearchExec struct {
+	enabled bool
+	called  int
+}
+
+func (f *fakeWebSearchExec) HasEnabledProviders() bool { return f.enabled }
+func (f *fakeWebSearchExec) ExecuteToolCall(_ *schemas.BifrostContext, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
+	f.called++
+	out := "search result via router"
+	return &schemas.ChatMessage{
+		Role:            schemas.ChatMessageRoleTool,
+		Content:         &schemas.ChatMessageContent{ContentStr: &out},
+		ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: call.ID},
+	}
+}
+
+func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t *testing.T) {
+	exec := &fakeWebSearchExec{enabled: true}
+
+	// 1. Explicit bifrostInternal/web_search in ProviderConfig.InjectedTools
+	explicitCfg := &schemas.ProviderConfig{
+		InjectedTools: []schemas.InjectedTool{
+			{Name: "web_search", MCPClientName: "bifrostInternal", ToolName: "web_search"},
+		},
+	}
+	chatReq := &schemas.BifrostRequest{
+		RequestType: schemas.ChatCompletionRequest,
+		ChatRequest: &schemas.BifrostChatRequest{Model: "argon"},
+	}
+	set := withGatewayWebSearch(nil, exec, explicitCfg, chatReq, schemas.Ollama, "argon")
+	require.NotNil(t, set)
+	assert.True(t, set.isInjected("web_search"))
+
+	// 2. Client sends web_search_options to a model/provider without native search (e.g. Ollama / Groq / vLLM)
+	autoReq := &schemas.BifrostRequest{
+		RequestType: schemas.ChatCompletionRequest,
+		ChatRequest: &schemas.BifrostChatRequest{
+			Model:  "argon",
+			Params: &schemas.ChatParameters{WebSearchOptions: &schemas.ChatWebSearchOptions{}},
+		},
+	}
+	autoSet := withGatewayWebSearch(nil, exec, nil, autoReq, schemas.Ollama, "argon")
+	require.NotNil(t, autoSet)
+	assert.True(t, autoSet.isInjected("web_search"))
+
+	// 3. Native web-search provider (OpenAI) without explicit override keeps native web search
+	nativeSet := withGatewayWebSearch(nil, exec, nil, autoReq, schemas.OpenAI, "gpt-4.1")
+	assert.Nil(t, nativeSet)
+}
+
+func BenchmarkWithGatewayWebSearch_NoWebSearch(b *testing.B) {
+	exec := &fakeWebSearchExec{enabled: true}
+	req := &schemas.BifrostRequest{
+		RequestType: schemas.ChatCompletionRequest,
+		ChatRequest: &schemas.BifrostChatRequest{Model: "gpt-4.1"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if withGatewayWebSearch(nil, exec, nil, req, schemas.OpenAI, "gpt-4.1") != nil {
+			b.Fatal("unexpected web search injection")
+		}
+	}
+}

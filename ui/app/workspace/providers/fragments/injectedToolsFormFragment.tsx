@@ -102,10 +102,11 @@ function InjectedToolRow({ form, index, lockPickers, onRemove }: InjectedToolRow
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the id resolves, not on every edit
 	}, [savedClient.status, savedClient.id, savedClient.name]);
 
-	const toolsQuery = useGetMCPClientsQuery({ server: clientId, limit: 1 }, { skip: clientId === "" });
+	const isBifrostInternal = clientId === "bifrostInternal" || clientName === "bifrostInternal";
+	const toolsQuery = useGetMCPClientsQuery({ server: clientId, limit: 1 }, { skip: clientId === "" || isBifrostInternal });
 	const selectedClient = toolsQuery.data?.clients?.[0];
-	const tools = selectedClient?.tools ?? [];
-	const menuState = toolMenuState(clientId, toolsQuery, tools.length);
+	const tools = isBifrostInternal ? [{ name: "web_search" }] : (selectedClient?.tools ?? []);
+	const menuState = isBifrostInternal ? "ready" : toolMenuState(clientId, toolsQuery, tools.length);
 
 	// The picker reports only the id; the provider config stores the name.
 	useEffect(() => {
@@ -335,17 +336,37 @@ export function InjectedToolsFormFragment({ provider }: InjectedToolsFormFragmen
 				)}
 
 				<div className="flex justify-between space-x-2 pb-6">
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={lockPickers}
-						onClick={() => append(emptyToolRow())}
-						data-testid="provider-tools-add-btn"
-					>
-						<Plus className="mr-1 h-3.5 w-3.5" />
-						Add tool
-					</Button>
+					<div className="flex items-center gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={lockPickers}
+							onClick={() => append(emptyToolRow())}
+							data-testid="provider-tools-add-btn"
+						>
+							<Plus className="mr-1 h-3.5 w-3.5" />
+							Add tool
+						</Button>
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							disabled={lockPickers || fields.some((f) => f.mcp_client_name === "bifrostInternal" && f.tool_name === "web_search")}
+							onClick={() =>
+								append({
+									name: "web_search",
+									mcp_client_id: "bifrostInternal",
+									mcp_client_name: "bifrostInternal",
+									tool_name: "web_search",
+								})
+							}
+							data-testid="provider-tools-add-bifrost-search-btn"
+						>
+							<Plus className="mr-1 h-3.5 w-3.5" />
+							Inject Bifrost Search Router (web_search)
+						</Button>
+					</div>
 					<Button
 						type="submit"
 						data-testid="provider-tools-save-btn"

@@ -592,6 +592,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_codebuddy_key_config_columns"}, run: migrationAddCodeBuddyKeyConfigColumns},
 	{IDs: []string{"cleanup_antigravity_oauth_keys"}, run: migrationCleanupAntigravityOAuthKeys},
 	{IDs: []string{"add_traycer_key_config_columns"}, run: migrationAddTraycerKeyConfigColumns},
+	{IDs: []string{"add_search_tables"}, run: migrationAddSearchTables},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -1265,6 +1266,19 @@ func migrationAddRelaysTables(ctx context.Context, db *gorm.DB, logger schemas.L
 		},
 		Rollback: func(*gorm.DB) error {
 			return fmt.Errorf("%s is non-rollbackable: dropping the relay tables would permanently delete endpoints, their credentials and virtual-key grants", migrationName)
+		},
+	})
+}
+
+func migrationAddSearchTables(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_search_tables"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			return tx.WithContext(ctx).AutoMigrate(&tables.TableSearchProvider{}, &tables.TableSearchRoutingRule{})
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: dropping the search tables would permanently delete search providers and routing rules", migrationName)
 		},
 	})
 }

@@ -69,6 +69,7 @@ func setupRDBTestStore(t *testing.T) *RDBConfigStore {
 	require.NoError(t, err, "Failed to migrate test database")
 	require.NoError(t, migrationAddAgentGatewayTables(context.Background(), db, testMigrationLogger), "Failed to migrate Agent Gateway tables")
 	require.NoError(t, migrationAddRelaysTables(context.Background(), db, testMigrationLogger), "Failed to migrate relay tables")
+	require.NoError(t, migrationAddSearchTables(context.Background(), db, testMigrationLogger), "Failed to migrate search tables")
 
 	// Virtual MCP tables (separate call: the in-batch AutoMigrate above does not create
 	// enterprise_mcp_tool_groups reliably). MCP client create now cross-checks slugs against them.
@@ -6154,4 +6155,67 @@ func TestDeleteAbandonedOauthConfigs_ConcurrentClientLinkSurvives(t *testing.T) 
 	var clients int64
 	require.NoError(t, db.Model(&tables.TableMCPClient{}).Where("client_id = ?", "racing-client").Count(&clients).Error)
 	assert.Equal(t, int64(1), clients, "the sweep must never cascade-delete a just-linked MCP client")
+}
+
+func TestSearchStoreRoundTrip(t *testing.T) {
+	store := setupRDBTestStore(t)
+	ctx := context.Background()
+
+	tavilyCfg := &schemas.SearchProviderConfig{
+		Name:        "tavily-prod",
+		Description: "Primary Tavily search",
+		Type:        schemas.SearchProviderTypeService,
+		ServiceType: schemas.SearchServiceTavily,
+		Keys: []schemas.SearchKey{
+			{ID: "k-1", Name: "main-key", Value: *schemas.NewSecretVar("tvly-12345"), Weight: 1},
+		},
+		Budget: &schemas.SearchBudgetConfig{
+			MaxLimit:      25,
+			ResetDuration: "1M",
+		},
+		RateLimit: &schemas.SearchRateLimitConfig{
+			RequestMaxLimit:      1000,
+			RequestResetDuration: "1M",
+		},
+	}
+	require.NoError(t, store.CreateSearchProvider(ctx, tavilyCfg))
+
+	llmCfg := &schemas.SearchProviderConfig{
+		Name:        "gemini-flash-search",
+		Description: "Gemini 3.8 Flash Web Search",
+		Type:        schemas.SearchProviderTypeLLM,
+		LLMProvider: schemas.Gemini,
+		Models:      []string{"gemini-3.8-flash", "gemini-2.5-flash"},
+	}
+	require.NoError(t, store.CreateSearchProvider(ctx, llmCfg))
+
+	provs, err := store.ListSearchProviders(ctx)
+	require.NoError(t, err)
+	require.Len(t, provs, 2)
+	assert.Equal(t, "tvly-12345", provs[0].Keys[0].Value.GetValue())
+	assert.Equal(t, schemas.Gemini, provs[1].LLMProvider)
+	assert.Equal(t, []string{"gemini-3.8-flash", "gemini-2.5-flash"}, provs[1].Models)
+
+	rule := &schemas.SearchRoutingRule{
+		ID:       "rule-1",
+		Name:     "Default Search Chain",
+		Enabled:  true,
+		Scope:    "global",
+		Strategy: "priority",
+		Priority: 0,
+		Targets: []schemas.SearchRoutingTarget{
+			{Provider: "tavily-prod", Priority: 1, Weight: 1},
+		},
+		Fallbacks: []schemas.SearchRoutingFallback{
+			{Provider: "gemini-flash-search", Model: "gemini-3.8-flash"},
+		},
+	}
+	require.NoError(t, store.CreateSearchRoutingRule(ctx, rule))
+
+	rules, err := store.ListSearchRoutingRules(ctx)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, "Default Search Chain", rules[0].Name)
+	require.Len(t, rules[0].Fallbacks, 1)
+	assert.Equal(t, "gemini-3.8-flash", rules[0].Fallbacks[0].Model)
 }

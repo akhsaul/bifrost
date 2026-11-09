@@ -276,6 +276,7 @@ type BifrostHTTPServer struct {
 	NotificationService  *handlers.NotificationService
 	RSSFeedsHandler      *handlers.RSSFeedsHandler
 	WarpHandler          *handlers.WarpHandler
+	SearchHandler        *handlers.SearchHandler
 	MCPServerHandler     *handlers.MCPServerHandler
 	AgentGatewayHandler  *handlers.AgentGatewayHandler
 	devPprofHandler      *handlers.DevPprofHandler
@@ -2949,6 +2950,9 @@ func (s *BifrostHTTPServer) RegisterInferenceRoutes(ctx context.Context, middlew
 	if s.relays != nil {
 		handlers.NewRelayGatewayHandler(s.relays, s.Config, logger).RegisterRoutes(s.Router, middlewares...)
 	}
+	if s.SearchHandler != nil {
+		s.SearchHandler.RegisterInferenceRoutes(s.Router, middlewares...)
+	}
 	if s.AgentGatewayHandler != nil {
 		protocolMiddlewares := append([]schemas.BifrostHTTPMiddleware{}, middlewares...)
 		validator, _ := s.virtualKeyCache().(handlers.AgentGatewayVirtualKeyValidator)
@@ -3276,6 +3280,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	}
 	if s.WarpHandler != nil {
 		s.WarpHandler.RegisterRoutes(s.Router, middlewares...)
+	}
+	if s.SearchHandler != nil {
+		s.SearchHandler.RegisterRoutes(s.Router, middlewares...)
 	}
 	if s.Config.ConfigStore != nil && s.SidekiqRunner != nil {
 		handlers.NewSidekiqHandler(s.Config.ConfigStore, s.SidekiqRunner).RegisterRoutes(s.Router, middlewares...)
@@ -3768,6 +3775,7 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// Initialize the Agent Gateway once before either management or protocol
 	// routes are registered.
 	s.InitializeRelays(s.Ctx, nil, nil)
+	s.InitializeSearch(s.Ctx)
 	if err = s.InitializeAgentGateway(s.Ctx, nil, nil); err != nil {
 		if s.WSTicketStore != nil {
 			s.WSTicketStore.Stop()
