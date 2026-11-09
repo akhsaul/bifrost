@@ -522,7 +522,8 @@ func makeTestJWT(exp time.Time) string {
 
 func TestTraycerRefreshTokenRotationAndPersistence(t *testing.T) {
 	token1 := makeTestJWT(time.Now().Add(30 * time.Second)) // within 60s refresh margin so next call refreshes again
-	token2 := makeTestJWT(time.Now().Add(2 * time.Hour))
+	token2 := makeTestJWT(time.Now().Add(30 * time.Second))
+	token3 := makeTestJWT(time.Now().Add(2 * time.Hour))
 
 	refreshCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -555,12 +556,23 @@ func TestTraycerRefreshTokenRotationAndPersistence(t *testing.T) {
 					Token:        token2,
 					RefreshToken: "refresh-3",
 				})
+			case 3:
+				if body["refreshToken"] != "refresh-3" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "Refresh token has already been used: " + body["refreshToken"]})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(traycer.TraycerRefreshResponse{
+					Token:        token3,
+					RefreshToken: "refresh-4",
+				})
 			default:
 				w.WriteHeader(http.StatusInternalServerError)
 			}
 		case "/inference/gemini/models/gemini-4-argon:generateContent":
 			auth := r.Header.Get("Authorization")
-			if auth != "Bearer "+token1 && auth != "Bearer "+token2 {
+			if auth != "Bearer "+token1 && auth != "Bearer "+token2 && auth != "Bearer "+token3 {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"statusCode":401,"error":"Unauthorized"}`))
 				return
@@ -621,11 +633,22 @@ func TestTraycerRefreshTokenRotationAndPersistence(t *testing.T) {
 		t.Fatal("expected KeyCredentialUpdater to be called with rotated refresh token")
 	}
 
-	// Second call: must use rotated refresh-2 even if caller still passes key with refresh-1
+	// Second call: must use rotated refresh-2 -> refresh-3
 	resp2, bErr2 := p.ChatCompletion(newTestContext(), key, req)
 	require.Nil(t, bErr2)
 	require.NotNil(t, resp2)
 	assert.Equal(t, 2, refreshCalls)
+
+	// Third call: simulate lagging in-memory key still holding intermediate refresh-2 while rotatedRefresh is refresh-3
+	laggingKey := key
+	laggingCfg := *key.TraycerKeyConfig
+	laggingCfg.RefreshToken = *schemas.NewSecretVar("refresh-2")
+	laggingKey.TraycerKeyConfig = &laggingCfg
+
+	resp3, bErr3 := p.ChatCompletion(newTestContext(), laggingKey, req)
+	require.Nil(t, bErr3)
+	require.NotNil(t, resp3)
+	assert.Equal(t, 3, refreshCalls)
 }
 
 func TestTraycerRefreshFailureDoesNotFallbackToExpiredToken(t *testing.T) {

@@ -18,11 +18,11 @@ import (
 )
 
 type traycerRotationState struct {
-	mu                sync.Mutex
-	configuredRefresh string
-	rotatedRefresh    string
-	lastAccessToken   string
-	skipInitialToken  bool
+	mu               sync.Mutex
+	knownRefresh     map[string]struct{}
+	rotatedRefresh   string
+	lastAccessToken  string
+	skipInitialToken bool
 }
 
 // TraycerProvider implements the schemas.Provider interface for Traycer.
@@ -150,14 +150,18 @@ func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext,
 	entry, bErr := provider.tokens.Get(ctx, cacheKey, func(c context.Context, prev *tokencache.Entry[string]) (*tokencache.Entry[string], *schemas.BifrostError) {
 		rotState := provider.getRotationState(cacheKey)
 		rotState.mu.Lock()
-		if rotState.configuredRefresh != "" && refreshToken != rotState.configuredRefresh && refreshToken != rotState.rotatedRefresh {
-			rotState.configuredRefresh = refreshToken
-			rotState.rotatedRefresh = ""
-			rotState.lastAccessToken = ""
-			rotState.skipInitialToken = false
+		if rotState.knownRefresh == nil {
+			rotState.knownRefresh = make(map[string]struct{})
 		}
-		if rotState.configuredRefresh == "" {
-			rotState.configuredRefresh = refreshToken
+		if _, known := rotState.knownRefresh[refreshToken]; !known {
+			if len(rotState.knownRefresh) > 0 {
+				// A genuinely new refresh token was configured on this key (e.g. re-login).
+				rotState.knownRefresh = make(map[string]struct{})
+				rotState.rotatedRefresh = ""
+				rotState.lastAccessToken = ""
+				rotState.skipInitialToken = false
+			}
+			rotState.knownRefresh[refreshToken] = struct{}{}
 		}
 		activeRefresh := refreshToken
 		if rotState.rotatedRefresh != "" {
@@ -205,6 +209,11 @@ func (provider *TraycerProvider) resolveAccessToken(ctx *schemas.BifrostContext,
 		}
 
 		rotState.mu.Lock()
+		if rotState.knownRefresh == nil {
+			rotState.knownRefresh = make(map[string]struct{})
+		}
+		rotState.knownRefresh[activeRefresh] = struct{}{}
+		rotState.knownRefresh[persistedRefresh] = struct{}{}
 		rotState.rotatedRefresh = persistedRefresh
 		rotState.lastAccessToken = newAccess
 		rotState.skipInitialToken = true

@@ -9252,31 +9252,37 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 
 	key := existingConfig.Keys[index]
 	if provider == schemas.Codex && key.CodexKeyConfig != nil {
+		cfg := *key.CodexKeyConfig
 		if updates.RefreshToken != "" {
-			key.CodexKeyConfig.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+			cfg.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
 		}
 		if updates.AccessToken != "" {
-			key.CodexKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+			cfg.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
 		}
+		key.CodexKeyConfig = &cfg
 	}
 	if provider == schemas.CodeBuddy && key.CodeBuddyKeyConfig != nil {
+		cfg := *key.CodeBuddyKeyConfig
 		if updates.RefreshToken != "" {
-			key.CodeBuddyKeyConfig.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+			cfg.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
 		}
 		if updates.AccessToken != "" {
-			key.CodeBuddyKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+			cfg.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
 		}
+		key.CodeBuddyKeyConfig = &cfg
 	}
 	if provider == schemas.Traycer && key.TraycerKeyConfig != nil {
+		cfg := *key.TraycerKeyConfig
 		if updates.RefreshToken != "" {
-			key.TraycerKeyConfig.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+			cfg.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
 		}
 		if updates.AccessToken != "" {
-			key.TraycerKeyConfig.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+			cfg.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
 			if key.Value.IsSet() {
 				key.Value = *schemas.NewSecretVar(updates.AccessToken)
 			}
 		}
+		key.TraycerKeyConfig = &cfg
 	}
 
 	updatedConfig := existingConfig
