@@ -252,6 +252,18 @@ func ensureOpencodeZenFreeDefaults(request *schemas.BifrostResponsesRequest, ses
 	if request.Params == nil {
 		request.Params = &schemas.ResponsesParameters{}
 	}
+	// Chat->Responses conversion carries a StreamOptions pointer whenever the
+	// client sent one, but ResponsesStreamOptions only has include_obfuscation.
+	// A client that only set include_usage therefore leaves an empty object that
+	// serializes as "stream_options": {}, which the upstream rejects on models
+	// served through portable routing:
+	//   stream_options: requires a native Responses target; portable routing
+	//   requires the full conversation in input
+	// Usage needs no opt-in here: Responses always reports it on
+	// response.completed. Only forward the field when it has a Responses value.
+	if request.Params.StreamOptions != nil && request.Params.StreamOptions.IncludeObfuscation == nil {
+		request.Params.StreamOptions = nil
+	}
 	if request.Params.Reasoning == nil {
 		request.Params.Reasoning = &schemas.ResponsesParametersReasoning{
 			Effort:  schemas.Ptr(DefaultReasoningEffort),

@@ -421,6 +421,77 @@ func TestOpencodeZenFreeChatCompletionAndReasoning(t *testing.T) {
 	}
 }
 
+// TestOpencodeZenFreeChatStreamOptionsDroppedOnResponsesPath pins that a chat
+// request with stream_options.include_usage (what OpenCode CLI and most OpenAI
+// clients send) does not leak an empty "stream_options": {} into the Responses
+// body this provider sends. The upstream rejects that object on models served
+// through portable routing, e.g.:
+//
+//	stream_options: requires a native Responses target; portable routing
+//	requires the full conversation in input
+func TestOpencodeZenFreeChatStreamOptionsDroppedOnResponsesPath(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		calledPath string
+		body       map[string]any
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyBytes, &payload)
+
+		mu.Lock()
+		calledPath = r.URL.Path
+		body = payload
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"delta\":\"hello\"}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_123\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"muse-spark-1.3-contributor-free\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}\n\n")
+	}))
+	defer server.Close()
+
+	cfg := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: server.URL,
+		},
+	}
+	provider, err := NewOpencodeZenFreeProvider(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewOpencodeZenFreeProvider failed: %v", err)
+	}
+
+	ctx := schemas.NewBifrostContext(nil, time.Time{})
+	chatReq := &schemas.BifrostChatRequest{
+		Model: "muse-spark-1.3-contributor-free",
+		Input: []schemas.ChatMessage{
+			{
+				Role: schemas.ChatMessageRoleUser,
+				Content: &schemas.ChatMessageContent{
+					ContentStr: schemas.Ptr("hello"),
+				},
+			},
+		},
+		Params: &schemas.ChatParameters{
+			StreamOptions: &schemas.ChatStreamOptions{IncludeUsage: schemas.Ptr(true)},
+		},
+	}
+
+	if _, bErr := provider.ChatCompletion(ctx, schemas.Key{}, chatReq); bErr != nil {
+		t.Fatalf("ChatCompletion failed: %v", bErr.Error)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if calledPath != opencodeZenFreeResponsesPath {
+		t.Fatalf("expected path %s, got %s", opencodeZenFreeResponsesPath, calledPath)
+	}
+	if streamOptions, ok := body["stream_options"]; ok {
+		t.Fatalf("Responses body must not carry stream_options for an include_usage-only chat request, got %v", streamOptions)
+	}
+}
+
 func TestOpencodeZenFreeChatCompletionStreaming(t *testing.T) {
 	var (
 		mu         sync.Mutex
