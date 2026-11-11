@@ -108,7 +108,8 @@ func normalizeCodeBuddyRequest(request *schemas.BifrostChatRequest) *schemas.Bif
 	return &reqCopy
 }
 
-// doChatCompletion runs one unary chat completion attempt.
+// doChatCompletion runs one unary chat completion attempt by streaming and accumulating,
+// because CodeBuddy upstream rejects non-stream requests with code 11101 ("Non-stream chat request is currently not supported").
 func (provider *CodeBuddyProvider) doChatCompletion(
 	ctx *schemas.BifrostContext,
 	authValue string,
@@ -116,23 +117,15 @@ func (provider *CodeBuddyProvider) doChatCompletion(
 	key schemas.Key,
 	request *schemas.BifrostChatRequest,
 ) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
-	normalizedRequest := normalizeCodeBuddyRequest(request)
-	headers := BuildHeaders(ctx, provider.networkConfig.ExtraHeaders, normalizedRequest, userID)
-	return openai.HandleOpenAIChatCompletionRequest(
-		ctx,
-		provider.client,
-		provider.networkConfig.BaseURL+providerUtils.GetPathFromContext(ctx, provider.chatPath),
-		normalizedRequest,
-		map[string]string{"Authorization": authValue},
-		headers,
-		providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse),
-		provider.GetProviderKey(),
-		nil,
-		parseCodeBuddyError,
-		nil,
-		provider.logger,
-	)
+	streamChan, bErr := provider.doChatCompletionStream(ctx, identityPostHookRunner, nil, authValue, userID, key, request)
+	if bErr != nil {
+		return nil, bErr
+	}
+	model := ""
+	if request != nil {
+		model = request.Model
+	}
+	return accumulateChatStream(streamChan, model)
 }
 
 // ChatCompletion performs a chat completion request to the CodeBuddy API.

@@ -236,32 +236,11 @@ func TestCodeBuddy_ChatCompletion_UnaryAndStream(t *testing.T) {
 			assert.NotEmpty(t, r.Header.Get("X-Request-ID"))
 			assert.Equal(t, "XMLHttpRequest", r.Header.Get("X-Requested-With"))
 
-			if r.Header.Get("Accept") == "text/event-stream" {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("data: {\"id\":\"chunk-1\",\"choices\":[{\"delta\":{\"content\":\"Hello from \"}}]}\n\n"))
-				_, _ = w.Write([]byte("data: {\"id\":\"chunk-2\",\"choices\":[{\"delta\":{\"content\":\"CodeBuddy!\"}}]}\n\n"))
-				_, _ = w.Write([]byte("data: [DONE]\n\n"))
-				return
-			}
-
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":     "chatcmpl-123",
-				"object": "chat.completion",
-				"model":  DefaultModel,
-				"choices": []map[string]any{
-					{
-						"index": 0,
-						"message": map[string]string{
-							"role":    "assistant",
-							"content": "Hello! I am CodeBuddy.",
-						},
-						"finish_reason": "stop",
-					},
-				},
-			})
+			_, _ = w.Write([]byte("data: {\"id\":\"chunk-1\",\"choices\":[{\"delta\":{\"content\":\"Hello from \"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"id\":\"chunk-2\",\"choices\":[{\"delta\":{\"content\":\"CodeBuddy!\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 			return
 		}
 		http.NotFound(w, r)
@@ -280,7 +259,7 @@ func TestCodeBuddy_ChatCompletion_UnaryAndStream(t *testing.T) {
 		Value: *schemas.NewSecretVar("static-token-abc"),
 	}
 
-	// 1. Test Unary Chat Completion
+	// 1. Test Unary Chat Completion (internally streams and accumulates)
 	ctx := testContext()
 	req := &schemas.BifrostChatRequest{
 		Model: DefaultModel,
@@ -291,11 +270,12 @@ func TestCodeBuddy_ChatCompletion_UnaryAndStream(t *testing.T) {
 	resp, bErr := provider.ChatCompletion(ctx, key, req)
 	require.Nil(t, bErr)
 	require.NotNil(t, resp)
-	assert.Equal(t, "chatcmpl-123", resp.ID)
+	assert.Equal(t, "chunk-1", resp.ID)
 	require.NotEmpty(t, resp.Choices)
-	assert.Equal(t, "Hello! I am CodeBuddy.", *resp.Choices[0].Message.Content.ContentStr)
+	assert.Equal(t, "Hello from CodeBuddy!", *resp.Choices[0].Message.Content.ContentStr)
 
 	// 2. Test Streaming Chat Completion
+	ctxStream := testContext()
 	reqStream := &schemas.BifrostChatRequest{
 		Model: DefaultModel,
 		Input: []schemas.ChatMessage{
@@ -305,7 +285,7 @@ func TestCodeBuddy_ChatCompletion_UnaryAndStream(t *testing.T) {
 	postHookRunner := func(_ *schemas.BifrostContext, result *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
 		return result, err
 	}
-	streamChan, bErr := provider.ChatCompletionStream(ctx, postHookRunner, nil, key, reqStream)
+	streamChan, bErr := provider.ChatCompletionStream(ctxStream, postHookRunner, nil, key, reqStream)
 	require.Nil(t, bErr)
 	require.NotNil(t, streamChan)
 
@@ -587,3 +567,40 @@ func BenchmarkCodeBuddy_NormalizeRequest(b *testing.B) {
 		_ = normalizeCodeBuddyRequest(req)
 	}
 }
+
+func BenchmarkCodeBuddy_AccumulateChatStream(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ch := make(chan *schemas.BifrostStreamChunk, 3)
+		ch <- &schemas.BifrostStreamChunk{
+			BifrostChatResponse: &schemas.BifrostChatResponse{
+				ID: "chunk-1",
+				Choices: []schemas.BifrostResponseChoice{
+					{
+						ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+							Delta: &schemas.ChatStreamResponseChoiceDelta{
+								Content: schemas.Ptr("Hello "),
+							},
+						},
+					},
+				},
+			},
+		}
+		ch <- &schemas.BifrostStreamChunk{
+			BifrostChatResponse: &schemas.BifrostChatResponse{
+				Choices: []schemas.BifrostResponseChoice{
+					{
+						ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+							Delta: &schemas.ChatStreamResponseChoiceDelta{
+								Content: schemas.Ptr("world!"),
+							},
+						},
+					},
+				},
+			},
+		}
+		close(ch)
+		_, _ = accumulateChatStream(ch, DefaultModel)
+	}
+}
+
