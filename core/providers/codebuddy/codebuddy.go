@@ -81,6 +81,33 @@ func isUnauthorized(bErr *schemas.BifrostError) bool {
 	return bErr != nil && bErr.StatusCode != nil && *bErr.StatusCode == http.StatusUnauthorized
 }
 
+// normalizeCodeBuddyRequest ensures the request fulfills CodeBuddy upstream requirements.
+// Specifically, CodeBuddy requires the first message to have role "system".
+// If client does not provide a system prompt, "you are helpfull assistant!" is prepended.
+func normalizeCodeBuddyRequest(request *schemas.BifrostChatRequest) *schemas.BifrostChatRequest {
+	if request == nil {
+		return nil
+	}
+	if len(request.Input) > 0 && request.Input[0].Role == schemas.ChatMessageRoleSystem {
+		return request
+	}
+
+	defaultPrompt := DefaultSystemPrompt
+	sysMsg := schemas.ChatMessage{
+		Role: schemas.ChatMessageRoleSystem,
+		Content: &schemas.ChatMessageContent{
+			ContentStr: &defaultPrompt,
+		},
+	}
+
+	reqCopy := *request
+	newInput := make([]schemas.ChatMessage, 0, len(request.Input)+1)
+	newInput = append(newInput, sysMsg)
+	newInput = append(newInput, request.Input...)
+	reqCopy.Input = newInput
+	return &reqCopy
+}
+
 // doChatCompletion runs one unary chat completion attempt.
 func (provider *CodeBuddyProvider) doChatCompletion(
 	ctx *schemas.BifrostContext,
@@ -89,12 +116,13 @@ func (provider *CodeBuddyProvider) doChatCompletion(
 	key schemas.Key,
 	request *schemas.BifrostChatRequest,
 ) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
-	headers := BuildHeaders(ctx, provider.networkConfig.ExtraHeaders, request, userID)
+	normalizedRequest := normalizeCodeBuddyRequest(request)
+	headers := BuildHeaders(ctx, provider.networkConfig.ExtraHeaders, normalizedRequest, userID)
 	return openai.HandleOpenAIChatCompletionRequest(
 		ctx,
 		provider.client,
 		provider.networkConfig.BaseURL+providerUtils.GetPathFromContext(ctx, provider.chatPath),
-		request,
+		normalizedRequest,
 		map[string]string{"Authorization": authValue},
 		headers,
 		providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
@@ -138,12 +166,13 @@ func (provider *CodeBuddyProvider) doChatCompletionStream(
 	key schemas.Key,
 	request *schemas.BifrostChatRequest,
 ) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
-	headers := BuildHeaders(ctx, provider.networkConfig.ExtraHeaders, request, userID)
+	normalizedRequest := normalizeCodeBuddyRequest(request)
+	headers := BuildHeaders(ctx, provider.networkConfig.ExtraHeaders, normalizedRequest, userID)
 	return openai.HandleOpenAIChatCompletionStreaming(
 		ctx,
 		provider.streamingClient,
 		provider.networkConfig.BaseURL+providerUtils.GetPathFromContext(ctx, provider.chatPath),
-		request,
+		normalizedRequest,
 		map[string]string{"Authorization": authValue},
 		headers,
 		provider.networkConfig.StreamIdleTimeoutInSeconds,

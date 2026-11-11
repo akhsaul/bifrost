@@ -85,6 +85,59 @@ func TestCodeBuddy_Headers(t *testing.T) {
 	assert.Equal(t, "custom-value", cust.GetValue())
 	conv := headers["X-Conversation-ID"]
 	assert.NotEmpty(t, conv.GetValue())
+	convReq := headers["X-Conversation-Request-ID"]
+	assert.NotEmpty(t, convReq.GetValue())
+	convMsg := headers["X-Conversation-Message-ID"]
+	assert.NotEmpty(t, convMsg.GetValue())
+	reqId := headers["X-Request-ID"]
+	assert.NotEmpty(t, reqId.GetValue())
+	xhr := headers["X-Requested-With"]
+	assert.Equal(t, "XMLHttpRequest", xhr.GetValue())
+}
+
+func TestCodeBuddy_NormalizeRequest(t *testing.T) {
+	t.Run("InjectsDefaultSystemPromptWhenMissing", func(t *testing.T) {
+		req := &schemas.BifrostChatRequest{
+			Model: DefaultModel,
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+			},
+		}
+		normalized := normalizeCodeBuddyRequest(req)
+		require.NotNil(t, normalized)
+		require.Len(t, normalized.Input, 2)
+		assert.Equal(t, schemas.ChatMessageRoleSystem, normalized.Input[0].Role)
+		assert.Equal(t, "you are helpfull assistant!", *normalized.Input[0].Content.ContentStr)
+		assert.Equal(t, schemas.ChatMessageRoleUser, normalized.Input[1].Role)
+		assert.Equal(t, "hello", *normalized.Input[1].Content.ContentStr)
+	})
+
+	t.Run("PreservesExistingSystemPrompt", func(t *testing.T) {
+		customPrompt := "custom system prompt"
+		req := &schemas.BifrostChatRequest{
+			Model: DefaultModel,
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr(customPrompt)}},
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+			},
+		}
+		normalized := normalizeCodeBuddyRequest(req)
+		require.NotNil(t, normalized)
+		require.Len(t, normalized.Input, 2)
+		assert.Equal(t, schemas.ChatMessageRoleSystem, normalized.Input[0].Role)
+		assert.Equal(t, customPrompt, *normalized.Input[0].Content.ContentStr)
+	})
+
+	t.Run("HandlesNilOrEmptyInput", func(t *testing.T) {
+		assert.Nil(t, normalizeCodeBuddyRequest(nil))
+
+		req := &schemas.BifrostChatRequest{Model: DefaultModel}
+		normalized := normalizeCodeBuddyRequest(req)
+		require.NotNil(t, normalized)
+		require.Len(t, normalized.Input, 1)
+		assert.Equal(t, schemas.ChatMessageRoleSystem, normalized.Input[0].Role)
+		assert.Equal(t, "you are helpfull assistant!", *normalized.Input[0].Content.ContentStr)
+	})
 }
 
 func TestCodeBuddy_ExtractSubAndEmailFromJWT(t *testing.T) {
@@ -178,6 +231,10 @@ func TestCodeBuddy_ChatCompletion_UnaryAndStream(t *testing.T) {
 			assert.Equal(t, "Bearer static-token-abc", r.Header.Get("Authorization"))
 			assert.Equal(t, "CLI", r.Header.Get("X-IDE-Type"))
 			assert.Equal(t, "1", r.Header.Get("x-codebuddy-request"))
+			assert.NotEmpty(t, r.Header.Get("X-Conversation-Request-ID"))
+			assert.NotEmpty(t, r.Header.Get("X-Conversation-Message-ID"))
+			assert.NotEmpty(t, r.Header.Get("X-Request-ID"))
+			assert.Equal(t, "XMLHttpRequest", r.Header.Get("X-Requested-With"))
 
 			if r.Header.Get("Accept") == "text/event-stream" {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -497,4 +554,36 @@ func TestCodeBuddy_ErrorParsing(t *testing.T) {
 	require.NotNil(t, bErr2)
 	assert.Equal(t, "token expired or invalid", bErr2.Error.Message)
 	assert.Equal(t, "10401", *bErr2.Error.Type)
+}
+
+func BenchmarkCodeBuddy_BuildHeaders(b *testing.B) {
+	ctx := testContext()
+	ctx.SetValue(schemas.BifrostContextKeyRequestID, "req-12345")
+	extra := map[string]schemas.SecretVar{
+		"X-Custom-Header": *schemas.NewSecretVar("custom-value"),
+	}
+	req := &schemas.BifrostChatRequest{
+		Model: DefaultModel,
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = BuildHeaders(ctx, extra, req, "user-abc-123")
+	}
+}
+
+func BenchmarkCodeBuddy_NormalizeRequest(b *testing.B) {
+	req := &schemas.BifrostChatRequest{
+		Model: DefaultModel,
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}},
+		},
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = normalizeCodeBuddyRequest(req)
+	}
 }

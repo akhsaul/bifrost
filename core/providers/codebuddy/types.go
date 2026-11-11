@@ -3,10 +3,11 @@ package codebuddy
 // Default configuration constants for the CodeBuddy provider.
 const (
 	DefaultBaseURL   = "https://www.codebuddy.ai"
-	DefaultModel     = "deepseek-v4.1-flash"
-	DefaultUserAgent = "CLI/2.181.0 CodeBuddy/2.181.0"
-	DefaultDomain    = "www.codebuddy.ai"
-	DefaultProduct   = "SaaS"
+	DefaultModel        = "deepseek-v4.1-flash"
+	DefaultUserAgent    = "CLI/2.181.0 CodeBuddy/2.181.0"
+	DefaultDomain       = "www.codebuddy.ai"
+	DefaultProduct      = "SaaS"
+	DefaultSystemPrompt = "you are helpfull assistant!"
 
 	// Paths
 	ChatPath        = "/v2/chat/completions"
