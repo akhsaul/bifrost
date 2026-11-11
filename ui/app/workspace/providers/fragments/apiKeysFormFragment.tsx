@@ -43,6 +43,7 @@ import {
 	hasZedCredentials,
 	isRedacted,
 } from "@/lib/utils/validation";
+import { OAuthSigningAlgorithms } from "@/lib/types/config";
 import { getErrorMessage } from "@/lib/store/apis/baseApi";
 import { CheckCircle2, Info, Loader2, RefreshCw, Copy, Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -236,6 +237,10 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 
 	// Auth type state for Databricks: 'pat' (personal access token) or 'oauth_m2m' (service principal)
 	const [databricksAuthType, setDatabricksAuthType] = useState<"pat" | "oauth_m2m">("pat");
+
+	// Auth type state for openai-based keys: a static API key, or an OAuth-minted bearer
+	const [openaiAuthType, setOpenaiAuthType] = useState<"api_key" | "oauth">("api_key");
+	const oauthGrantType = form.watch("key.oauth_key_config.grant_type") ?? "client_credentials";
 
 	// Auth type state for Vertex: 'service_account', 'service_account_json', or 'api_key'
 	const [vertexAuthType, setVertexAuthType] = useState<"service_account" | "service_account_json" | "api_key">("service_account");
@@ -1156,6 +1161,20 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 		// an empty form and settled on the personal access token tab.
 	}, [isDatabricks, form, databricksDefaults]);
 
+	const oauthDefaults = form.formState.defaultValues?.key?.oauth_key_config;
+	useEffect(() => {
+		if (form.formState.isDirty) return;
+		if (isOpenAICompatible) {
+			const grant = form.getValues("key.oauth_key_config.grant_type");
+			const tokenURL = form.getValues("key.oauth_key_config.token_url");
+			const detected: "api_key" | "oauth" = grant || tokenURL?.value || tokenURL?.ref ? "oauth" : "api_key";
+			setOpenaiAuthType(detected);
+			form.setValue("key.oauth_key_config._auth_type", detected);
+		}
+		// oauthDefaults re-runs detection after the key form resets itself once the key
+		// resolves, for the same reason as databricksDefaults above.
+	}, [isOpenAICompatible, form, oauthDefaults]);
+
 	useEffect(() => {
 		if (form.formState.isDirty) return;
 		if (isBedrock) {
@@ -1989,6 +2008,352 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 							</FormItem>
 						)}
 					/>
+				</div>
+			)}
+			{isCloudflare && (
+				<div className="space-y-4">
+					<FormField
+						control={control}
+						name="key.cloudflare_key_config.account_id"
+						render={({ field }) => (
+							<FormItem>
+								<FormLabel>Account ID (Required)</FormLabel>
+								<FormDescription>The Cloudflare account that runs Workers AI.</FormDescription>
+								<FormControl>
+									<SecretVarInput data-testid="key-input-cloudflare-account-id" placeholder="env.CLOUDFLARE_ACCOUNT_ID" {...field} />
+								</FormControl>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				</div>
+			)}
+			{isOpenAICompatible && (
+				<div className="space-y-4">
+					<div className="space-y-2">
+						<FormLabel>Authentication Method</FormLabel>
+						<Tabs
+							value={openaiAuthType}
+							onValueChange={(v) => {
+								const next = v as "api_key" | "oauth";
+								setOpenaiAuthType(next);
+								form.setValue("key.oauth_key_config._auth_type", next, { shouldDirty: true, shouldValidate: true });
+								if (next === "oauth") {
+									// The static key and the minted bearer are alternatives, never both.
+									form.setValue("key.value", undefined, { shouldDirty: true });
+									if (!form.getValues("key.oauth_key_config.grant_type")) {
+										form.setValue("key.oauth_key_config.grant_type", "client_credentials", { shouldDirty: true });
+									}
+								}
+							}}
+						>
+							<TabsList className="grid w-full grid-cols-2">
+								<TabsTrigger data-testid="apikey-openai-api-key-tab" value="api_key">
+									API Key
+								</TabsTrigger>
+								<TabsTrigger data-testid="apikey-openai-oauth-tab" value="oauth">
+									OAuth (minted token)
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</div>
+					{openaiAuthType === "api_key" && (
+						<FormField
+							control={control}
+							name="key.value"
+							render={({ field }) => (
+								<FormItem>
+									<FormLabel>API Key</FormLabel>
+									<FormControl>
+										<SecretVarInput data-testid="key-input-openai-api-key" placeholder="API Key or env.MY_KEY" type="text" {...field} />
+									</FormControl>
+									<FormMessage />
+								</FormItem>
+							)}
+						/>
+					)}
+					{openaiAuthType === "oauth" && (
+						<>
+							<p className="text-muted-foreground text-sm">
+								Bifrost requests an access token from the token endpoint, sends it as the bearer, caches it per credential and refreshes it
+								before it expires. Use this for upstreams that issue short-lived tokens instead of a static key.
+							</p>
+							<FormField
+								control={control}
+								name="key.oauth_key_config.grant_type"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Grant Type</FormLabel>
+										<Select value={field.value ?? "client_credentials"} onValueChange={field.onChange}>
+											<FormControl>
+												<SelectTrigger className="w-full" data-testid="key-select-oauth-grant-type">
+													<SelectValue placeholder="Client credentials" />
+												</SelectTrigger>
+											</FormControl>
+											<SelectContent>
+												<SelectItem value="client_credentials">Client credentials (client ID + secret)</SelectItem>
+												<SelectItem value="jwt_bearer">JWT bearer (signed assertion, RFC 7523)</SelectItem>
+											</SelectContent>
+										</Select>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							<FormField
+								control={control}
+								name="key.oauth_key_config.token_url"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Token URL</FormLabel>
+										<FormDescription>The identity provider&apos;s token endpoint. Must be https.</FormDescription>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-oauth-token-url"
+												placeholder="https://idp.example.com/oauth2/token or env.IDP_TOKEN_URL"
+												{...field}
+											/>
+										</FormControl>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							{oauthGrantType === "client_credentials" && (
+								<>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.client_id"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Client ID</FormLabel>
+												<FormControl>
+													<SecretVarInput data-testid="key-input-oauth-client-id" placeholder="Client ID or env.IDP_CLIENT_ID" {...field} />
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.client_secret"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Client Secret</FormLabel>
+												<FormControl>
+													<SecretVarInput
+														data-testid="key-input-oauth-client-secret"
+														placeholder="Client secret or env.IDP_CLIENT_SECRET"
+														{...field}
+													/>
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.auth_style"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Credential Placement</FormLabel>
+												<FormDescription>
+													Where the token request carries the client ID and secret. Header (HTTP Basic) is the standard; some providers only
+													accept them as form fields.
+												</FormDescription>
+												<Select value={field.value ?? "header"} onValueChange={field.onChange}>
+													<FormControl>
+														<SelectTrigger className="w-full" data-testid="key-select-oauth-auth-style">
+															<SelectValue placeholder="Header" />
+														</SelectTrigger>
+													</FormControl>
+													<SelectContent>
+														<SelectItem value="header">Authorization header (HTTP Basic)</SelectItem>
+														<SelectItem value="body">Form body (client_id / client_secret)</SelectItem>
+													</SelectContent>
+												</Select>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+								</>
+							)}
+							{oauthGrantType === "jwt_bearer" && (
+								<>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.private_key"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Private Key</FormLabel>
+												<FormDescription>RSA or EC private key in PEM form. Bifrost signs each assertion with it.</FormDescription>
+												<FormControl>
+													<SecretVarInput
+														data-testid="key-input-oauth-private-key"
+														variant="textarea"
+														rows={4}
+														placeholder="-----BEGIN PRIVATE KEY----- or env.IDP_PRIVATE_KEY"
+														{...field}
+													/>
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.issuer"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Issuer</FormLabel>
+												<FormDescription>The iss claim, usually the client or service account ID.</FormDescription>
+												<FormControl>
+													<Input data-testid="key-input-oauth-issuer" placeholder="client-id" {...field} value={field.value ?? ""} />
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.subject"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Subject (Optional)</FormLabel>
+												<FormDescription>The sub claim. Defaults to the issuer.</FormDescription>
+												<FormControl>
+													<Input
+														data-testid="key-input-oauth-subject"
+														placeholder="service-account@example"
+														{...field}
+														value={field.value ?? ""}
+													/>
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.audience"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Audience</FormLabel>
+												<FormDescription>The aud claim, usually the token endpoint itself.</FormDescription>
+												<FormControl>
+													<Input
+														data-testid="key-input-oauth-audience"
+														placeholder="https://idp.example.com/oauth2/token"
+														{...field}
+														value={field.value ?? ""}
+													/>
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.key_id"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Key ID (Optional)</FormLabel>
+												<FormDescription>The kid header, when the identity provider selects keys by ID.</FormDescription>
+												<FormControl>
+													<Input data-testid="key-input-oauth-key-id" placeholder="kid-1" {...field} value={field.value ?? ""} />
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.signing_algorithm"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Signing Algorithm</FormLabel>
+												<Select value={field.value ?? "RS256"} onValueChange={field.onChange}>
+													<FormControl>
+														<SelectTrigger className="w-full" data-testid="key-select-oauth-signing-algorithm">
+															<SelectValue placeholder="RS256" />
+														</SelectTrigger>
+													</FormControl>
+													<SelectContent>
+														{OAuthSigningAlgorithms.map((alg) => (
+															<SelectItem key={alg} value={alg}>
+																{alg}
+															</SelectItem>
+														))}
+													</SelectContent>
+												</Select>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+									<FormField
+										control={control}
+										name="key.oauth_key_config.assertion_lifetime_seconds"
+										render={({ field }) => (
+											<FormItem>
+												<FormLabel>Assertion Lifetime (seconds)</FormLabel>
+												<FormDescription>How long each signed assertion is valid for. Default 300.</FormDescription>
+												<FormControl>
+													<Input
+														data-testid="key-input-oauth-assertion-lifetime"
+														type="number"
+														min={0}
+														max={3600}
+														placeholder="300"
+														{...field}
+														value={field.value ?? ""}
+														onChange={(e) => field.onChange(e.target.value === "" ? undefined : Number(e.target.value))}
+													/>
+												</FormControl>
+												<FormMessage />
+											</FormItem>
+										)}
+									/>
+								</>
+							)}
+							<FormField
+								control={control}
+								name="key.oauth_key_config.scopes"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Scopes (Optional)</FormLabel>
+										<FormControl>
+											<TagInput
+												data-testid="key-input-oauth-scopes"
+												placeholder="Add scope (Enter or comma)"
+												value={field.value ?? []}
+												onValueChange={field.onChange}
+											/>
+										</FormControl>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							{oauthGrantType === "client_credentials" && (
+								<FormField
+									control={control}
+									name="key.oauth_key_config.audience"
+									render={({ field }) => (
+										<FormItem>
+											<FormLabel>Audience (Optional)</FormLabel>
+											<FormDescription>Sent as the audience form parameter, for providers that scope tokens by API.</FormDescription>
+											<FormControl>
+												<Input
+													data-testid="key-input-oauth-cc-audience"
+													placeholder="api://my-llm-gateway"
+													{...field}
+													value={field.value ?? ""}
+												/>
+											</FormControl>
+											<FormMessage />
+										</FormItem>
+									)}
+								/>
+							)}
+						</>
+					)}
 				</div>
 			)}
 			{isGithubCopilot && (
