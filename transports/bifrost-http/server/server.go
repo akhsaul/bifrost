@@ -338,6 +338,7 @@ type BifrostHTTPServer struct {
 	// path or shutdown is touching it.
 	liveModelRefresherMu   sync.Mutex
 	liveModelRefresherStop func()
+	liveModelGate          *liveModelSyncGate
 
 	// refreshInFlight coordinates on-demand model refreshes. Distinct keys for
 	// the same provider may refresh concurrently, while an all-keys refresh is
@@ -1344,6 +1345,7 @@ func (s *BifrostHTTPServer) RemoveProvider(ctx context.Context, provider schemas
 	s.Config.ModelCatalog.InvalidateLiveProvider(provider)
 	s.Config.ModelCatalog.RemoveKeyConfigForProvider(provider)
 	s.Config.ModelCatalog.SetIgnoreProviderCost(provider, false)
+	s.liveModelGate.MarkProviderSettled(provider)
 
 	return nil
 }
@@ -1397,6 +1399,7 @@ func (s *BifrostHTTPServer) OnKeyUpdated(ctx context.Context, provider schemas.M
 	// Skip the fetch for a disabled key — the invalidate above still clears
 	// its stale cached entries, but re-fetching would just fail against core.
 	if !keyEnabled(key) {
+		s.liveModelGate.MarkTargetSettled(provider, keyID)
 		return nil
 	}
 	s.FetchAndStoreLiveForKey(ctx, provider, keyID)
@@ -1416,6 +1419,7 @@ func (s *BifrostHTTPServer) OnKeyDeleted(ctx context.Context, provider schemas.M
 	}
 	setKeyConfig(s.Config.ModelCatalog, provider, keys, isKeylessProvider(provider, s.Config))
 	s.Config.ModelCatalog.InvalidateLive(provider, keyID)
+	s.liveModelGate.MarkTargetSettled(provider, keyID)
 	return nil
 }
 
@@ -2132,13 +2136,16 @@ func (s *BifrostHTTPServer) RestartLiveModelRefresher(ctx context.Context) {
 	s.liveModelRefresherStop = s.startLiveModelRefresher(ctx, s.LiveModelsSyncInterval())
 }
 
-// stopLiveModelRefresher halts the background refresher if one is running.
+// stopLiveModelRefresher halts the background refresher and boot discovery gate if running.
 func (s *BifrostHTTPServer) stopLiveModelRefresher() {
 	s.liveModelRefresherMu.Lock()
 	defer s.liveModelRefresherMu.Unlock()
 	if s.liveModelRefresherStop != nil {
 		s.liveModelRefresherStop()
 		s.liveModelRefresherStop = nil
+	}
+	if s.liveModelGate != nil {
+		s.liveModelGate.Stop()
 	}
 }
 
@@ -2293,25 +2300,30 @@ func (s *BifrostHTTPServer) RefreshLiveModelsForProvider(ctx context.Context, pr
 }
 
 // FetchAndStoreLiveForKey issues the filtered and unfiltered list-models
-// calls for one (provider, keyID) in parallel and writes the results into
-// the catalog. Errors are logged and surfaced via updateKeyStatus when the
-// provider returns per-key statuses, but they do not abort the other call.
+// calls for one (provider, keyID) and writes the results into the catalog.
+// Errors are logged and surfaced via updateKeyStatus when the provider returns
+// per-key statuses. Filtered is probed first so a failed or revoked key does not
+// fire a redundant unfiltered call against the same broken credential/endpoint.
 // keyID="" scopes to "no specific key" — used for keyless providers and as
 // the legacy sentinel. Always validates keys for the providers that opt into
 // the check (today: OpenRouter, whose /v1/models is unauthenticated) so the
 // routing graph is the same at boot, after a key add, and after a reload —
 // stale-but-routable behavior would diverge otherwise.
 func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provider schemas.ModelProvider, keyID string) {
-	if s.Config == nil || s.Config.ModelCatalog == nil {
-		return
+	_ = s.fetchAndStoreLiveForKey(ctx, provider, keyID, true, true)
+}
+
+func (s *BifrostHTTPServer) fetchAndStoreLiveForKey(ctx context.Context, provider schemas.ModelProvider, keyID string, needFiltered, needUnfiltered bool) liveKeyFetchResult {
+	if s.Config == nil || s.Config.ModelCatalog == nil || s.Client == nil {
+		return liveKeyFetchResult{FilteredOK: true, UnfilteredOK: true}
 	}
 	// Skip the fetch entirely when the provider has disabled list_models via
 	// allowed_requests — every per-(provider,keyID) call would just bounce with
-	// "operation not allowed", wasting two goroutines and one bfCtx per attempt.
+	// "operation not allowed", wasting goroutines and one bfCtx per attempt.
 	if pc, err := s.Config.GetProviderConfigRaw(provider); err == nil && pc != nil &&
 		pc.CustomProviderConfig != nil &&
 		!pc.CustomProviderConfig.IsOperationAllowed(schemas.ListModelsRequest) {
-		return
+		return liveKeyFetchResult{FilteredOK: true, UnfilteredOK: true}
 	}
 	// Captured before the upstream calls go out, and checked again by the
 	// catalog when each response commits. list-models can take seconds; a key
@@ -2320,7 +2332,7 @@ func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provide
 	// is no longer configured — so an unguarded commit here would re-add that
 	// key's models and advertise them until the process restarted.
 	gen := s.Config.ModelCatalog.LiveGeneration(provider)
-	// One BifrostContext per goroutine. BifrostContext.SetValue mutates state
+	// One BifrostContext per call. BifrostContext.SetValue mutates state
 	// in place, so the request-scoped metadata core sets during a routing pass
 	// (RequestID, FallbackIndex, span IDs, ...) would otherwise bleed between
 	// the filtered and unfiltered calls and conflate them in logs/billing.
@@ -2328,6 +2340,7 @@ func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provide
 		c := schemas.NewBifrostContext(ctx, time.Now().Add(15*time.Second))
 		c.SetValue(schemas.BifrostContextKeySkipPluginPipeline, true)
 		c.SetValue(schemas.BifrostContextKeyValidateKeys, true)
+		c.SetValue(schemas.BifrostContextKeySkipRetries, true)
 		return c
 	}
 
@@ -2336,60 +2349,72 @@ func (s *BifrostHTTPServer) FetchAndStoreLiveForKey(ctx context.Context, provide
 		keyIDPtr = &keyID
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	res := liveKeyFetchResult{
+		FilteredOK:   !needFiltered,
+		UnfilteredOK: !needUnfiltered,
+	}
+
+	if needFiltered {
 		bfCtx := newListModelsCtx()
-		defer bfCtx.Cancel()
 		resp, bfErr := s.Client.ListModelsRequest(bfCtx, &schemas.BifrostListModelsRequest{
 			Provider: provider,
 			KeyID:    keyIDPtr,
 		})
+		bfCtx.Cancel()
 		if bfErr != nil {
-			logger.Warn("filtered list-models failed for provider %s key %s: %v: falling back onto the static datasheet", provider, keyID, bifrost.GetErrorMessage(bfErr))
+			errMsg := bifrost.GetErrorMessage(bfErr)
+			logger.Warn("filtered list-models failed for provider %s key %s: %v: falling back onto the static datasheet", provider, keyID, errMsg)
 			if len(bfErr.ExtraFields.KeyStatuses) > 0 && s.Config.ConfigStore != nil {
 				s.updateKeyStatus(ctx, bfErr.ExtraFields.KeyStatuses)
 			}
-			return
+			// Do not issue the unfiltered call when filtered already failed (especially for
+			// revoked/credential errors): it hits the same broken key/endpoint and would
+			// duplicate logs and upstream calls.
+			res.Retryable = isRetryableListModelsError(bfErr)
+			res.Revoked = isRevokedCredentialError(bfErr)
+			res.ErrMsg = errMsg
+			return res
 		}
-		if resp == nil {
-			return
+		if resp != nil {
+			if !s.Config.ModelCatalog.UpsertLiveFromResponseIfCurrent(provider, keyID, false, resp, gen) {
+				// The key or provider changed while this call was in flight, so the
+				// result describes a configuration that no longer exists. Dropping
+				// the key statuses with it is deliberate: they are keyed by the same
+				// key ID and would write validity back onto a row that was just
+				// deleted or replaced.
+				logger.Debug("discarding stale filtered list-models result for provider %s key %s: the provider's keys changed while the fetch was in flight", provider, keyID)
+			} else if len(resp.KeyStatuses) > 0 && s.Config.ConfigStore != nil {
+				s.updateKeyStatus(ctx, resp.KeyStatuses)
+			}
 		}
-		if !s.Config.ModelCatalog.UpsertLiveFromResponseIfCurrent(provider, keyID, false, resp, gen) {
-			// The key or provider changed while this call was in flight, so the
-			// result describes a configuration that no longer exists. Dropping
-			// the key statuses with it is deliberate: they are keyed by the same
-			// key ID and would write validity back onto a row that was just
-			// deleted or replaced.
-			logger.Debug("discarding stale filtered list-models result for provider %s key %s: the provider's keys changed while the fetch was in flight", provider, keyID)
-			return
-		}
-		if len(resp.KeyStatuses) > 0 && s.Config.ConfigStore != nil {
-			s.updateKeyStatus(ctx, resp.KeyStatuses)
-		}
-	}()
-	go func() {
-		defer wg.Done()
+		res.FilteredOK = true
+	}
+
+	if needUnfiltered {
 		bfCtx := newListModelsCtx()
-		defer bfCtx.Cancel()
 		resp, bfErr := s.Client.ListModelsRequest(bfCtx, &schemas.BifrostListModelsRequest{
 			Provider:   provider,
 			KeyID:      keyIDPtr,
 			Unfiltered: true,
 		})
+		bfCtx.Cancel()
 		if bfErr != nil {
-			logger.Warn("unfiltered list-models failed for provider %s key %s: %v: falling back onto the static datasheet", provider, keyID, bifrost.GetErrorMessage(bfErr))
-			return
+			errMsg := bifrost.GetErrorMessage(bfErr)
+			logger.Warn("unfiltered list-models failed for provider %s key %s: %v: falling back onto the static datasheet", provider, keyID, errMsg)
+			res.Retryable = isRetryableListModelsError(bfErr)
+			res.Revoked = isRevokedCredentialError(bfErr)
+			res.ErrMsg = errMsg
+			return res
 		}
-		if resp == nil {
-			return
+		if resp != nil {
+			if !s.Config.ModelCatalog.UpsertLiveFromResponseIfCurrent(provider, keyID, true, resp, gen) {
+				logger.Debug("discarding stale unfiltered list-models result for provider %s key %s: the provider's keys changed while the fetch was in flight", provider, keyID)
+			}
 		}
-		if !s.Config.ModelCatalog.UpsertLiveFromResponseIfCurrent(provider, keyID, true, resp, gen) {
-			logger.Debug("discarding stale unfiltered list-models result for provider %s key %s: the provider's keys changed while the fetch was in flight", provider, keyID)
-		}
-	}()
-	wg.Wait()
+		res.UnfilteredOK = true
+	}
+
+	return res
 }
 
 // ForceReloadPricing triggers an immediate pricing sync and resets the sync
@@ -3642,9 +3667,10 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// Sync plugin execution order from config to core (defensive — Init receives sorted list,
 	// but this ensures order consistency if the loading path changes in the future)
 	s.Client.ReorderPlugins(s.Config.GetPluginOrder())
-	// Seed the catalog: push the initial keyconfig snapshot and fetch per-key
-	// live models for every provider concurrently.
-	logger.Info("listing all models and adding to model catalog")
+	// Seed the catalog keyconfig synchronously (fast, in-memory) and run the
+	// initial live model discovery in the background so startup is non-blocking.
+	// Incoming inference requests hold on liveModelGate only while unfetched or
+	// boot-failed targets remain unsettled.
 	if s.Config.ModelCatalog != nil {
 		snapshot := make(map[schemas.ModelProvider][]schemas.Key, len(s.Config.Providers))
 		var ignoreProviderCost, keyless []schemas.ModelProvider
@@ -3659,11 +3685,20 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		}
 		s.Config.ModelCatalog.ReplaceKeyConfig(snapshot, keyless...)
 		s.Config.ModelCatalog.ReplaceIgnoreProviderCost(ignoreProviderCost)
-
-		s.RefreshAllLiveModels(ctx)
 	}
-	logger.Info("models added to catalog")
 	s.Config.SetBifrostClient(s.Client)
+	if s.Config.ModelCatalog != nil {
+		logger.Info("starting background live model discovery for model catalog")
+		targets := s.collectBootLiveModelTargets()
+		s.liveModelGate = newLiveModelSyncGate(
+			ctx,
+			targets,
+			s.fetchAndStoreLiveForKey,
+			s.disableRevokedKey,
+			s.isLiveModelTargetActive,
+		)
+		s.liveModelGate.StartBoot()
+	}
 	s.WireBatchAccountingSweeper()
 	// Initialize routes
 	s.Router = router.New()
@@ -3839,6 +3874,7 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// Order: Tracing.pre → Recovery → PreAuthInterceptor → auth → TransportInterceptor.pre → handler →
 	//        TransportInterceptor.post → Recovery.defer → Tracing.defer
 	inferenceMiddlewares = append(inferenceMiddlewares, handlers.TransportInterceptorMiddleware(s.Config))
+	inferenceMiddlewares = append(inferenceMiddlewares, s.liveModelGateMiddleware())
 	inferenceMiddlewares = append(handlers.InferenceOuterMiddlewares(s.TracingMiddleware, s.CORSMiddleware), inferenceMiddlewares...)
 
 	err = s.RegisterInferenceRoutes(s.Ctx, inferenceMiddlewares...)

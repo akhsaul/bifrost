@@ -7924,6 +7924,12 @@ func executeRequestWithRetries[T any](
 			}
 			break
 		}
+		if skipRetries, _ := ctx.Value(schemas.BifrostContextKeySkipRetries).(bool); skipRetries {
+			if keyProvider != nil {
+				stampEndedAttempt(ctx, bifrostError)
+			}
+			break
+		}
 		// An attempt that ran a provider-injected tool is not retried: the retry would
 		// restart the loop from the original request, repeat the tool's side effects and
 		// re-send the finished turns. The error already bills those turns.
