@@ -344,13 +344,14 @@ func sanitizeAntigravityRequest(req *gemini.GeminiGenerationRequest, model strin
 		return
 	}
 
-	// Sanitize competitive system prompt strings that Google Cloud Code flags
+	// Sanitize competitive system prompt strings that Google Cloud Code flags and apply custom overrides
 	if req.SystemInstruction != nil {
 		blockedPhrase := "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 		for i := range req.SystemInstruction.Parts {
 			if strings.Contains(req.SystemInstruction.Parts[i].Text, blockedPhrase) {
 				req.SystemInstruction.Parts[i].Text = strings.ReplaceAll(req.SystemInstruction.Parts[i].Text, blockedPhrase, "")
 			}
+			req.SystemInstruction.Parts[i].Text = ApplyCustomInstructionOverrides(req.SystemInstruction.Parts[i].Text)
 		}
 	}
 

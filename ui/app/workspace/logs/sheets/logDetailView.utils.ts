@@ -58,6 +58,7 @@ const REALTIME_HEADER_METADATA_KEYS = new Set([
 export function isShownMetadataKey(key: string, isRealtimeTurn: boolean): boolean {
 	if (key === "isAsyncRequest") return false;
 	if (key === "outgoing_bifrost") return false;
+	if (key === "proxy_headers") return false;
 	if (isReservedMetadataKey(key)) return false;
 	return !(isRealtimeTurn && REALTIME_HEADER_METADATA_KEYS.has(key));
 }

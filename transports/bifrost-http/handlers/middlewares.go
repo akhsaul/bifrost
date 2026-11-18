@@ -2248,6 +2248,7 @@ func (m *TracingMiddleware) Middleware() schemas.BifrostHTTPMiddleware {
 				requestID = uuid.New().String()
 				// Injecting this back to be picked up by the next middleware
 				ctx.Request.Header.Set("x-request-id", requestID)
+				ctx.SetUserValue(string(schemas.BifrostContextKeyGeneratedRequestID), true)
 			}
 			// Extract trace ID from W3C traceparent header (if present)
 			// This is the 32-char trace ID that links all spans in a distributed trace

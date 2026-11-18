@@ -1860,7 +1860,7 @@ export function LogDetailView({
 										.map(([key, value]) => <LogEntryDetailsView key={key} className="w-full" label={key} value={value} />)}
 							</div>
 						</div>
-						{log.status === "success" && !isContainer && !isPassthrough && (
+						{log.status === "success" && !isContainer && (!isPassthrough || (log.token_usage?.total_tokens ?? 0) > 0) && (
 							<>
 								<DottedSeparator />
 								<div className="space-y-4">
@@ -2445,6 +2445,45 @@ export function LogDetailView({
 										<DottedSeparator />
 										<div className="space-y-4">
 											<BlockHeader title="OUTGOING BIFROST" />
+											<div className="grid w-full grid-cols-3 items-start justify-between gap-4">
+												{Object.entries(headers).map(([key, value]) => (
+													<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
+												))}
+											</div>
+										</div>
+									</>
+								);
+							})()}
+						{!isContainer &&
+							isPassthrough &&
+							(() => {
+								const proxyHeaders = log.metadata?.proxy_headers as Record<string, string> | undefined;
+								if (!proxyHeaders || Object.keys(proxyHeaders).length === 0) return null;
+								return (
+									<>
+										<DottedSeparator />
+										<div className="space-y-4">
+											<BlockHeader title="PROXY HEADERS (INCOMING)" />
+											<div className="grid w-full grid-cols-3 items-start justify-between gap-4">
+												{Object.entries(proxyHeaders).map(([key, value]) => (
+													<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
+												))}
+											</div>
+										</div>
+									</>
+								);
+							})()}
+						{!isContainer &&
+							isPassthrough &&
+							(() => {
+								const outgoing = log.metadata?.outgoing_bifrost as { headers?: Record<string, string> } | undefined;
+								const headers = outgoing?.headers;
+								if (!headers || Object.keys(headers).length === 0) return null;
+								return (
+									<>
+										<DottedSeparator />
+										<div className="space-y-4">
+											<BlockHeader title="PROXY HEADERS (OUTGOING)" />
 											<div className="grid w-full grid-cols-3 items-start justify-between gap-4">
 												{Object.entries(headers).map(([key, value]) => (
 													<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />

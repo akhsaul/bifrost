@@ -44,6 +44,9 @@ type PassthroughStreamParams struct {
 	// attached to the final chunk. Implementations populate usage directly from the event —
 	// no full response body is retained.
 	Observe func(event []byte) *schemas.BifrostPassthroughUsage
+	// OnClose is an optional cleanup hook executed when the stream goroutine finishes,
+	// before releasing the underlying HTTP response (e.g. returning a pooled gzip reader).
+	OnClose func()
 }
 
 // StreamPassthrough runs the shared passthrough streaming loop. It forwards each raw upstream
@@ -107,6 +110,9 @@ func streamPassthrough(
 			CloseStream(ctx, ch)
 		}()
 		defer release()
+		if params.OnClose != nil {
+			defer params.OnClose()
+		}
 		defer stopIdleTimeout()
 		defer stopCancellation()
 

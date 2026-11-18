@@ -1912,6 +1912,46 @@ func (p *LoggerPlugin) shouldRedactHeader(name string) bool {
 	return false
 }
 
+// captureProxyHeaders extracts incoming request headers exclusively for passthrough/proxy requests.
+// Gateway-internal x-bf-* headers and Bifrost-generated x-request-id are omitted; redaction is
+// controlled solely by p.shouldRedactHeader according to Bifrost's RedactSensitiveHeaders config.
+func (p *LoggerPlugin) captureProxyHeaders(ctx *schemas.BifrostContext) map[string]string {
+	allHeaders, _ := ctx.Value(schemas.BifrostContextKeyRequestHeaders).(map[string]string)
+	if len(allHeaders) == 0 {
+		return nil
+	}
+	generatedReqID, _ := ctx.Value(schemas.BifrostContextKeyGeneratedRequestID).(bool)
+	proxyHeaders := make(map[string]string, len(allHeaders))
+	for key, value := range allHeaders {
+		if strings.HasPrefix(key, "x-bf-") {
+			continue
+		}
+		if generatedReqID && key == "x-request-id" {
+			continue
+		}
+		if p.shouldRedactHeader(key) {
+			value = "[REDACTED]"
+		}
+		proxyHeaders[key] = value
+	}
+	if len(proxyHeaders) == 0 {
+		return nil
+	}
+	return proxyHeaders
+}
+
+func (p *LoggerPlugin) attachProxyHeaders(metadata map[string]interface{}, ctx *schemas.BifrostContext) map[string]interface{} {
+	proxyHeaders := p.captureProxyHeaders(ctx)
+	if len(proxyHeaders) == 0 {
+		return metadata
+	}
+	if metadata == nil {
+		metadata = make(map[string]interface{})
+	}
+	metadata["proxy_headers"] = proxyHeaders
+	return metadata
+}
+
 // PreRequestHook implements schemas.LLMPlugin (no-op — required for plugin indexing).
 func (p *LoggerPlugin) PreRequestHook(_ *schemas.BifrostContext, _ *schemas.BifrostRequest) error {
 	return nil
@@ -1998,6 +2038,9 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 
 	// Capture configured logging headers and x-bf-lh-* headers into metadata first
 	initialData.Metadata = mergeVirtualKeyMetadata(mergeRealtimeMetadata(p.captureLoggingHeaders(ctx), ctx), ctx)
+	if req.PassthroughRequest != nil {
+		initialData.Metadata = p.attachProxyHeaders(initialData.Metadata, ctx)
+	}
 
 	// System entries are set after so they take precedence over dynamic header values
 	if isAsync, ok := ctx.Value(schemas.BifrostIsAsyncRequest).(bool); ok && isAsync {
@@ -2228,6 +2271,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 				}
 			}
 			entry.MetadataParsed = mergeVirtualKeyMetadata(mergeLoadBalancerMetadata(mergeRealtimeMetadata(p.captureLoggingHeaders(ctx), ctx), ctx), ctx)
+			if requestType == schemas.PassthroughRequest || requestType == schemas.PassthroughStreamRequest {
+				entry.MetadataParsed = p.attachProxyHeaders(entry.MetadataParsed, ctx)
+			}
 			if isAsync, ok := ctx.Value(schemas.BifrostIsAsyncRequest).(bool); ok && isAsync {
 				if entry.MetadataParsed == nil {
 					entry.MetadataParsed = make(map[string]interface{})

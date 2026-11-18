@@ -564,9 +564,11 @@ type PassthroughConfig struct {
 	// AllowedRoutes, when non-empty, restricts the passthrough catch-all to exactly
 	// these method+path pairs instead of forwarding every request under StripPrefix.
 	AllowedRoutes []PassthroughRoute
-	StreamingPath func(method, path string) bool // optional: decides which requests stream, replacing the generic markers
-	ModelFreePath func(method, path string) bool // optional: requests that run no model, so model allowlists are skipped
-	PathModel     func(path string) string       // optional: the model a provider-shaped path addresses, used for key selection and governance
+	DirectRoutes  []string                       // optional: additional raw route patterns to register (e.g. "/v1internal:{path:*}")
+	StreamingPath        func(method, path string) bool // optional: decides which requests stream, replacing the generic markers
+	ModelFreePath        func(method, path string) bool // optional: requests that run no model, so model allowlists are skipped
+	PathModel            func(path string) string       // optional: the model a provider-shaped path addresses, used for key selection and governance
+	PreserveProxyHeaders bool                           // optional: preserves caller headers (including Accept-Encoding) except hop-by-hop, x-bf-*, and gateway-generated x-request-id
 }
 
 // streams reports whether a passthrough request is served by the streaming handler. When the provider
@@ -735,6 +737,9 @@ func (g *GenericRouter) RegisterRoutes(r *router.Router, middlewares ...schemas.
 			for _, method := range []string{fasthttp.MethodGet, fasthttp.MethodPost, fasthttp.MethodPut, fasthttp.MethodDelete, fasthttp.MethodPatch, fasthttp.MethodHead} {
 				for _, prefix := range g.passthroughCfg.StripPrefix {
 					r.Handle(method, prefix+"/{path:*}", catchAll)
+				}
+				for _, route := range g.passthroughCfg.DirectRoutes {
+					r.Handle(method, route, catchAll)
 				}
 			}
 		}
@@ -3674,26 +3679,47 @@ func applyPassthroughCallerAuth(bifrostCtx *schemas.BifrostContext, safeHeaders 
 	bifrostCtx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
 }
 
-func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
-	cfg := g.passthroughCfg
-
+func extractPassthroughSafeHeaders(ctx *fasthttp.RequestCtx, preserveProxyHeaders bool) (map[string]string, string) {
 	safeHeaders := make(map[string]string)
 	var callerAuth string
+	generatedReqID, _ := ctx.UserValue(string(schemas.BifrostContextKeyGeneratedRequestID)).(bool)
 	ctx.Request.Header.All()(func(key, value []byte) bool {
 		keyStr := strings.ToLower(string(key))
-		switch keyStr {
-		case "authorization":
+		if keyStr == "authorization" {
 			callerAuth = string(value)
+			return true
+		}
+		if strings.HasPrefix(keyStr, "x-bf-") {
+			return true // drop internal gateway headers
+		}
+		if preserveProxyHeaders {
+			switch keyStr {
+			case "host", "connection", "transfer-encoding", "content-length",
+				"keep-alive", "proxy-connection", "proxy-authorization", "upgrade", "te", "trailer":
+			case "x-request-id":
+				if !generatedReqID {
+					safeHeaders[keyStr] = string(value)
+				}
+			default:
+				safeHeaders[keyStr] = string(value)
+			}
+			return true
+		}
+		switch keyStr {
 		case "api-key", "x-api-key", "x-goog-api-key", "ocp-apim-subscription-key",
 			"host", "connection", "transfer-encoding", "cookie", "set-cookie", "proxy-authorization", "accept-encoding":
 		default:
-			if strings.HasPrefix(keyStr, "x-bf-") {
-				return true // drop internal gateway headers
-			}
 			safeHeaders[keyStr] = string(value)
 		}
 		return true
 	})
+	return safeHeaders, callerAuth
+}
+
+func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
+	cfg := g.passthroughCfg
+
+	safeHeaders, callerAuth := extractPassthroughSafeHeaders(ctx, cfg.PreserveProxyHeaders)
 
 	passthroughErr := func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
 		return err

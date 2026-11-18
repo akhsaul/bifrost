@@ -853,6 +853,9 @@ func ConvertToBifrostContext(ctx *fasthttp.RequestCtx, store HandlerStore) (*sch
 		return true
 	})
 	bifrostCtx.SetValue(schemas.BifrostContextKeyRequestHeaders, allHeaders)
+	if genReqID, ok := ctx.UserValue(string(schemas.BifrostContextKeyGeneratedRequestID)).(bool); ok && genReqID {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyGeneratedRequestID, true)
+	}
 
 	// Session stickiness: an explicit x-bf-session-id wins, otherwise the
 	// harness's own session header applies, so Claude Code / Codex CLI /

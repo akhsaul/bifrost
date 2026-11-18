@@ -38,6 +38,9 @@ func passthroughQueryStreams(method, rawQuery string) bool {
 // router treats as no route rather than forwarding an unanchored remainder. The second result
 // is the version segment the matched prefix ends with ("v1beta1"), empty when it ends with none.
 func stripPassthroughPrefix(path string, prefixes []string) (string, string, bool) {
+	if strings.HasPrefix(path, "/v1internal:") {
+		return path, "", true
+	}
 	for _, prefix := range prefixes {
 		rest, found := strings.CutPrefix(path, prefix)
 		if !found {
@@ -191,5 +194,33 @@ func NewGenAIPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.Handler
 			"/genai_passthrough/v1",
 			"/genai_passthrough",
 		},
+	})
+}
+
+// NewAntigravityPassthroughRouter creates a passthrough router for Antigravity requests from agy-cli
+// and compatible tools, supporting /antigravity, /antigravity_passthrough, and direct /v1internal: routes.
+func NewAntigravityPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.HandlerStore, accessResolver AccessResolver, logger schemas.Logger) *PassthroughRouter {
+	return NewPassthroughRouter(client, handlerStore, accessResolver, logger, &PassthroughConfig{
+		Provider: schemas.Antigravity,
+		StripPrefix: []string{
+			"/antigravity_passthrough",
+			"/antigravity",
+		},
+		DirectRoutes: []string{
+			"/v1internal:loadCodeAssist",
+			"/v1internal:fetchAvailableModels",
+			"/v1internal:retrieveUserQuotaSummary",
+			"/v1internal:streamGenerateContent",
+			"/v1internal:generateContent",
+		},
+		StreamingPath: func(method, path string) bool {
+			return strings.Contains(path, "streamGenerateContent")
+		},
+		ModelFreePath: func(method, path string) bool {
+			return strings.Contains(path, "loadCodeAssist") ||
+				strings.Contains(path, "fetchAvailableModels") ||
+				strings.Contains(path, "retrieveUserQuotaSummary")
+		},
+		PreserveProxyHeaders: true,
 	})
 }

@@ -40,7 +40,7 @@ func NewAntigravityProvider(config *schemas.ProviderConfig, logger schemas.Logge
 
 	client = providerUtils.ConfigureProxy(client, config.ProxyConfig, logger)
 	client = providerUtils.ConfigureDialer(client, config.NetworkConfig.AllowPrivateNetwork)
-	client = providerUtils.ConfigureTLS(client, config.NetworkConfig, logger)
+	client = ConfigureAntigravityTLS(client, config.NetworkConfig, logger)
 	streamingClient := providerUtils.BuildStreamingClient(client)
 
 	if config.NetworkConfig.BaseURL == "" {
@@ -799,14 +799,4 @@ func (provider *AntigravityProvider) ContainerFileContent(_ *schemas.BifrostCont
 // ContainerFileDelete is not supported by the Antigravity provider.
 func (provider *AntigravityProvider) ContainerFileDelete(_ *schemas.BifrostContext, _ []schemas.Key, _ *schemas.BifrostContainerFileDeleteRequest) (*schemas.BifrostContainerFileDeleteResponse, *schemas.BifrostError) {
 	return nil, providerUtils.NewUnsupportedOperationError(schemas.ContainerFileDeleteRequest, provider.GetProviderKey())
-}
-
-// Passthrough is not supported by the Antigravity provider.
-func (provider *AntigravityProvider) Passthrough(_ *schemas.BifrostContext, _ schemas.Key, _ *schemas.BifrostPassthroughRequest) (*schemas.BifrostPassthroughResponse, *schemas.BifrostError) {
-	return nil, providerUtils.NewUnsupportedOperationError(schemas.PassthroughRequest, provider.GetProviderKey())
-}
-
-// PassthroughStream is not supported by the Antigravity provider.
-func (provider *AntigravityProvider) PassthroughStream(_ *schemas.BifrostContext, _ schemas.PostHookRunner, _ func(context.Context), _ schemas.Key, _ *schemas.BifrostPassthroughRequest) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
-	return nil, providerUtils.NewUnsupportedOperationError(schemas.PassthroughStreamRequest, provider.GetProviderKey())
 }
