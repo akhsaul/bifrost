@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/valyala/fasthttp"
 )
@@ -2020,5 +2021,323 @@ func BenchmarkEnsureOpencodeZenFreeDefaults_WithEnv(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		ensureOpencodeZenFreeDefaults(req, "ses_123")
+	}
+}
+
+func TestOpencodeZenFreeAccumulateChatStream_RawCapture(t *testing.T) {
+	t.Run("multi-frame JSON capture", func(t *testing.T) {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: schemas.Ptr("hi ")},
+			}}},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawResponse: `{"id":"c1","choices":[{"delta":{"content":"hi "}}]}`,
+			},
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, FinishReason: schemas.Ptr("stop"), ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: schemas.Ptr("there")},
+			}}},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawRequest:  json.RawMessage(`{"model":"m","stream":true}`),
+				RawResponse: `{"id":"c1","choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}`,
+			},
+		}}
+		close(ch)
+
+		resp, bErr := accumulateChatStream(ch, "m")
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest == nil {
+			t.Fatal("expected RawRequest to be preserved")
+		}
+		reqBytes, err := sonic.Marshal(resp.ExtraFields.RawRequest)
+		if err != nil || !strings.Contains(string(reqBytes), `"stream":true`) {
+			t.Fatalf("unexpected RawRequest marshal: %s (err=%v)", reqBytes, err)
+		}
+		if resp.ExtraFields.RawResponse == nil {
+			t.Fatal("expected RawResponse to be preserved")
+		}
+		respBytes, err := sonic.Marshal(resp.ExtraFields.RawResponse)
+		if err != nil {
+			t.Fatalf("sonic.Marshal(RawResponse) failed: %v", err)
+		}
+		var frames []json.RawMessage
+		if err := json.Unmarshal(respBytes, &frames); err != nil || len(frames) != 2 {
+			t.Fatalf("expected JSON array of 2 frames, got %s (err=%v)", respBytes, err)
+		}
+	})
+
+	t.Run("capture off leaves raw nil", func(t *testing.T) {
+		ch := make(chan *schemas.BifrostStreamChunk, 1)
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: schemas.Ptr("hi")},
+			}}},
+		}}
+		close(ch)
+
+		resp, bErr := accumulateChatStream(ch, "m")
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest != nil || resp.ExtraFields.RawResponse != nil {
+			t.Fatalf("expected raw fields nil, got req=%v resp=%v", resp.ExtraFields.RawRequest, resp.ExtraFields.RawResponse)
+		}
+	})
+}
+
+func TestOpencodeZenFreeAccumulateResponsesStream_RawCapture(t *testing.T) {
+	t.Run("completed event preserves raw request, multi-frame raw response, latency, and headers", func(t *testing.T) {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			SequenceNumber: 1,
+			Delta:          schemas.Ptr("3 + 4 = 7"),
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawResponse: `{"type":"response.output_text.delta","delta":"3 + 4 = 7"}`,
+			},
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeCompleted,
+			SequenceNumber: 2,
+			Response: &schemas.BifrostResponsesResponse{
+				ID:    schemas.Ptr("resp_1"),
+				Model: "deepseek-v4.1-flash-free",
+			},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				Latency:                 42,
+				ProviderResponseHeaders: map[string]string{"x-test": "1"},
+				RawRequest:              json.RawMessage(`{"model":"deepseek-v4.1-flash-free","stream":true}`),
+				RawResponse:             `{"type":"response.completed","response":{"id":"resp_1"}}`,
+			},
+		}}
+		close(ch)
+
+		resp, bErr := accumulateResponsesStream(ch, "deepseek-v4.1-flash-free")
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.Latency != 42 {
+			t.Errorf("expected latency 42, got %d", resp.ExtraFields.Latency)
+		}
+		if resp.ExtraFields.ProviderResponseHeaders["x-test"] != "1" {
+			t.Errorf("expected headers preserved, got %v", resp.ExtraFields.ProviderResponseHeaders)
+		}
+		reqBytes, err := sonic.Marshal(resp.ExtraFields.RawRequest)
+		if err != nil || !strings.Contains(string(reqBytes), `"deepseek-v4.1-flash-free"`) {
+			t.Fatalf("unexpected RawRequest: %s (err=%v)", reqBytes, err)
+		}
+		respBytes, err := sonic.Marshal(resp.ExtraFields.RawResponse)
+		if err != nil {
+			t.Fatalf("sonic.Marshal(RawResponse) failed: %v", err)
+		}
+		var frames []json.RawMessage
+		if err := json.Unmarshal(respBytes, &frames); err != nil || len(frames) != 2 {
+			t.Fatalf("expected 2 JSON frames, got %s (err=%v)", respBytes, err)
+		}
+	})
+
+	t.Run("deltas-only fallback preserves raw capture", func(t *testing.T) {
+		ch := make(chan *schemas.BifrostStreamChunk, 1)
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:  schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			Delta: schemas.Ptr("hello"),
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawRequest:  json.RawMessage(`{"model":"m","stream":true}`),
+				RawResponse: `{"type":"response.output_text.delta","delta":"hello"}`,
+			},
+		}}
+		close(ch)
+
+		resp, bErr := accumulateResponsesStream(ch, "m")
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest == nil || resp.ExtraFields.RawResponse == nil {
+			t.Fatalf("expected raw fields preserved on deltas-only path, got req=%v resp=%v", resp.ExtraFields.RawRequest, resp.ExtraFields.RawResponse)
+		}
+	})
+}
+
+func TestOpencodeZenFreeUnaryRawCapture_EndToEnd(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		sawStreamed bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyBytes, &payload)
+		if s, ok := payload["stream"].(bool); ok && s {
+			mu.Lock()
+			sawStreamed = true
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"model\":\"deepseek-v4.1-flash-free\"}}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"delta\":\"7\"}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"model\":\"deepseek-v4.1-flash-free\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"7\"}]}]}}\n\n")
+	}))
+	defer server.Close()
+
+	provider, err := NewOpencodeZenFreeProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewOpencodeZenFreeProvider failed: %v", err)
+	}
+
+	// Capture on (mirrors applyRawCaptureSignals when store_raw_request_response=true)
+	ctx := schemas.NewBifrostContext(nil, time.Time{})
+	ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+	ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+
+	chatResp, bErr := provider.ChatCompletion(ctx, schemas.Key{}, &schemas.BifrostChatRequest{
+		Model: "deepseek-v4.1-flash-free",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("3+4?")}},
+		},
+	})
+	if bErr != nil {
+		t.Fatalf("ChatCompletion failed: %v", bErr)
+	}
+	mu.Lock()
+	streamed := sawStreamed
+	mu.Unlock()
+	if !streamed {
+		t.Error("expected unary ChatCompletion to force stream:true on wire")
+	}
+	if chatResp.ExtraFields.RawRequest == nil {
+		t.Fatal("expected ExtraFields.RawRequest on unary ChatCompletion")
+	}
+	reqBytes, mErr := sonic.Marshal(chatResp.ExtraFields.RawRequest)
+	if mErr != nil || !strings.Contains(string(reqBytes), `"stream":true`) {
+		t.Fatalf("expected valid marshaled RawRequest with stream:true, got %s (err=%v)", reqBytes, mErr)
+	}
+	if chatResp.ExtraFields.RawResponse == nil {
+		t.Fatal("expected ExtraFields.RawResponse on unary ChatCompletion")
+	}
+	respBytes, mErr := sonic.Marshal(chatResp.ExtraFields.RawResponse)
+	if mErr != nil || !strings.Contains(string(respBytes), "response.completed") || !strings.Contains(string(respBytes), "response.created") {
+		t.Fatalf("expected valid marshaled RawResponse containing SSE frames, got %s (err=%v)", respBytes, mErr)
+	}
+
+	// Capture off: both must remain nil.
+	plainCtx := schemas.NewBifrostContext(nil, time.Time{})
+	plainResp, bErr := provider.ChatCompletion(plainCtx, schemas.Key{}, &schemas.BifrostChatRequest{
+		Model: "deepseek-v4.1-flash-free",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("3+4?")}},
+		},
+	})
+	if bErr != nil {
+		t.Fatalf("plain ChatCompletion failed: %v", bErr)
+	}
+	if plainResp.ExtraFields.RawRequest != nil || plainResp.ExtraFields.RawResponse != nil {
+		t.Errorf("expected nil raw fields when capture is off, got req=%v resp=%v", plainResp.ExtraFields.RawRequest, plainResp.ExtraFields.RawResponse)
+	}
+}
+
+func BenchmarkAccumulateChatStream_WithoutRaw(b *testing.B) {
+	c1, c2, stop := "hello ", "world", "stop"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: &c1},
+			}}},
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, FinishReason: &stop, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: &c2},
+			}}},
+		}}
+		close(ch)
+		_, _ = accumulateChatStream(ch, "m")
+	}
+}
+
+func BenchmarkAccumulateChatStream_WithRaw(b *testing.B) {
+	c1, c2, stop := "hello ", "world", "stop"
+	rawReq := json.RawMessage(`{"model":"m","stream":true}`)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: &c1},
+			}}},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawResponse: `{"id":"c1","choices":[{"delta":{"content":"hello "}}]}`,
+			},
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostChatResponse: &schemas.BifrostChatResponse{
+			ID: "c1", Model: "m",
+			Choices: []schemas.BifrostResponseChoice{{Index: 0, FinishReason: &stop, ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+				Delta: &schemas.ChatStreamResponseChoiceDelta{Content: &c2},
+			}}},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawRequest:  rawReq,
+				RawResponse: `{"id":"c1","choices":[{"delta":{"content":"world"},"finish_reason":"stop"}]}`,
+			},
+		}}
+		close(ch)
+		_, _ = accumulateChatStream(ch, "m")
+	}
+}
+
+func BenchmarkAccumulateResponsesStream_WithoutRaw(b *testing.B) {
+	delta := "hello"
+	id := "resp_1"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:  schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			Delta: &delta,
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:     schemas.ResponsesStreamResponseTypeCompleted,
+			Response: &schemas.BifrostResponsesResponse{ID: &id, Model: "m"},
+		}}
+		close(ch)
+		_, _ = accumulateResponsesStream(ch, "m")
+	}
+}
+
+func BenchmarkAccumulateResponsesStream_WithRaw(b *testing.B) {
+	delta := "hello"
+	id := "resp_1"
+	rawReq := json.RawMessage(`{"model":"m","stream":true}`)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ch := make(chan *schemas.BifrostStreamChunk, 2)
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:  schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			Delta: &delta,
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawResponse: `{"type":"response.output_text.delta","delta":"hello"}`,
+			},
+		}}
+		ch <- &schemas.BifrostStreamChunk{BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:     schemas.ResponsesStreamResponseTypeCompleted,
+			Response: &schemas.BifrostResponsesResponse{ID: &id, Model: "m"},
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RawRequest:  rawReq,
+				RawResponse: `{"type":"response.completed","response":{"id":"resp_1"}}`,
+			},
+		}}
+		close(ch)
+		_, _ = accumulateResponsesStream(ch, "m")
 	}
 }

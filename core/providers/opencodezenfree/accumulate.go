@@ -1,8 +1,11 @@
 package opencodezenfree
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 
+	"github.com/bytedance/sonic"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 )
 
@@ -75,6 +78,74 @@ func forcedStreamTrue(extra map[string]interface{}) bool {
 	return ok && b
 }
 
+// collectRawFrame extracts a non-empty raw SSE frame string from a chunk's
+// ExtraFields.RawResponse. Only called when ExtraFields.RawResponse != nil.
+func collectRawFrame(raw any, frames []string) []string {
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			frames = append(frames, v)
+		}
+	case []byte:
+		if len(bytes.TrimSpace(v)) > 0 {
+			frames = append(frames, string(v))
+		}
+	case json.RawMessage:
+		if len(bytes.TrimSpace(v)) > 0 {
+			frames = append(frames, string(v))
+		}
+	default:
+		if b, err := sonic.Marshal(v); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			frames = append(frames, string(b))
+		}
+	}
+	return frames
+}
+
+// attachAccumulatedRaw folds the collected raw capture into extra so logging
+// (store_raw_request_response) and send-back see it on the unary fan-in
+// response. Single JSON frames stay as-is; multiple JSON frames are wrapped in
+// a JSON array so sonic.Marshal in applyNonStreamingOutputToEntry always
+// succeeds; non-JSON frames fall back to a JSON-encoded string.
+func attachAccumulatedRaw(extra *schemas.BifrostResponseExtraFields, rawRequest any, rawFrames []string) {
+	if rawRequest != nil && extra.RawRequest == nil {
+		extra.RawRequest = rawRequest
+	}
+	if len(rawFrames) == 0 || extra.RawResponse != nil {
+		return
+	}
+	if len(rawFrames) == 1 && json.Valid([]byte(rawFrames[0])) {
+		extra.RawResponse = json.RawMessage(rawFrames[0])
+		return
+	}
+	allValidJSON := true
+	totalLen := 2 + len(rawFrames) - 1
+	for _, f := range rawFrames {
+		if !json.Valid([]byte(f)) {
+			allValidJSON = false
+			break
+		}
+		totalLen += len(f)
+	}
+	if allValidJSON {
+		var b strings.Builder
+		b.Grow(totalLen)
+		b.WriteByte('[')
+		for i, f := range rawFrames {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(f)
+		}
+		b.WriteByte(']')
+		extra.RawResponse = json.RawMessage(b.String())
+		return
+	}
+	if b, err := sonic.Marshal(strings.Join(rawFrames, "\n\n")); err == nil {
+		extra.RawResponse = json.RawMessage(b)
+	}
+}
+
 // accumulateChatStream drains a chat stream channel (the provider's own
 // streaming path, already forced to stream:true) into one unary chat
 // response. Text deltas concatenate in arrival order; tool-call argument
@@ -111,6 +182,8 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 		respModel   string
 		usage       *schemas.BifrostLLMUsage
 		extraFields schemas.BifrostResponseExtraFields
+		rawRequest  any
+		rawFrames   []string
 		sawChunk    bool
 	)
 	ensureTool := func(index uint16) *toolAcc {
@@ -152,6 +225,12 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 		extraFields.Latency = chatResp.ExtraFields.Latency
 		if chatResp.ExtraFields.ProviderResponseHeaders != nil {
 			extraFields.ProviderResponseHeaders = chatResp.ExtraFields.ProviderResponseHeaders
+		}
+		if chatResp.ExtraFields.RawRequest != nil && rawRequest == nil {
+			rawRequest = chatResp.ExtraFields.RawRequest
+		}
+		if chatResp.ExtraFields.RawResponse != nil {
+			rawFrames = collectRawFrame(chatResp.ExtraFields.RawResponse, rawFrames)
 		}
 		for _, choice := range chatResp.Choices {
 			if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -201,6 +280,7 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 	}
 	merged.Created = created
 	merged.Usage = usage
+	attachAccumulatedRaw(&extraFields, rawRequest, rawFrames)
 	merged.ExtraFields = extraFields
 	message := schemas.ChatMessage{
 		Role:    schemas.ChatMessageRoleAssistant,
@@ -263,14 +343,16 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 // The first error chunk aborts the drain and surfaces as the unary error.
 func accumulateResponsesStream(stream chan *schemas.BifrostStreamChunk, model string) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
 	var (
-		completed *schemas.BifrostResponsesResponse
-		text      strings.Builder
-		id        *string
-		created   int
-		respModel string
-		usage     *schemas.ResponsesResponseUsage
-		extra     schemas.BifrostResponseExtraFields
-		sawChunk  bool
+		completed  *schemas.BifrostResponsesResponse
+		text       strings.Builder
+		id         *string
+		created    int
+		respModel  string
+		usage      *schemas.ResponsesResponseUsage
+		extra      schemas.BifrostResponseExtraFields
+		rawRequest any
+		rawFrames  []string
+		sawChunk   bool
 	)
 	for chunk := range stream {
 		if chunk == nil {
@@ -316,10 +398,24 @@ func accumulateResponsesStream(stream chan *schemas.BifrostStreamChunk, model st
 		if ev.ExtraFields.ProviderResponseHeaders != nil {
 			extra.ProviderResponseHeaders = ev.ExtraFields.ProviderResponseHeaders
 		}
+		if ev.ExtraFields.RawRequest != nil && rawRequest == nil {
+			rawRequest = ev.ExtraFields.RawRequest
+		}
+		if ev.ExtraFields.RawResponse != nil {
+			rawFrames = collectRawFrame(ev.ExtraFields.RawResponse, rawFrames)
+		}
 	}
 	if completed != nil {
+		if completed.ExtraFields.Latency == 0 {
+			completed.ExtraFields.Latency = extra.Latency
+		}
+		if completed.ExtraFields.ProviderResponseHeaders == nil {
+			completed.ExtraFields.ProviderResponseHeaders = extra.ProviderResponseHeaders
+		}
+		attachAccumulatedRaw(&completed.ExtraFields, rawRequest, rawFrames)
 		return completed, nil
 	}
+	attachAccumulatedRaw(&extra, rawRequest, rawFrames)
 	if !sawChunk {
 		return &schemas.BifrostResponsesResponse{Model: model, ExtraFields: extra}, nil
 	}
