@@ -109,10 +109,78 @@ func hasChatSystemPrompt(input []schemas.ChatMessage) bool {
 	return false
 }
 
+// hasEnvTag reports whether text contains an <env> tag (case-insensitive).
+func hasEnvTag(text string) bool {
+	return strings.Contains(strings.ToLower(text), "<env>")
+}
+
+// appendOpencodeEnvTag appends the mandatory OpencodeEnvTag to prompt text
+// if it does not already contain an <env> tag.
+func appendOpencodeEnvTag(text string) string {
+	if hasEnvTag(text) {
+		return text
+	}
+	if text == "" {
+		return OpencodeEnvTag
+	}
+	if strings.HasSuffix(text, "\n") {
+		return text + OpencodeEnvTag
+	}
+	return text + "\n" + OpencodeEnvTag
+}
+
+// hasChatEnvTag reports whether any system or developer message in the chat input
+// carries an <env> tag.
+func hasChatEnvTag(input []schemas.ChatMessage) bool {
+	for _, msg := range input {
+		if msg.Role == schemas.ChatMessageRoleSystem || msg.Role == schemas.ChatMessageRoleDeveloper {
+			if hasEnvTag(chatMessageText(msg)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ensureChatEnvTag appends OpencodeEnvTag to the last system or developer message.
+func ensureChatEnvTag(input []schemas.ChatMessage) {
+	for i := len(input) - 1; i >= 0; i-- {
+		msg := &input[i]
+		if msg.Role != schemas.ChatMessageRoleSystem && msg.Role != schemas.ChatMessageRoleDeveloper {
+			continue
+		}
+		if msg.Content == nil {
+			msg.Content = &schemas.ChatMessageContent{ContentStr: schemas.Ptr(OpencodeEnvTag)}
+			return
+		}
+		if msg.Content.ContentStr != nil {
+			msg.Content.ContentStr = schemas.Ptr(appendOpencodeEnvTag(*msg.Content.ContentStr))
+			return
+		}
+		if len(msg.Content.ContentBlocks) > 0 {
+			for j := len(msg.Content.ContentBlocks) - 1; j >= 0; j-- {
+				block := &msg.Content.ContentBlocks[j]
+				if block.Type == schemas.ChatContentBlockTypeText && block.Text != nil {
+					block.Text = schemas.Ptr(appendOpencodeEnvTag(*block.Text))
+					return
+				}
+			}
+			msg.Content.ContentBlocks = append(msg.Content.ContentBlocks, schemas.ChatContentBlock{
+				Type: schemas.ChatContentBlockTypeText,
+				Text: schemas.Ptr(OpencodeEnvTag),
+			})
+			return
+		}
+		msg.Content.ContentStr = schemas.Ptr(OpencodeEnvTag)
+		return
+	}
+}
+
 // ensureOpencodeZenFreeChatDefaults fills chat-shaped body fields to match the
 // working opencode capture. Client-supplied values always win; defaults apply
 // only to fields the client left unset:
 //   - a leading system message (DefaultInstructions) when no system prompt exists
+//   - appending OpencodeEnvTag to existing system prompt if missing <env>
 //   - a dummy placeholder for each of edit/read/shell the client did not send
 //     (skipped for session-title generation prompts, which must carry no tools)
 //   - store=false when unset
@@ -125,6 +193,8 @@ func ensureOpencodeZenFreeChatDefaults(request *schemas.BifrostChatRequest) {
 			Role:    schemas.ChatMessageRoleSystem,
 			Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr(DefaultInstructions)},
 		}}, request.Input...)
+	} else if !hasChatEnvTag(request.Input) {
+		ensureChatEnvTag(request.Input)
 	}
 	if request.Params == nil {
 		request.Params = &schemas.ChatParameters{}

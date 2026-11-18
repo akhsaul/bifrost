@@ -766,8 +766,9 @@ func TestOpencodeZenFreeClientValuesWinOverDefaults(t *testing.T) {
 	if reasoningObj["summary"] != "detailed" {
 		t.Errorf("client reasoning.summary must win, got %v", reasoningObj["summary"])
 	}
-	if body["instructions"] != "custom instructions" {
-		t.Errorf("client instructions must win, got %v", body["instructions"])
+	wantInstructions := "custom instructions\n" + OpencodeEnvTag
+	if body["instructions"] != wantInstructions {
+		t.Errorf("client instructions must have env tag added, got %v, want %v", body["instructions"], wantInstructions)
 	}
 	if body["prompt_cache_key"] != "custom-cache-key" {
 		t.Errorf("client prompt_cache_key must win, got %v", body["prompt_cache_key"])
@@ -924,8 +925,9 @@ func TestOpencodeZenFreeSystemPromptExtractedToInstructions(t *testing.T) {
 		t.Fatalf("Responses request failed: %v", bErr.Error)
 	}
 
-	if body["instructions"] != "Be concise." {
-		t.Errorf("system message must move to instructions, got %v", body["instructions"])
+	wantInstructions := "Be concise.\n" + OpencodeEnvTag
+	if body["instructions"] != wantInstructions {
+		t.Errorf("system message must move to instructions with env tag, got %v, want %v", body["instructions"], wantInstructions)
 	}
 	input, ok := body["input"].([]any)
 	if !ok {
@@ -938,6 +940,31 @@ func TestOpencodeZenFreeSystemPromptExtractedToInstructions(t *testing.T) {
 	}
 	if len(input) != 1 {
 		t.Errorf("expected 1 remaining input message, got %v", body["input"])
+	}
+
+	// Test that if system message already carries <env>, it is kept as-is without appending another <env>
+	alreadyEnvReq := &schemas.BifrostResponsesRequest{
+		Model: "muse-spark-1.3-contributor-free",
+		Input: []schemas.ResponsesMessage{
+			{
+				Role: schemas.Ptr(schemas.ResponsesInputMessageRoleSystem),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr("Be concise.\n<env>Working directory: /my/project</env>"),
+				},
+			},
+			{
+				Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr("hi"),
+				},
+			},
+		},
+	}
+	if _, bErr := provider.Responses(schemas.NewBifrostContext(nil, time.Time{}), schemas.Key{}, alreadyEnvReq); bErr != nil {
+		t.Fatalf("Responses request failed: %v", bErr.Error)
+	}
+	if body["instructions"] != "Be concise.\n<env>Working directory: /my/project</env>" {
+		t.Errorf("existing <env> must not be duplicated, got %v", body["instructions"])
 	}
 }
 
@@ -988,12 +1015,35 @@ func TestOpencodeZenFreeExplicitInstructionsUntouched(t *testing.T) {
 		t.Fatalf("Responses request failed: %v", bErr.Error)
 	}
 
-	if body["instructions"] != "explicit" {
-		t.Errorf("explicit instructions must win, got %v", body["instructions"])
+	wantExplicit := "explicit\n" + OpencodeEnvTag
+	if body["instructions"] != wantExplicit {
+		t.Errorf("explicit instructions without env must get env tag, got %v, want %v", body["instructions"], wantExplicit)
 	}
 	input, ok := body["input"].([]any)
 	if !ok || len(input) != 2 {
 		t.Errorf("input must be untouched when instructions are explicit, got %v", body["input"])
+	}
+
+	// Test that explicit instructions already containing <env> remain untouched.
+	alreadyExplicitReq := &schemas.BifrostResponsesRequest{
+		Model: "muse-spark-1.3-contributor-free",
+		Input: []schemas.ResponsesMessage{
+			{
+				Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr("hi"),
+				},
+			},
+		},
+		Params: &schemas.ResponsesParameters{
+			Instructions: schemas.Ptr("explicit\n<env>Working directory: /my/project</env>"),
+		},
+	}
+	if _, bErr := provider.Responses(schemas.NewBifrostContext(nil, time.Time{}), schemas.Key{}, alreadyExplicitReq); bErr != nil {
+		t.Fatalf("Responses request failed: %v", bErr.Error)
+	}
+	if body["instructions"] != "explicit\n<env>Working directory: /my/project</env>" {
+		t.Errorf("explicit instructions with env must be preserved as-is, got %v", body["instructions"])
 	}
 }
 
@@ -1462,8 +1512,9 @@ func TestOpencodeZenFreeChatDefaults(t *testing.T) {
 		},
 	}
 	ensureOpencodeZenFreeChatDefaults(custom)
-	if len(custom.Input) != 2 || *custom.Input[0].Content.ContentStr != "custom" {
-		t.Errorf("client system prompt must win, got %+v", custom.Input)
+	wantCustom := "custom\n" + OpencodeEnvTag
+	if len(custom.Input) != 2 || *custom.Input[0].Content.ContentStr != wantCustom {
+		t.Errorf("client system prompt without env must get env tag, got %+v, want %q", custom.Input, wantCustom)
 	}
 	names := map[string]bool{}
 	for _, tool := range custom.Params.Tools {
@@ -1473,6 +1524,19 @@ func TestOpencodeZenFreeChatDefaults(t *testing.T) {
 	}
 	if len(custom.Params.Tools) != 3 || !names["edit"] || !names["read"] || !names["shell"] {
 		t.Errorf("expected edit kept + read/shell filled, got %+v", custom.Params.Tools)
+	}
+
+	// Client system prompt already having <env> is preserved as-is.
+	alreadyEnvChat := &schemas.BifrostChatRequest{
+		Model: "space-bunny-free",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("custom\n<env>Working directory: /custom</env>")}},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	ensureOpencodeZenFreeChatDefaults(alreadyEnvChat)
+	if len(alreadyEnvChat.Input) != 2 || *alreadyEnvChat.Input[0].Content.ContentStr != "custom\n<env>Working directory: /custom</env>" {
+		t.Errorf("client system prompt with env must not be modified, got %+v", alreadyEnvChat.Input)
 	}
 }
 
@@ -1499,9 +1563,25 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 		if req.Params.Store == nil || *req.Params.Store != false {
 			t.Errorf("prompt %q: expected store=false, got %+v", prompt, req.Params)
 		}
-		if len(req.Input) != 2 || *req.Input[0].Content.ContentStr != prompt {
-			t.Errorf("prompt %q: system prompt must be preserved, got %+v", prompt, req.Input)
+		wantPrompt := prompt + "\n" + OpencodeEnvTag
+		if len(req.Input) != 2 || *req.Input[0].Content.ContentStr != wantPrompt {
+			t.Errorf("prompt %q: system prompt must be preserved with env tag, got %+v, want %q", prompt, req.Input, wantPrompt)
 		}
+	}
+
+	// Title prompt already carrying <env> must skip tools and keep prompt untouched.
+	alreadyEnvTitle := &schemas.BifrostChatRequest{
+		Model: "space-bunny-free",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("title generator\n<env>Working directory: /foo</env>")}},
+		},
+	}
+	ensureOpencodeZenFreeChatDefaults(alreadyEnvTitle)
+	if len(alreadyEnvTitle.Params.Tools) != 0 {
+		t.Errorf("expected no dummy tools for title prompt with env, got %+v", alreadyEnvTitle.Params.Tools)
+	}
+	if *alreadyEnvTitle.Input[0].Content.ContentStr != "title generator\n<env>Working directory: /foo</env>" {
+		t.Errorf("title prompt with env must be preserved as-is, got %q", *alreadyEnvTitle.Input[0].Content.ContentStr)
 	}
 
 	// Content-block system prompt with a title phrase must also skip tools.
@@ -1597,8 +1677,31 @@ func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
 	if len(hoistReq.Params.Tools) != 0 {
 		t.Errorf("expected no dummy tools for hoisted title prompt, got %+v", hoistReq.Params.Tools)
 	}
-	if hoistReq.Params.Instructions == nil || *hoistReq.Params.Instructions != "you are a conversation title assistant" {
-		t.Errorf("title system prompt must be hoisted to instructions, got %+v", hoistReq.Params.Instructions)
+	wantTitle := "you are a conversation title assistant\n" + OpencodeEnvTag
+	if hoistReq.Params.Instructions == nil || *hoistReq.Params.Instructions != wantTitle {
+		t.Errorf("title system prompt must be hoisted to instructions with env tag, got %+v, want %q", hoistReq.Params.Instructions, wantTitle)
+	}
+
+	// Hoisted title prompt that already has <env> must remain untouched.
+	alreadyEnvHoistReq := &schemas.BifrostResponsesRequest{
+		Model: "muse-spark",
+		Input: []schemas.ResponsesMessage{
+			{
+				Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleSystem),
+				Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("you are a conversation title assistant\n<env>Working directory: /my/dir</env>")},
+			},
+			{
+				Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+				Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")},
+			},
+		},
+	}
+	ensureOpencodeZenFreeDefaults(alreadyEnvHoistReq, "ses_test")
+	if len(alreadyEnvHoistReq.Params.Tools) != 0 {
+		t.Errorf("expected no dummy tools for already-env hoisted title prompt, got %+v", alreadyEnvHoistReq.Params.Tools)
+	}
+	if *alreadyEnvHoistReq.Params.Instructions != "you are a conversation title assistant\n<env>Working directory: /my/dir</env>" {
+		t.Errorf("already-env title prompt must be preserved as-is, got %q", *alreadyEnvHoistReq.Params.Instructions)
 	}
 
 	// Non-title requests still get the 3 dummy tools.
@@ -1871,5 +1974,51 @@ func TestOpencodeZenFreeUnaryForcesStream(t *testing.T) {
 	}
 	if forcedResp.Params == nil || !forcedStreamTrue(forcedResp.Params.ExtraParams) {
 		t.Error("expected forced marker on the responses copy")
+	}
+}
+
+func BenchmarkEnsureOpencodeZenFreeChatDefaults_WithEnv(b *testing.B) {
+	req := &schemas.BifrostChatRequest{
+		Model: "space-bunny-free",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are an assistant\n<env>Working directory: /foo</env>")}},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ensureOpencodeZenFreeChatDefaults(req)
+	}
+}
+
+func BenchmarkEnsureOpencodeZenFreeChatDefaults_WithoutEnv(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req := &schemas.BifrostChatRequest{
+			Model: "space-bunny-free",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are an assistant")}},
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		}
+		ensureOpencodeZenFreeChatDefaults(req)
+	}
+}
+
+func BenchmarkEnsureOpencodeZenFreeDefaults_WithEnv(b *testing.B) {
+	req := &schemas.BifrostResponsesRequest{
+		Model: "muse-spark",
+		Params: &schemas.ResponsesParameters{
+			Instructions: schemas.Ptr("You are an assistant\n<env>Working directory: /foo</env>"),
+		},
+		Input: []schemas.ResponsesMessage{
+			{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		ensureOpencodeZenFreeDefaults(req, "ses_123")
 	}
 }

@@ -239,6 +239,27 @@ func extractSystemPromptToInstructions(request *schemas.BifrostResponsesRequest)
 	request.Input = kept
 }
 
+// hasResponsesEnvTag reports whether the responses request already carries an <env>
+// tag in its instructions or any system/developer input message.
+func hasResponsesEnvTag(request *schemas.BifrostResponsesRequest) bool {
+	if request == nil {
+		return false
+	}
+	if request.Params != nil && request.Params.Instructions != nil {
+		if hasEnvTag(*request.Params.Instructions) {
+			return true
+		}
+	}
+	for _, msg := range request.Input {
+		if msg.Role != nil && (*msg.Role == schemas.ResponsesInputMessageRoleSystem || *msg.Role == schemas.ResponsesInputMessageRoleDeveloper) {
+			if hasEnvTag(responsesMessageText(msg)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ensureOpencodeZenFreeDefaults fills Responses API body fields to match the working
 // opencode capture. Client-supplied values always win; defaults apply only to
 // fields the client left unset.
@@ -286,6 +307,8 @@ func ensureOpencodeZenFreeDefaults(request *schemas.BifrostResponsesRequest, ses
 	extractSystemPromptToInstructions(request)
 	if request.Params.Instructions == nil || *request.Params.Instructions == "" {
 		request.Params.Instructions = schemas.Ptr(DefaultInstructions)
+	} else if !hasResponsesEnvTag(request) {
+		request.Params.Instructions = schemas.Ptr(appendOpencodeEnvTag(*request.Params.Instructions))
 	}
 	if request.Params.PromptCacheKey == nil || *request.Params.PromptCacheKey == "" {
 		if sessionID != "" {
