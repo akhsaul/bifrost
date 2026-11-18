@@ -475,6 +475,18 @@ func (p *LoggerPlugin) applyStreamingOutputToEntry(entry *logstore.Log, streamRe
 		if streamResponse.Data.PassthroughOutput != nil {
 			entry.PassthroughResponseBody = string(streamResponse.Data.PassthroughOutput.Body)
 		}
+		if streamResponse.RawRequest != nil && *streamResponse.RawRequest != nil {
+			switch raw := (*streamResponse.RawRequest).(type) {
+			case []byte:
+				if len(raw) > 0 {
+					entry.PassthroughRequestBody = string(raw)
+				}
+			case string:
+				if len(raw) > 0 {
+					entry.PassthroughRequestBody = raw
+				}
+			}
+		}
 		if shouldStoreRaw {
 			// Raw request
 			if streamResponse.RawRequest != nil && *streamResponse.RawRequest != nil {

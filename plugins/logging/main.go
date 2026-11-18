@@ -2630,6 +2630,18 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			if contentLoggingEnabled && len(result.PassthroughResponse.Body) > 0 {
 				entry.PassthroughResponseBody = string(result.PassthroughResponse.Body)
 			}
+			if contentLoggingEnabled && result.PassthroughResponse.ExtraFields.RawRequest != nil {
+				switch raw := result.PassthroughResponse.ExtraFields.RawRequest.(type) {
+				case []byte:
+					if len(raw) > 0 {
+						entry.PassthroughRequestBody = string(raw)
+					}
+				case string:
+					if len(raw) > 0 {
+						entry.PassthroughRequestBody = raw
+					}
+				}
+			}
 			// Flip status for passthrough error responses (4xx/5xx from provider)
 			if isPassthroughErrorResponse(result) {
 				entry.Status = logStatusError

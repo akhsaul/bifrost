@@ -40,6 +40,7 @@ func buildPassthroughRequest(
 
 	body := injectAntigravityProject(req.Body, projectID)
 	body = CustomizeAntigravitySystemInstruction(body)
+	req.Body = body
 	fasthttpReq.SetBody(body)
 
 	providerUtils.SnapshotOutgoingHeaders(ctx, fasthttpReq)
@@ -100,7 +101,7 @@ func (provider *AntigravityProvider) Passthrough(
 			Latency:                 latency.Milliseconds(),
 			ProviderResponseHeaders: headers,
 			PassthroughPath:         req.Path,
-			RawRequest:              req.Body,
+			RawRequest:              body,
 		},
 		PassthroughUsage: passthroughUsage,
 	}

@@ -225,10 +225,7 @@ func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 		if !block.Enabled || block.Tag == "" {
 			continue
 		}
-		openTagA := []byte("<" + block.Tag + ">")
-		openTagB := []byte("<" + block.Tag + " ")
-		openTagC := []byte("<" + block.Tag + "\n")
-		if bytes.Contains(body, openTagA) || bytes.Contains(body, openTagB) || bytes.Contains(body, openTagC) {
+		if bytes.Contains(body, []byte("<"+block.Tag)) {
 			hasActiveTag = true
 			break
 		}

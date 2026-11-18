@@ -18,6 +18,7 @@ func TestAntigravityPassthroughRouter_Config(t *testing.T) {
 
 	assert.Equal(t, schemas.Antigravity, cfg.Provider)
 	assert.True(t, cfg.PreserveProxyHeaders)
+	assert.NotNil(t, cfg.TransformBody)
 	assert.Contains(t, cfg.StripPrefix, "/antigravity")
 	assert.Contains(t, cfg.StripPrefix, "/antigravity_passthrough")
 	assert.Contains(t, cfg.DirectRoutes, "/v1internal:streamGenerateContent")

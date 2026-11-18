@@ -568,6 +568,7 @@ type PassthroughConfig struct {
 	StreamingPath        func(method, path string) bool // optional: decides which requests stream, replacing the generic markers
 	ModelFreePath        func(method, path string) bool // optional: requests that run no model, so model allowlists are skipped
 	PathModel            func(path string) string       // optional: the model a provider-shaped path addresses, used for key selection and governance
+	TransformBody        func(body []byte) []byte       // optional: transforms or customizes request body before forwarding and logging
 	PreserveProxyHeaders bool                           // optional: preserves caller headers (including Accept-Encoding) except hop-by-hop, x-bf-*, and gateway-generated x-request-id
 }
 
@@ -3740,6 +3741,9 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	}
 
 	body := ctx.Request.Body()
+	if cfg.TransformBody != nil {
+		body = cfg.TransformBody(body)
+	}
 	// Parse body once to get both model and stream flag.
 	contentType := string(ctx.Request.Header.ContentType())
 	bodyModel, bodyStream, err := parsePassthroughBody(contentType, body)
