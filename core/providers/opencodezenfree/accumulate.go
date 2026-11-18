@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"sync"
 
 	"github.com/bytedance/sonic"
 	schemas "github.com/maximhq/bifrost/core/schemas"
@@ -78,6 +79,88 @@ func forcedStreamTrue(extra map[string]interface{}) bool {
 	return ok && b
 }
 
+// unaryRawCapture records raw request/response payloads inside the streaming
+// post-hook runner BEFORE BuildClientStreamChunk strips them when
+// BifrostContextKeyDropRawRequestFromClient / DropRawResponseFromClient are true
+// (the normal store_raw_request_response=true, send_back_raw_*=false logging
+// configuration). Without this, forced stream:true unary fan-in calls only see
+// stripped chunks on responseChan and lose raw payloads before core's
+// PostLLMHook runs.
+type unaryRawCapture struct {
+	mu         sync.Mutex
+	rawRequest any
+	rawFrames  []string
+	errRawReq  any
+	errRawResp any
+}
+
+func newUnaryRawCaptureHook(captureReq, captureResp bool) (*unaryRawCapture, schemas.PostHookRunner) {
+	if !captureReq && !captureResp {
+		return nil, identityPostHookRunner
+	}
+	c := &unaryRawCapture{}
+	hook := func(_ *schemas.BifrostContext, result *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		if result != nil {
+			if ef := result.GetExtraFields(); ef != nil && ((captureReq && ef.RawRequest != nil) || (captureResp && ef.RawResponse != nil)) {
+				c.mu.Lock()
+				if captureReq && ef.RawRequest != nil && c.rawRequest == nil {
+					c.rawRequest = ef.RawRequest
+				}
+				if captureResp && ef.RawResponse != nil {
+					c.rawFrames = collectRawFrame(ef.RawResponse, c.rawFrames)
+				}
+				c.mu.Unlock()
+			}
+		}
+		if bifrostErr != nil && ((captureReq && bifrostErr.ExtraFields.RawRequest != nil) || (captureResp && bifrostErr.ExtraFields.RawResponse != nil)) {
+			c.mu.Lock()
+			if captureReq && bifrostErr.ExtraFields.RawRequest != nil && c.errRawReq == nil {
+				c.errRawReq = bifrostErr.ExtraFields.RawRequest
+			}
+			if captureResp && bifrostErr.ExtraFields.RawResponse != nil && c.errRawResp == nil {
+				c.errRawResp = bifrostErr.ExtraFields.RawResponse
+			}
+			c.mu.Unlock()
+		}
+		return result, bifrostErr
+	}
+	return c, hook
+}
+
+func (c *unaryRawCapture) applyToResponse(extra *schemas.BifrostResponseExtraFields) {
+	if c == nil || extra == nil {
+		return
+	}
+	c.mu.Lock()
+	attachAccumulatedRaw(extra, c.rawRequest, c.rawFrames)
+	c.mu.Unlock()
+}
+
+func (c *unaryRawCapture) applyToError(bErr *schemas.BifrostError) *schemas.BifrostError {
+	if c == nil || bErr == nil {
+		return bErr
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if bErr.ExtraFields.RawRequest == nil {
+		if c.errRawReq != nil {
+			bErr.ExtraFields.RawRequest = c.errRawReq
+		} else if c.rawRequest != nil {
+			bErr.ExtraFields.RawRequest = c.rawRequest
+		}
+	}
+	if bErr.ExtraFields.RawResponse == nil {
+		if c.errRawResp != nil {
+			bErr.ExtraFields.RawResponse = c.errRawResp
+		} else if len(c.rawFrames) > 0 {
+			var tmp schemas.BifrostResponseExtraFields
+			attachAccumulatedRaw(&tmp, nil, c.rawFrames)
+			bErr.ExtraFields.RawResponse = tmp.RawResponse
+		}
+	}
+	return bErr
+}
+
 // collectRawFrame extracts a non-empty raw SSE frame string from a chunk's
 // ExtraFields.RawResponse. Only called when ExtraFields.RawResponse != nil.
 func collectRawFrame(raw any, frames []string) []string {
@@ -104,9 +187,8 @@ func collectRawFrame(raw any, frames []string) []string {
 
 // attachAccumulatedRaw folds the collected raw capture into extra so logging
 // (store_raw_request_response) and send-back see it on the unary fan-in
-// response. Single JSON frames stay as-is; multiple JSON frames are wrapped in
-// a JSON array so sonic.Marshal in applyNonStreamingOutputToEntry always
-// succeeds; non-JSON frames fall back to a JSON-encoded string.
+// response. Single JSON frames stay as json.RawMessage; multiple frames are
+// joined with "\n\n" matching normal streaming raw_response logs.
 func attachAccumulatedRaw(extra *schemas.BifrostResponseExtraFields, rawRequest any, rawFrames []string) {
 	if rawRequest != nil && extra.RawRequest == nil {
 		extra.RawRequest = rawRequest
@@ -118,32 +200,7 @@ func attachAccumulatedRaw(extra *schemas.BifrostResponseExtraFields, rawRequest 
 		extra.RawResponse = json.RawMessage(rawFrames[0])
 		return
 	}
-	allValidJSON := true
-	totalLen := 2 + len(rawFrames) - 1
-	for _, f := range rawFrames {
-		if !json.Valid([]byte(f)) {
-			allValidJSON = false
-			break
-		}
-		totalLen += len(f)
-	}
-	if allValidJSON {
-		var b strings.Builder
-		b.Grow(totalLen)
-		b.WriteByte('[')
-		for i, f := range rawFrames {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(f)
-		}
-		b.WriteByte(']')
-		extra.RawResponse = json.RawMessage(b.String())
-		return
-	}
-	if b, err := sonic.Marshal(strings.Join(rawFrames, "\n\n")); err == nil {
-		extra.RawResponse = json.RawMessage(b)
-	}
+	extra.RawResponse = strings.Join(rawFrames, "\n\n")
 }
 
 // accumulateChatStream drains a chat stream channel (the provider's own

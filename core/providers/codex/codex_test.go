@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/codex"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -467,4 +470,140 @@ func TestCodexListModels_UsesPlanFromJWT(t *testing.T) {
 	if resp.Data[0].ID != "codex/gpt-6-luna" {
 		t.Errorf("expected model ID 'codex/gpt-6-luna', got %s", resp.Data[0].ID)
 	}
+}
+
+func TestCodex_UnaryRawCapture(t *testing.T) {
+	frame1 := `{"type":"response.output_text.delta","sequence_number":0,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi "}`
+	frame2 := `{"type":"response.completed","sequence_number":1,"response":{"id":"resp-1","object":"response","created_at":1,"model":"gpt-5.5","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi there"}]}]}}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\nevent: response.completed\ndata: %s\n\n", frame1, frame2)
+	}))
+	defer server.Close()
+
+	provider := newTestProvider(t, server.URL)
+	key := schemas.Key{Value: *schemas.NewSecretVar("static-token")}
+
+	t.Run("PreservesMultiFrameRawUnderDropFromClient_Responses", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.Responses(ctx, key, testResponsesRequest())
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest == nil {
+			t.Fatal("expected RawRequest to be preserved")
+		}
+		rawResp, ok := resp.ExtraFields.RawResponse.(string)
+		if !ok {
+			t.Fatalf("expected multi-frame RawResponse as string, got %T", resp.ExtraFields.RawResponse)
+		}
+		if want := frame1 + "\n\n" + frame2; rawResp != want {
+			t.Fatalf("RawResponse = %q, want %q", rawResp, want)
+		}
+		if _, err := sonic.Marshal(resp.ExtraFields.RawResponse); err != nil {
+			t.Fatalf("sonic.Marshal(RawResponse) failed: %v", err)
+		}
+	})
+
+	t.Run("PreservesMultiFrameRawUnderDropFromClient_ChatCompletion", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.ChatCompletion(ctx, key, testChatRequest())
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest == nil {
+			t.Fatal("expected RawRequest to be preserved")
+		}
+		if want := frame1 + "\n\n" + frame2; resp.ExtraFields.RawResponse != want {
+			t.Fatalf("RawResponse = %#v, want %q", resp.ExtraFields.RawResponse, want)
+		}
+	})
+
+	t.Run("DisabledLeavesRawNil", func(t *testing.T) {
+		resp, bErr := provider.Responses(testContext(), key, testResponsesRequest())
+		if bErr != nil {
+			t.Fatalf("unexpected error: %v", bErr)
+		}
+		if resp.ExtraFields.RawRequest != nil || resp.ExtraFields.RawResponse != nil {
+			t.Fatalf("expected nil raw fields when capture disabled, got req=%v resp=%v", resp.ExtraFields.RawRequest, resp.ExtraFields.RawResponse)
+		}
+	})
+
+	t.Run("PreservesErrorRawUnderDropFromClient", func(t *testing.T) {
+		errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid prompt"}}`))
+		}))
+		defer errServer.Close()
+
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		_, bErr := newTestProvider(t, errServer.URL).Responses(ctx, key, testResponsesRequest())
+		if bErr == nil {
+			t.Fatal("expected error")
+		}
+		if bErr.ExtraFields.RawRequest == nil || bErr.ExtraFields.RawResponse == nil {
+			t.Fatalf("expected RawRequest and RawResponse on error, got req=%v resp=%v", bErr.ExtraFields.RawRequest, bErr.ExtraFields.RawResponse)
+		}
+	})
+}
+
+func BenchmarkCodex_ResponsesUnary(b *testing.B) {
+	frame := `{"type":"response.completed","sequence_number":0,"response":{"id":"resp-1","object":"response","created_at":1,"model":"gpt-5.5","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", frame)
+	}))
+	defer server.Close()
+
+	provider, err := codex.NewCodexProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := schemas.Key{Value: *schemas.NewSecretVar("static-token")}
+	req := testResponsesRequest()
+
+	b.Run("NoCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			if _, bErr := provider.Responses(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
+
+	b.Run("WithCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+			if _, bErr := provider.Responses(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
 }

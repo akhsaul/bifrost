@@ -141,8 +141,8 @@ func TestAntigravityPassthrough_Execution(t *testing.T) {
 
 	ctx := schemas.NewBifrostContext(nil, time.Now().Add(10*time.Second))
 	testKey := schemas.Key{
-		ID:    "test-key-id",
-		Value: *schemas.NewSecretVar("test-key-val"),
+		ID:     "test-key-id",
+		Value:  *schemas.NewSecretVar("test-key-val"),
 		Models: []string{"gemini-3.8-flash-low"},
 		AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
 			AccessToken: schemas.NewSecretVar("test-access-token"),

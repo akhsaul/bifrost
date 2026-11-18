@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -70,12 +71,15 @@ func (provider *ZedProvider) postCompletionsAccumulate(
 	providerUtils.SetExtraHeaders(ctx, req, provider.networkConfig.ExtraHeaders, nil)
 	req.SetBody(jsonBody)
 
+	sendBackRawRequest := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	sendBackRawResponse := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+
 	startTime := time.Now()
 	doErr := providerUtils.DoStreamingRequest(ctx, provider.streamingClient, req, resp)
 	latency := time.Since(startTime)
 	if doErr != nil {
 		defer providerUtils.ReleaseStreamingResponse(ctx, resp)
-		return nil, streamDoError(doErr)
+		return nil, providerUtils.EnrichError(ctx, streamDoError(doErr), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 	ctx.SetValue(schemas.BifrostContextKeyProviderResponseHeaders, providerUtils.ExtractProviderResponseHeaders(resp))
 	if resp.StatusCode() != fasthttp.StatusOK {
@@ -84,27 +88,38 @@ func (provider *ZedProvider) postCompletionsAccumulate(
 		bErr := parseZedError(resp)
 		return nil, providerUtils.EnrichError(ctx, providerUtils.SetErrorLatency(bErr, latency),
 			jsonBody, body,
-			providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
-			providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse),
+			sendBackRawRequest,
+			sendBackRawResponse,
 			latency)
 	}
 
 	acc := newChatAccumulator(requestModel, innerProvider)
+	var rawBuf strings.Builder
 	streamErr := readZedStream(ctx, resp, func(line []byte) *schemas.BifrostError {
+		if sendBackRawResponse && len(line) > 0 {
+			if rawBuf.Len() > 0 {
+				rawBuf.WriteByte('\n')
+			}
+			rawBuf.Write(line)
+		}
 		return acc.feedLine(ctx, line)
 	})
 	providerUtils.ReleaseStreamingResponse(ctx, resp)
+	var rawRespBody []byte
+	if sendBackRawResponse && rawBuf.Len() > 0 {
+		rawRespBody = []byte(rawBuf.String())
+	}
 	if streamErr != nil {
-		return nil, providerUtils.EnrichError(ctx, streamErr, jsonBody, nil,
-			providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
-			providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse),
+		return nil, providerUtils.EnrichError(ctx, streamErr, jsonBody, rawRespBody,
+			sendBackRawRequest,
+			sendBackRawResponse,
 			latency)
 	}
 	chatResp, bErr := acc.finalize(ctx)
 	if bErr != nil {
-		return nil, providerUtils.EnrichError(ctx, bErr, jsonBody, nil,
-			providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
-			providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse),
+		return nil, providerUtils.EnrichError(ctx, bErr, jsonBody, rawRespBody,
+			sendBackRawRequest,
+			sendBackRawResponse,
 			latency)
 	}
 	chatResp.BackfillParams(&schemas.BifrostChatRequest{Model: requestModel})
@@ -113,8 +128,15 @@ func (provider *ZedProvider) postCompletionsAccumulate(
 	chatResp.ExtraFields.RequestType = schemas.ChatCompletionRequest
 	chatResp.ExtraFields.OriginalModelRequested = requestModel
 	chatResp.ExtraFields.ResolvedModelUsed = requestModel
-	if providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest) {
+	if sendBackRawRequest {
 		providerUtils.ParseAndSetRawRequest(&chatResp.ExtraFields, jsonBody)
+	}
+	if len(rawRespBody) > 0 {
+		if json.Valid(rawRespBody) {
+			chatResp.ExtraFields.RawResponse = json.RawMessage(rawRespBody)
+		} else {
+			chatResp.ExtraFields.RawResponse = string(rawRespBody)
+		}
 	}
 	return chatResp, nil
 }

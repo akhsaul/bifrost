@@ -2676,13 +2676,23 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 		entry.ErrorDetailsParsed = sanitizeErrorForLogging(bifrostErr, contentLoggingEnabled, shouldStoreRaw)
 		if shouldStoreRaw && contentLoggingEnabled {
 			if entry.RawRequest == "" && bifrostErr.ExtraFields.RawRequest != nil {
-				if rawReqBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawRequest); err == nil {
-					entry.RawRequest = string(rawReqBytes)
+				switch raw := bifrostErr.ExtraFields.RawRequest.(type) {
+				case string:
+					entry.RawRequest = strings.TrimSpace(raw)
+				default:
+					if rawReqBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawRequest); err == nil {
+						entry.RawRequest = string(rawReqBytes)
+					}
 				}
 			}
 			if entry.RawResponse == "" && bifrostErr.ExtraFields.RawResponse != nil {
-				if rawRespBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawResponse); err == nil {
-					entry.RawResponse = string(rawRespBytes)
+				switch raw := bifrostErr.ExtraFields.RawResponse.(type) {
+				case string:
+					entry.RawResponse = strings.TrimSpace(raw)
+				default:
+					if rawRespBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawResponse); err == nil {
+						entry.RawResponse = string(rawRespBytes)
+					}
 				}
 			}
 		}

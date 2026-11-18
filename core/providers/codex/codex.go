@@ -95,6 +95,10 @@ func (provider *CodexProvider) resolveAuth(ctx *schemas.BifrostContext, key sche
 // one response. The wire stream flag is owned here — the streaming handler
 // sets it itself — so callers pass their request through untouched.
 func (provider *CodexProvider) doResponses(ctx *schemas.BifrostContext, creds *codexCredentials, request *schemas.BifrostResponsesRequest) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+	rawCapture, postHookRunner := providerUtils.NewUnaryRawCaptureHook(captureReq, captureResp)
+
 	stream, bErr := openai.HandleOpenAIResponsesStreaming(
 		ctx,
 		provider.streamingClient,
@@ -103,10 +107,10 @@ func (provider *CodexProvider) doResponses(ctx *schemas.BifrostContext, creds *c
 		authHeadersFor(creds),
 		BuildHeaders(ctx, provider.networkConfig.ExtraHeaders),
 		provider.networkConfig.StreamIdleTimeoutInSeconds,
-		providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse),
+		captureReq,
+		captureResp,
 		provider.GetProviderKey(),
-		silentPostHookRunner,
+		postHookRunner,
 		nil,
 		parseCodexError,
 		withCodexRequestDefaults,
@@ -116,9 +120,16 @@ func (provider *CodexProvider) doResponses(ctx *schemas.BifrostContext, creds *c
 		nil,
 	)
 	if bErr != nil {
-		return nil, bErr
+		return nil, rawCapture.ApplyToError(bErr)
 	}
-	return accumulateResponsesStream(stream, request.Model)
+	resp, bErr := accumulateResponsesStream(stream, request.Model)
+	if bErr != nil {
+		return nil, rawCapture.ApplyToError(bErr)
+	}
+	if resp != nil {
+		rawCapture.ApplyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // Responses performs a responses request against Codex's /responses endpoint.

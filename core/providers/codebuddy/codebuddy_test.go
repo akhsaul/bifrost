@@ -3,12 +3,14 @@ package codebuddy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -604,3 +606,110 @@ func BenchmarkCodeBuddy_AccumulateChatStream(b *testing.B) {
 	}
 }
 
+func TestCodeBuddy_UnaryRawCapture(t *testing.T) {
+	frame1 := `{"id":"cb-1","model":"deepseek-v4.1-flash","created":1700000000,"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "}}]}`
+	frame2 := `{"id":"cb-1","model":"deepseek-v4.1-flash","created":1700000000,"choices":[{"index":0,"delta":{"content":"world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", frame1, frame2)
+	}))
+	defer server.Close()
+
+	provider, err := NewCodeBuddyProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, testLogger())
+	require.NoError(t, err)
+
+	key := schemas.Key{Value: *schemas.NewSecretVar("cb-static-key")}
+
+	t.Run("PreservesRawUnderDropFromClient_ChatCompletion", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.ChatCompletion(ctx, key, &schemas.BifrostChatRequest{
+			Model: "deepseek-v4.1-flash",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		})
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, "Hello world", *resp.Choices[0].ChatNonStreamResponseChoice.Message.Content.ContentStr)
+
+		require.NotNil(t, resp.ExtraFields.RawRequest)
+		_, err := sonic.Marshal(resp.ExtraFields.RawRequest)
+		require.NoError(t, err)
+
+		rawRespStr, ok := resp.ExtraFields.RawResponse.(string)
+		require.True(t, ok, "multi-frame RawResponse must be string, got %T", resp.ExtraFields.RawResponse)
+		assert.Equal(t, frame1+"\n\n"+frame2, rawRespStr)
+		_, err = sonic.Marshal(resp.ExtraFields.RawResponse)
+		require.NoError(t, err)
+	})
+
+	t.Run("PreservesRawUnderDropFromClient_Responses", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.Responses(ctx, key, &schemas.BifrostResponsesRequest{
+			Model: "deepseek-v4.1-flash",
+			Input: []schemas.ResponsesMessage{
+				{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		})
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.ExtraFields.RawRequest)
+		assert.Equal(t, frame1+"\n\n"+frame2, resp.ExtraFields.RawResponse)
+	})
+
+	t.Run("DisabledLeavesRawNil", func(t *testing.T) {
+		ctx := testContext()
+		resp, bErr := provider.ChatCompletion(ctx, key, &schemas.BifrostChatRequest{
+			Model: "deepseek-v4.1-flash",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		})
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		assert.Nil(t, resp.ExtraFields.RawRequest)
+		assert.Nil(t, resp.ExtraFields.RawResponse)
+	})
+
+	t.Run("PreservesErrorRawUnderDropFromClient", func(t *testing.T) {
+		errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad request"}}`))
+		}))
+		defer errServer.Close()
+
+		errProvider, err := NewCodeBuddyProvider(&schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{BaseURL: errServer.URL},
+		}, testLogger())
+		require.NoError(t, err)
+
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		_, bErr := errProvider.ChatCompletion(ctx, key, &schemas.BifrostChatRequest{
+			Model: "deepseek-v4.1-flash",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		})
+		require.NotNil(t, bErr)
+		assert.NotNil(t, bErr.ExtraFields.RawRequest)
+		assert.NotNil(t, bErr.ExtraFields.RawResponse)
+	})
+}

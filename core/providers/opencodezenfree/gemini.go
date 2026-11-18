@@ -110,21 +110,43 @@ func (p *opencodeZenFreeProvider) doGeminiResponsesUnary(ctx *schemas.BifrostCon
 // geminiStreamUnary drains one Gemini streaming attempt into a unary chat
 // response for stream:true forcing on the Gemini path.
 func (p *opencodeZenFreeProvider) geminiStreamUnary(ctx *schemas.BifrostContext, request *schemas.BifrostChatRequest, extraHeaders map[string]schemas.SecretVar) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
-	stream, bifrostErr := p.geminiChatStream(ctx, identityPostHookRunner, nil, request, extraHeaders)
+	capture, hookRunner := newUnaryRawCaptureHook(
+		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
+		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+	)
+	stream, bifrostErr := p.geminiChatStream(ctx, hookRunner, nil, request, extraHeaders)
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateChatStream(stream, request.Model)
+	resp, bErr := accumulateChatStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // geminiStreamResponsesUnary drains one Gemini streaming attempt into a unary
 // responses response for stream:true forcing on the Gemini path.
 func (p *opencodeZenFreeProvider) geminiStreamResponsesUnary(ctx *schemas.BifrostContext, request *schemas.BifrostResponsesRequest, extraHeaders map[string]schemas.SecretVar) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
-	stream, bifrostErr := p.geminiResponsesStream(ctx, identityPostHookRunner, nil, request, extraHeaders)
+	capture, hookRunner := newUnaryRawCaptureHook(
+		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
+		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+	)
+	stream, bifrostErr := p.geminiResponsesStream(ctx, hookRunner, nil, request, extraHeaders)
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateResponsesStream(stream, request.Model)
+	resp, bErr := accumulateResponsesStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 var (

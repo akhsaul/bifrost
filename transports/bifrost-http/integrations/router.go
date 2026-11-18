@@ -563,8 +563,8 @@ type PassthroughConfig struct {
 	UpstreamURL      string                                                             // optional upstream base URL override
 	// AllowedRoutes, when non-empty, restricts the passthrough catch-all to exactly
 	// these method+path pairs instead of forwarding every request under StripPrefix.
-	AllowedRoutes []PassthroughRoute
-	DirectRoutes  []string                       // optional: additional raw route patterns to register (e.g. "/v1internal:{path:*}")
+	AllowedRoutes        []PassthroughRoute
+	DirectRoutes         []string                       // optional: additional raw route patterns to register (e.g. "/v1internal:{path:*}")
 	StreamingPath        func(method, path string) bool // optional: decides which requests stream, replacing the generic markers
 	ModelFreePath        func(method, path string) bool // optional: requests that run no model, so model allowlists are skipped
 	PathModel            func(path string) string       // optional: the model a provider-shaped path addresses, used for key selection and governance

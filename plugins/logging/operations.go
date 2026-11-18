@@ -718,15 +718,23 @@ func (p *LoggerPlugin) applyNonStreamingOutputToEntry(entry *logstore.Log, resul
 	if contentLoggingEnabled {
 		if shouldStoreRaw {
 			if extraFields.RawRequest != nil {
-				rawRequestBytes, err := sonic.Marshal(extraFields.RawRequest)
-				if err == nil {
-					entry.RawRequest = string(rawRequestBytes)
+				switch raw := extraFields.RawRequest.(type) {
+				case string:
+					entry.RawRequest = strings.TrimSpace(raw)
+				default:
+					if rawRequestBytes, err := sonic.Marshal(extraFields.RawRequest); err == nil {
+						entry.RawRequest = string(rawRequestBytes)
+					}
 				}
 			}
 			if extraFields.RawResponse != nil {
-				rawRespBytes, err := sonic.Marshal(extraFields.RawResponse)
-				if err == nil {
-					entry.RawResponse = string(rawRespBytes)
+				switch raw := extraFields.RawResponse.(type) {
+				case string:
+					entry.RawResponse = strings.TrimSpace(raw)
+				default:
+					if rawRespBytes, err := sonic.Marshal(extraFields.RawResponse); err == nil {
+						entry.RawResponse = string(rawRespBytes)
+					}
 				}
 			}
 		}

@@ -3,13 +3,9 @@ package codebuddy
 import (
 	"strings"
 
+	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 )
-
-// identityPostHookRunner passes streaming chunks through untouched during internal stream accumulation.
-func identityPostHookRunner(_ *schemas.BifrostContext, result *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
-	return result, bifrostErr
-}
 
 // accumulateChatStream drains a chat stream channel into one unary chat response.
 // Text deltas concatenate in arrival order; tool-call argument fragments concatenate
@@ -39,6 +35,8 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 		respModel   string
 		usage       *schemas.BifrostLLMUsage
 		extraFields schemas.BifrostResponseExtraFields
+		rawRequest  any
+		rawFrames   []string
 		sawChunk    bool
 	)
 	ensureTool := func(index uint16) *toolAcc {
@@ -82,10 +80,10 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 			extraFields.ProviderResponseHeaders = chatResp.ExtraFields.ProviderResponseHeaders
 		}
 		if chatResp.ExtraFields.RawResponse != nil {
-			extraFields.RawResponse = chatResp.ExtraFields.RawResponse
+			rawFrames = providerUtils.CollectRawFrame(chatResp.ExtraFields.RawResponse, rawFrames)
 		}
-		if chatResp.ExtraFields.RawRequest != nil {
-			extraFields.RawRequest = chatResp.ExtraFields.RawRequest
+		if chatResp.ExtraFields.RawRequest != nil && rawRequest == nil {
+			rawRequest = chatResp.ExtraFields.RawRequest
 		}
 		for _, choice := range chatResp.Choices {
 			if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -135,6 +133,7 @@ func accumulateChatStream(stream chan *schemas.BifrostStreamChunk, model string)
 	}
 	merged.Created = created
 	merged.Usage = usage
+	providerUtils.AttachAccumulatedRaw(&extraFields, rawRequest, rawFrames)
 	merged.ExtraFields = extraFields
 	message := schemas.ChatMessage{
 		Role:    schemas.ChatMessageRoleAssistant,

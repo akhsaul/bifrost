@@ -6118,3 +6118,21 @@ func TestRelayJobRowDedupesIdempotentStarts(t *testing.T) {
 	plugin.recordEndpointJob(&logstore.RelayLog{ID: "req-5", RequestID: "req-5", RelayName: "textract"}, &schemas.RelayJobHandle{ID: "j-2", Params: `{"job":{}}`})
 	require.Len(t, store.jobs, 2, "a lookup error records nothing rather than risk a duplicate row")
 }
+
+func TestApplyNonStreamingOutputToEntryPreservesStringRawPayloads(t *testing.T) {
+	plugin := &LoggerPlugin{}
+	entry := &logstore.Log{}
+	multiFrame := "{\"type\":\"response.created\"}\n\n{\"type\":\"response.completed\"}"
+	result := &schemas.BifrostResponse{
+		ChatResponse: &schemas.BifrostChatResponse{
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RequestType: schemas.ChatCompletionRequest,
+				RawRequest:  `{"model":"m","stream":true}`,
+				RawResponse: multiFrame,
+			},
+		},
+	}
+	plugin.applyNonStreamingOutputToEntry(entry, result, true, true)
+	require.Equal(t, `{"model":"m","stream":true}`, entry.RawRequest)
+	require.Equal(t, multiFrame, entry.RawResponse)
+}

@@ -117,15 +117,26 @@ func (provider *CodeBuddyProvider) doChatCompletion(
 	key schemas.Key,
 	request *schemas.BifrostChatRequest,
 ) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
-	streamChan, bErr := provider.doChatCompletionStream(ctx, identityPostHookRunner, nil, authValue, userID, key, request)
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+	rawCapture, postHookRunner := providerUtils.NewUnaryRawCaptureHook(captureReq, captureResp)
+
+	streamChan, bErr := provider.doChatCompletionStream(ctx, postHookRunner, nil, authValue, userID, key, request)
 	if bErr != nil {
-		return nil, bErr
+		return nil, rawCapture.ApplyToError(bErr)
 	}
 	model := ""
 	if request != nil {
 		model = request.Model
 	}
-	return accumulateChatStream(streamChan, model)
+	resp, bErr := accumulateChatStream(streamChan, model)
+	if bErr != nil {
+		return nil, rawCapture.ApplyToError(bErr)
+	}
+	if resp != nil {
+		rawCapture.ApplyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // ChatCompletion performs a chat completion request to the CodeBuddy API.

@@ -70,12 +70,12 @@ type liveModelSyncGate struct {
 	inFlight     bool
 	inFlightDone chan struct{}
 
-	baseCtx        context.Context
-	cancel         context.CancelFunc
-	fetchFn        liveModelFetcher
-	disableFn      liveModelKeyDisabler
-	isActiveFn     liveModelKeyActiveChecker
-	revokedDelay   time.Duration
+	baseCtx      context.Context
+	cancel       context.CancelFunc
+	fetchFn      liveModelFetcher
+	disableFn    liveModelKeyDisabler
+	isActiveFn   liveModelKeyActiveChecker
+	revokedDelay time.Duration
 }
 
 func newLiveModelSyncGate(

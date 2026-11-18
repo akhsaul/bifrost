@@ -2,7 +2,7 @@ package codebuddy
 
 // Default configuration constants for the CodeBuddy provider.
 const (
-	DefaultBaseURL   = "https://www.codebuddy.ai"
+	DefaultBaseURL      = "https://www.codebuddy.ai"
 	DefaultModel        = "deepseek-v4.1-flash"
 	DefaultUserAgent    = "CLI/2.181.0 CodeBuddy/2.181.0"
 	DefaultDomain       = "www.codebuddy.ai"

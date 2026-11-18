@@ -357,7 +357,7 @@ func executeLLMSearch(ctx *schemas.BifrostContext, invoker LLMInvoker, llmProvid
 	}
 
 	webSearchTool := schemas.ResponsesTool{
-		Type: schemas.ResponsesToolTypeWebSearch,
+		Type:                   schemas.ResponsesToolTypeWebSearch,
 		ResponsesToolWebSearch: &schemas.ResponsesToolWebSearch{},
 	}
 	if req.SearchDepth == "advanced" {

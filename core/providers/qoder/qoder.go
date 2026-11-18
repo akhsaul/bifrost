@@ -197,6 +197,9 @@ func (provider *QoderProvider) ChatCompletionStream(
 	providerUtils.SetExtraHeaders(ctx, req, provider.networkConfig.ExtraHeaders, nil)
 	req.SetBody(jsonBody)
 
+	sendBackRawRequest := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	sendBackRawResponse := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+
 	activeClient := providerUtils.PrepareResponseStreaming(ctx, provider.streamingClient, resp)
 
 	startTime := time.Now()
@@ -212,12 +215,12 @@ func (provider *QoderProvider) ChatCompletionStream(
 					Message: schemas.ErrRequestCancelled,
 					Error:   doErr,
 				},
-			}, jsonBody, nil, provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
+			}, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
 		}
 		if errors.Is(doErr, fasthttp.ErrTimeout) || errors.Is(doErr, context.DeadlineExceeded) {
-			return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, doErr), jsonBody, nil, provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
+			return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, doErr), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
 		}
-		return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostUpstreamConnectionError(schemas.ErrProviderDoRequest, doErr), jsonBody, nil, provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
+		return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostUpstreamConnectionError(schemas.ErrProviderDoRequest, doErr), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
 	ctx.SetValue(schemas.BifrostContextKeyProviderResponseHeaders, providerUtils.ExtractProviderResponseHeaders(resp))
@@ -225,7 +228,9 @@ func (provider *QoderProvider) ChatCompletionStream(
 	if resp.StatusCode() != fasthttp.StatusOK {
 		defer providerUtils.ReleaseStreamingResponse(ctx, resp)
 		providerUtils.MaterializeStreamErrorBody(ctx, resp)
-		return nil, providerUtils.EnrichError(ctx, ParseQoderError(resp, schemas.ChatCompletionStreamRequest, schemas.Qoder, request.Model), jsonBody, nil, provider.sendBackRawRequest, provider.sendBackRawResponse, latency)
+		parsedErr := ParseQoderError(resp, schemas.ChatCompletionStreamRequest, schemas.Qoder, request.Model)
+		errBody := append([]byte(nil), resp.Body()...)
+		return nil, providerUtils.EnrichError(ctx, parsedErr, jsonBody, errBody, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
 	responseChan := make(chan *schemas.BifrostStreamChunk, schemas.DefaultStreamBufferSize)
@@ -259,6 +264,14 @@ func (provider *QoderProvider) ChatCompletionStream(
 		}
 
 		sseReader := providerUtils.GetSSEDataReader(ctx, reader)
+		chunkIndex := 0
+		lastChunkTime := startTime
+		lastID := ""
+		lastModel := request.Model
+		var finishReason *string
+		var streamUsage *schemas.BifrostLLMUsage
+		trackedUsage := &schemas.BifrostLLMUsage{}
+		ctx.SetValue(schemas.BifrostContextKeyStreamAccumulatedUsage, trackedUsage)
 
 		for {
 			if ctx.Err() != nil {
@@ -285,21 +298,53 @@ func (provider *QoderProvider) ChatCompletionStream(
 			chunk, isDone, streamErr := HandleQoderStreamChunk(dataBytes)
 			if streamErr != nil {
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				responseChan <- &schemas.BifrostStreamChunk{BifrostError: streamErr}
+				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, provider.logger, postHookSpanFinalizer)
 				return
 			}
 
 			if isDone {
-				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				return
+				break
 			}
 
-			if chunk != nil {
-				responseChan <- chunk
+			if chunk != nil && chunk.BifrostChatResponse != nil {
+				cr := chunk.BifrostChatResponse
+				if cr.ID != "" {
+					lastID = cr.ID
+				}
+				if cr.Model != "" {
+					lastModel = cr.Model
+				}
+				if cr.Usage != nil {
+					*trackedUsage = *cr.Usage
+					streamUsage = trackedUsage
+				}
+				for _, ch := range cr.Choices {
+					if ch.FinishReason != nil && *ch.FinishReason != "" {
+						finishReason = ch.FinishReason
+					}
+				}
+				cr.ExtraFields.Provider = schemas.Qoder
+				cr.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+				cr.ExtraFields.ChunkIndex = chunkIndex
+				cr.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+				if sendBackRawResponse {
+					cr.ExtraFields.RawResponse = string(dataBytes)
+				}
+				lastChunkTime = time.Now()
+				chunkIndex++
+				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, cr, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
 			}
 		}
 
+		finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse(lastID, streamUsage, finishReason, chunkIndex, lastModel, 0)
+		finalChunk.ExtraFields.Provider = schemas.Qoder
+		finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+		finalChunk.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+		if sendBackRawRequest {
+			providerUtils.ParseAndSetRawRequest(&finalChunk.ExtraFields, jsonBody)
+		}
 		ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+		providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, finalChunk, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
 	}()
 
 	return responseChan, nil
@@ -315,9 +360,13 @@ func (provider *QoderProvider) ChatCompletion(
 		return nil, err
 	}
 
-	streamChan, bErr := provider.ChatCompletionStream(ctx, nil, nil, key, request)
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+	rawCapture, postHookRunner := providerUtils.NewUnaryRawCaptureHook(captureReq, captureResp)
+
+	streamChan, bErr := provider.ChatCompletionStream(ctx, postHookRunner, nil, key, request)
 	if bErr != nil {
-		return nil, bErr
+		return nil, rawCapture.ApplyToError(bErr)
 	}
 
 	accumulatedResp := &schemas.BifrostChatResponse{
@@ -338,8 +387,13 @@ func (provider *QoderProvider) ChatCompletion(
 		},
 	}
 
-	var contentBuilder strings.Builder
-	var reasoningBuilder strings.Builder
+	var (
+		contentBuilder   strings.Builder
+		reasoningBuilder strings.Builder
+		extraFields      schemas.BifrostResponseExtraFields
+		rawRequest       any
+		rawFrames        []string
+	)
 	toolCallsMap := make(map[string]*schemas.ChatAssistantMessageToolCall)
 
 	for chunk := range streamChan {
@@ -347,11 +401,21 @@ func (provider *QoderProvider) ChatCompletion(
 			continue
 		}
 		if chunk.BifrostError != nil {
-			return nil, chunk.BifrostError
+			return nil, rawCapture.ApplyToError(chunk.BifrostError)
 		}
 
 		if chunk.BifrostChatResponse != nil {
 			chatResp := chunk.BifrostChatResponse
+			extraFields.Latency = chatResp.ExtraFields.Latency
+			if chatResp.ExtraFields.ProviderResponseHeaders != nil {
+				extraFields.ProviderResponseHeaders = chatResp.ExtraFields.ProviderResponseHeaders
+			}
+			if chatResp.ExtraFields.RawRequest != nil && rawRequest == nil {
+				rawRequest = chatResp.ExtraFields.RawRequest
+			}
+			if chatResp.ExtraFields.RawResponse != nil {
+				rawFrames = providerUtils.CollectRawFrame(chatResp.ExtraFields.RawResponse, rawFrames)
+			}
 			if chatResp.ID != "" {
 				accumulatedResp.ID = chatResp.ID
 			}
@@ -430,6 +494,12 @@ func (provider *QoderProvider) ChatCompletion(
 		stopReason := "stop"
 		accumulatedResp.Choices[0].FinishReason = &stopReason
 	}
+
+	extraFields.Provider = schemas.Qoder
+	extraFields.RequestType = schemas.ChatCompletionRequest
+	providerUtils.AttachAccumulatedRaw(&extraFields, rawRequest, rawFrames)
+	rawCapture.ApplyToResponse(&extraFields)
+	accumulatedResp.ExtraFields = extraFields
 
 	return accumulatedResp, nil
 }

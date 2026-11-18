@@ -1,10 +1,17 @@
 package qoder
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/bytedance/sonic"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -332,4 +339,183 @@ func BenchmarkHandleQoderStreamChunk(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _, _ = HandleQoderStreamChunk(payload)
 	}
+}
+
+func TestQoder_StreamAndUnaryRawCapture(t *testing.T) {
+	frame1 := `{"statusCodeValue":200,"statusCode":"OK","body":"{\"id\":\"chatcmpl-q1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"}}]}"}`
+	frame2 := `{"statusCodeValue":200,"statusCode":"OK","body":"{\"id\":\"chatcmpl-q1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Qoder\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}"}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", frame1, frame2)
+	}))
+	defer server.Close()
+
+	provider, err := NewQoderProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	require.NoError(t, err)
+
+	key := schemas.Key{Value: *schemas.NewSecretVar("qoder-key")}
+	req := &schemas.BifrostChatRequest{
+		Model: "gpt-4o",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	t.Run("Stream_InvokesPostHookRunner_AndDropsFromClient", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		var (
+			mu           sync.Mutex
+			hookRawReqs  []any
+			hookRawResps []string
+			sawEndInHook bool
+		)
+		postHook := func(c *schemas.BifrostContext, res *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+			if res != nil && res.ChatResponse != nil {
+				mu.Lock()
+				if res.ChatResponse.ExtraFields.RawRequest != nil {
+					hookRawReqs = append(hookRawReqs, res.ChatResponse.ExtraFields.RawRequest)
+				}
+				if s, ok := res.ChatResponse.ExtraFields.RawResponse.(string); ok && s != "" {
+					hookRawResps = append(hookRawResps, s)
+				}
+				if end, _ := c.Value(schemas.BifrostContextKeyStreamEndIndicator).(bool); end {
+					sawEndInHook = true
+				}
+				mu.Unlock()
+			}
+			return res, bErr
+		}
+
+		ch, bErr := provider.ChatCompletionStream(ctx, postHook, nil, key, req)
+		require.Nil(t, bErr)
+
+		chunkCount := 0
+		for chunk := range ch {
+			chunkCount++
+			if chunk.BifrostChatResponse != nil {
+				assert.Nil(t, chunk.BifrostChatResponse.ExtraFields.RawRequest)
+				assert.Nil(t, chunk.BifrostChatResponse.ExtraFields.RawResponse)
+			}
+		}
+		assert.Equal(t, 3, chunkCount, "expected 2 content chunks + 1 terminal chunk")
+
+		mu.Lock()
+		defer mu.Unlock()
+		assert.True(t, sawEndInHook)
+		assert.Len(t, hookRawReqs, 1)
+		assert.Equal(t, []string{frame1, frame2}, hookRawResps)
+	})
+
+	t.Run("Unary_PreservesRawUnderDropFromClient", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.ChatCompletion(ctx, key, req)
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, "Hello Qoder", *resp.Choices[0].ChatNonStreamResponseChoice.Message.Content.ContentStr)
+		require.NotNil(t, resp.ExtraFields.RawRequest)
+		assert.Equal(t, frame1+"\n\n"+frame2, resp.ExtraFields.RawResponse)
+
+		_, err := sonic.Marshal(resp.ExtraFields.RawRequest)
+		require.NoError(t, err)
+		_, err = sonic.Marshal(resp.ExtraFields.RawResponse)
+		require.NoError(t, err)
+	})
+
+	t.Run("Unary_DisabledLeavesRawNil", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+		resp, bErr := provider.ChatCompletion(ctx, key, req)
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		assert.Nil(t, resp.ExtraFields.RawRequest)
+		assert.Nil(t, resp.ExtraFields.RawResponse)
+	})
+
+	t.Run("Unary_PreservesErrorRawUnderDropFromClient", func(t *testing.T) {
+		errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":"110","message":"Daily limit"}`))
+		}))
+		defer errServer.Close()
+
+		errProvider, err := NewQoderProvider(&schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{BaseURL: errServer.URL},
+		}, nil)
+		require.NoError(t, err)
+
+		ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		_, bErr := errProvider.ChatCompletion(ctx, key, req)
+		require.NotNil(t, bErr)
+		assert.NotNil(t, bErr.ExtraFields.RawRequest)
+		assert.NotNil(t, bErr.ExtraFields.RawResponse)
+	})
+}
+
+func BenchmarkQoder_ChatCompletion(b *testing.B) {
+	frame1 := `{"statusCodeValue":200,"statusCode":"OK","body":"{\"id\":\"chatcmpl-q1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"}}]}"}`
+	frame2 := `{"statusCodeValue":200,"statusCode":"OK","body":"{\"id\":\"chatcmpl-q1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Qoder\"},\"finish_reason\":\"stop\"}]}"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", frame1, frame2)
+	}))
+	defer server.Close()
+
+	provider, err := NewQoderProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := schemas.Key{Value: *schemas.NewSecretVar("qoder-key")}
+	req := &schemas.BifrostChatRequest{
+		Model: "gpt-4o",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	b.Run("NoCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+			if _, bErr := provider.ChatCompletion(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
+
+	b.Run("WithCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := schemas.NewBifrostContext(context.Background(), time.Time{})
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+			if _, bErr := provider.ChatCompletion(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
 }

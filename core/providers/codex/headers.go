@@ -96,15 +96,6 @@ func warn(logger schemas.Logger, format string, args ...interface{}) {
 	}
 }
 
-// silentPostHookRunner passes streaming chunks through untouched. Unary
-// responses are served via stream fan-in (forcing stream:true and
-// accumulating the SSE stream into one response), so there is no caller
-// post-hook to run per chunk; the core runs the plugin pipeline once on the
-// final unary response.
-func silentPostHookRunner(_ *schemas.BifrostContext, result *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
-	return result, bifrostErr
-}
-
 // wrapResponsesToChatStreamPostHookRunner adapts responses stream events to
 // chat responses for post-hooks and client chunks.
 func wrapResponsesToChatStreamPostHookRunner(postHookRunner schemas.PostHookRunner) schemas.PostHookRunner {

@@ -61,18 +61,18 @@ func (k SearchKey) Redacted() SearchKey {
 
 // SearchBudgetConfig defines a spending cap and reset window for a search provider.
 type SearchBudgetConfig struct {
-	MaxLimit      float64   `json:"max_limit"`                // Maximum spend in USD
-	ResetDuration string    `json:"reset_duration"`           // e.g. "1h", "1d", "1w", "1M", "1Y"
-	CurrentUsage  float64   `json:"current_usage"`            // Current spend in USD within the window
-	LastReset     time.Time `json:"last_reset,omitempty"`     // Window start timestamp
+	MaxLimit      float64   `json:"max_limit"`                 // Maximum spend in USD
+	ResetDuration string    `json:"reset_duration"`            // e.g. "1h", "1d", "1w", "1M", "1Y"
+	CurrentUsage  float64   `json:"current_usage"`             // Current spend in USD within the window
+	LastReset     time.Time `json:"last_reset,omitempty"`      // Window start timestamp
 	CostPerSearch *float64  `json:"cost_per_search,omitempty"` // Flat USD cost per search request for service providers
 }
 
 // SearchRateLimitConfig defines a request rate limit and reset window for a search provider.
 type SearchRateLimitConfig struct {
-	RequestMaxLimit      int64     `json:"request_max_limit"`       // Maximum number of search requests
-	RequestResetDuration string    `json:"request_reset_duration"`  // e.g. "1m", "1h", "1d", "1w", "1M"
-	RequestCurrentUsage  int64     `json:"request_current_usage"`   // Current request count within the window
+	RequestMaxLimit      int64     `json:"request_max_limit"`      // Maximum number of search requests
+	RequestResetDuration string    `json:"request_reset_duration"` // e.g. "1m", "1h", "1d", "1w", "1M"
+	RequestCurrentUsage  int64     `json:"request_current_usage"`  // Current request count within the window
 	RequestLastReset     time.Time `json:"request_last_reset,omitempty"`
 }
 
@@ -288,14 +288,14 @@ type SearchUsage struct {
 // BifrostSearchResponse is the unified response returned by POST /v1/search.
 type BifrostSearchResponse struct {
 	Query           string             `json:"query"`
-	Provider        string             `json:"provider"`                   // Search provider that served the request
-	ServiceType     string             `json:"service_type,omitempty"`     // "llm" | "tavily" | "exa" | "brave"
-	Model           string             `json:"model,omitempty"`            // Populated when served by an LLM search provider
-	Answer          string             `json:"answer,omitempty"`           // Synthesized answer if available
-	Results         []SearchResultItem `json:"results"`                    // Normalized web search results
-	MatchedRuleID   string             `json:"matched_rule_id,omitempty"`  // Search routing rule ID if matched
+	Provider        string             `json:"provider"`                  // Search provider that served the request
+	ServiceType     string             `json:"service_type,omitempty"`    // "llm" | "tavily" | "exa" | "brave"
+	Model           string             `json:"model,omitempty"`           // Populated when served by an LLM search provider
+	Answer          string             `json:"answer,omitempty"`          // Synthesized answer if available
+	Results         []SearchResultItem `json:"results"`                   // Normalized web search results
+	MatchedRuleID   string             `json:"matched_rule_id,omitempty"` // Search routing rule ID if matched
 	MatchedRuleName string             `json:"matched_rule_name,omitempty"`
-	FallbackIndex   int                `json:"fallback_index"`             // 0 = primary target succeeded, >0 = fallback index
+	FallbackIndex   int                `json:"fallback_index"` // 0 = primary target succeeded, >0 = fallback index
 	LatencyMs       int64              `json:"latency_ms"`
 	Usage           SearchUsage        `json:"usage"`
 }

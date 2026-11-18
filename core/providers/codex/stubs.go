@@ -2,10 +2,8 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
-	"github.com/bytedance/sonic"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 )
@@ -83,24 +81,14 @@ func accumulateResponsesStream(stream chan *schemas.BifrostStreamChunk, model st
 			rawRequest = ev.ExtraFields.RawRequest
 		}
 		if ev.ExtraFields.RawResponse != nil {
-			if s, ok := ev.ExtraFields.RawResponse.(string); ok {
-				rawFrames = append(rawFrames, s)
-			} else if b, err := sonic.Marshal(ev.ExtraFields.RawResponse); err == nil {
-				rawFrames = append(rawFrames, string(b))
-			}
+			rawFrames = providerUtils.CollectRawFrame(ev.ExtraFields.RawResponse, rawFrames)
 		}
 	}
-	// attachRaw folds the collected raw capture into extra. RawResponse joins
-	// the raw SSE frames like the streaming accumulator does, stored as
-	// json.RawMessage so it serializes as raw bytes (unary convention) rather
-	// than a quoted string.
+	// attachRaw folds the collected raw capture into extra. Single valid JSON
+	// frames remain json.RawMessage; multi-frame SSE streams join verbatim with
+	// "\n\n" so streaming log viewers and sonic.Marshal both handle them cleanly.
 	attachRaw := func(extra *schemas.BifrostResponseExtraFields) {
-		if rawRequest != nil && extra.RawRequest == nil {
-			extra.RawRequest = rawRequest
-		}
-		if len(rawFrames) > 0 && extra.RawResponse == nil {
-			extra.RawResponse = json.RawMessage(strings.Join(rawFrames, "\n\n"))
-		}
+		providerUtils.AttachAccumulatedRaw(extra, rawRequest, rawFrames)
 	}
 	if completed != nil {
 		if completed.ExtraFields.Latency == 0 {

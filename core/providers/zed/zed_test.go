@@ -4,11 +4,16 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/maximhq/bifrost/core/providers/zed"
 	"github.com/maximhq/bifrost/core/schemas"
 )
@@ -161,4 +166,236 @@ func TestVerifyLoginRejectsBadCredentials(t *testing.T) {
 	if bErr == nil {
 		t.Fatal("VerifyLoginForTest with a rejected credential must return an error")
 	}
+}
+
+func TestZed_UnaryRawCaptureNDJSON(t *testing.T) {
+	line1 := `{"event":{"type":"response.created","sequence_number":0,"response":{"id":"resp_zed_1","object":"response","model":"gpt-5-nano"}}}`
+	line2 := `{"event":{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Halo"}}`
+	line3 := `{"event":{"type":"response.completed","sequence_number":2,"response":{"id":"resp_zed_1","object":"response","model":"gpt-5-nano","status":"completed","usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}}}`
+	line4 := `{"status":"stream_ended"}`
+	wantNDJSON := strings.Join([]string{line1, line2, line3, line4}, "\n")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-test"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"open_ai","id":"gpt-5-nano","display_name":"GPT-5 Nano"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprint(w, wantNDJSON+"\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewZedProvider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "zed-test-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-1"),
+			AccessToken:    *schemas.NewSecretVar("tok-1"),
+			OrganizationID: schemas.NewSecretVar("org-1"),
+		},
+	}
+
+	req := &schemas.BifrostChatRequest{
+		Model: "gpt-5-nano",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	t.Run("PreservesNDJSONRawUnderDropFromClient_ChatCompletion", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.ChatCompletion(ctx, key, req)
+		if bErr != nil {
+			t.Fatalf("ChatCompletion: %v", bErr.Error)
+		}
+		if resp.ExtraFields.RawRequest == nil {
+			t.Fatal("expected RawRequest")
+		}
+		if _, err := sonic.Marshal(resp.ExtraFields.RawRequest); err != nil {
+			t.Fatalf("sonic.Marshal(RawRequest): %v", err)
+		}
+		rawResp, ok := resp.ExtraFields.RawResponse.(string)
+		if !ok {
+			t.Fatalf("expected multi-line NDJSON RawResponse as string, got %T", resp.ExtraFields.RawResponse)
+		}
+		if rawResp != wantNDJSON {
+			t.Fatalf("RawResponse = %q, want %q", rawResp, wantNDJSON)
+		}
+		if _, err := sonic.Marshal(resp.ExtraFields.RawResponse); err != nil {
+			t.Fatalf("sonic.Marshal(RawResponse): %v", err)
+		}
+	})
+
+	t.Run("PreservesNDJSONRawUnderDropFromClient_Responses", func(t *testing.T) {
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		resp, bErr := provider.Responses(ctx, key, &schemas.BifrostResponsesRequest{
+			Model: "gpt-5-nano",
+			Input: []schemas.ResponsesMessage{
+				{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		})
+		if bErr != nil {
+			t.Fatalf("Responses: %v", bErr.Error)
+		}
+		if resp.ExtraFields.RawRequest == nil {
+			t.Fatal("expected RawRequest")
+		}
+		if resp.ExtraFields.RawResponse != wantNDJSON {
+			t.Fatalf("RawResponse = %#v, want %q", resp.ExtraFields.RawResponse, wantNDJSON)
+		}
+	})
+
+	t.Run("DisabledLeavesRawNil", func(t *testing.T) {
+		resp, bErr := provider.ChatCompletion(testContext(), key, req)
+		if bErr != nil {
+			t.Fatalf("ChatCompletion: %v", bErr.Error)
+		}
+		if resp.ExtraFields.RawRequest != nil || resp.ExtraFields.RawResponse != nil {
+			t.Fatalf("expected nil raw fields when disabled, got req=%v resp=%v", resp.ExtraFields.RawRequest, resp.ExtraFields.RawResponse)
+		}
+	})
+
+	t.Run("PreservesPartialNDJSONOnTruncatedStreamError", func(t *testing.T) {
+		truncServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/client/llm_tokens":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"token":"llm-tok-trunc"}`))
+			case "/models":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"models":[{"provider":"open_ai","id":"gpt-5-nano","display_name":"GPT-5 Nano"}]}`))
+			case "/completions":
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprint(w, line1+"\n")
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer truncServer.Close()
+
+		truncProvider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{BaseURL: truncServer.URL},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		truncKey := schemas.Key{
+			ID: "zed-trunc-key",
+			ZedKeyConfig: &schemas.ZedKeyConfig{
+				UserID:         *schemas.NewSecretVar("uid-trunc"),
+				AccessToken:    *schemas.NewSecretVar("tok-trunc"),
+				OrganizationID: schemas.NewSecretVar("org-trunc"),
+			},
+		}
+		ctx := testContext()
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+		_, bErr := truncProvider.ChatCompletion(ctx, truncKey, req)
+		if bErr == nil {
+			t.Fatal("expected stream truncated error")
+		}
+		if bErr.ExtraFields.RawRequest == nil || bErr.ExtraFields.RawResponse == nil {
+			t.Fatalf("expected raw request/response on truncated stream error, got req=%v resp=%v", bErr.ExtraFields.RawRequest, bErr.ExtraFields.RawResponse)
+		}
+	})
+}
+
+func BenchmarkZed_ChatCompletion(b *testing.B) {
+	line1 := `{"event":{"type":"response.created","sequence_number":0,"response":{"id":"resp_zed_b","object":"response","model":"gpt-5-nano"}}}`
+	line2 := `{"event":{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Halo"}}`
+	line3 := `{"event":{"type":"response.completed","sequence_number":2,"response":{"id":"resp_zed_b","object":"response","model":"gpt-5-nano","status":"completed"}}}`
+	line4 := `{"status":"stream_ended"}`
+	payload := strings.Join([]string{line1, line2, line3, line4}, "\n") + "\n"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-bench"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"open_ai","id":"gpt-5-nano","display_name":"GPT-5 Nano"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprint(w, payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := schemas.Key{
+		ID: "zed-bench-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-bench"),
+			AccessToken:    *schemas.NewSecretVar("tok-bench"),
+			OrganizationID: schemas.NewSecretVar("org-bench"),
+		},
+	}
+	req := &schemas.BifrostChatRequest{
+		Model: "gpt-5-nano",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	b.Run("NoCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			if _, bErr := provider.ChatCompletion(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
+
+	b.Run("WithCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+			if _, bErr := provider.ChatCompletion(ctx, key, req); bErr != nil {
+				b.Fatal(bErr)
+			}
+		}
+	})
 }

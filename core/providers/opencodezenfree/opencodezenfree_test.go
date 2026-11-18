@@ -2062,13 +2062,13 @@ func TestOpencodeZenFreeAccumulateChatStream_RawCapture(t *testing.T) {
 		if resp.ExtraFields.RawResponse == nil {
 			t.Fatal("expected RawResponse to be preserved")
 		}
-		respBytes, err := sonic.Marshal(resp.ExtraFields.RawResponse)
-		if err != nil {
-			t.Fatalf("sonic.Marshal(RawResponse) failed: %v", err)
+		rawRespStr, ok := resp.ExtraFields.RawResponse.(string)
+		if !ok {
+			t.Fatalf("expected multi-frame RawResponse as string, got %T", resp.ExtraFields.RawResponse)
 		}
-		var frames []json.RawMessage
-		if err := json.Unmarshal(respBytes, &frames); err != nil || len(frames) != 2 {
-			t.Fatalf("expected JSON array of 2 frames, got %s (err=%v)", respBytes, err)
+		frames := strings.Split(rawRespStr, "\n\n")
+		if len(frames) != 2 {
+			t.Fatalf("expected 2 newline-separated frames, got %q", rawRespStr)
 		}
 	})
 
@@ -2133,13 +2133,13 @@ func TestOpencodeZenFreeAccumulateResponsesStream_RawCapture(t *testing.T) {
 		if err != nil || !strings.Contains(string(reqBytes), `"deepseek-v4.1-flash-free"`) {
 			t.Fatalf("unexpected RawRequest: %s (err=%v)", reqBytes, err)
 		}
-		respBytes, err := sonic.Marshal(resp.ExtraFields.RawResponse)
-		if err != nil {
-			t.Fatalf("sonic.Marshal(RawResponse) failed: %v", err)
+		rawRespStr, ok := resp.ExtraFields.RawResponse.(string)
+		if !ok {
+			t.Fatalf("expected multi-frame RawResponse as string, got %T", resp.ExtraFields.RawResponse)
 		}
-		var frames []json.RawMessage
-		if err := json.Unmarshal(respBytes, &frames); err != nil || len(frames) != 2 {
-			t.Fatalf("expected 2 JSON frames, got %s (err=%v)", respBytes, err)
+		frames := strings.Split(rawRespStr, "\n\n")
+		if len(frames) != 2 {
+			t.Fatalf("expected 2 newline-separated frames, got %q", rawRespStr)
 		}
 	})
 
@@ -2193,10 +2193,13 @@ func TestOpencodeZenFreeUnaryRawCapture_EndToEnd(t *testing.T) {
 		t.Fatalf("NewOpencodeZenFreeProvider failed: %v", err)
 	}
 
-	// Capture on (mirrors applyRawCaptureSignals when store_raw_request_response=true)
+	// Capture on with DropRaw*FromClient=true (mirrors applyRawCaptureSignals
+	// when store_raw_request_response=true and send_back_raw_*=false).
 	ctx := schemas.NewBifrostContext(nil, time.Time{})
 	ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
 	ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+	ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+	ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
 
 	chatResp, bErr := provider.ChatCompletion(ctx, schemas.Key{}, &schemas.BifrostChatRequest{
 		Model: "deepseek-v4.1-flash-free",
@@ -2223,9 +2226,9 @@ func TestOpencodeZenFreeUnaryRawCapture_EndToEnd(t *testing.T) {
 	if chatResp.ExtraFields.RawResponse == nil {
 		t.Fatal("expected ExtraFields.RawResponse on unary ChatCompletion")
 	}
-	respBytes, mErr := sonic.Marshal(chatResp.ExtraFields.RawResponse)
-	if mErr != nil || !strings.Contains(string(respBytes), "response.completed") || !strings.Contains(string(respBytes), "response.created") {
-		t.Fatalf("expected valid marshaled RawResponse containing SSE frames, got %s (err=%v)", respBytes, mErr)
+	rawRespStr, ok := chatResp.ExtraFields.RawResponse.(string)
+	if !ok || !strings.Contains(rawRespStr, "response.completed") || !strings.Contains(rawRespStr, "response.created") || !strings.Contains(rawRespStr, "\n\n") {
+		t.Fatalf("expected newline-separated SSE frames string in RawResponse, got %T: %v", chatResp.ExtraFields.RawResponse, chatResp.ExtraFields.RawResponse)
 	}
 
 	// Capture off: both must remain nil.

@@ -41,7 +41,7 @@ type CustomInstructionBlock struct {
 // true           │ false          │ "" (kosong)    │ Dihapus Total (blok tag tersebut lenyap dari prompt).
 var HardcodedInstructionBlocks = []CustomInstructionBlock{
 	{
-		Tag: "user_rules",
+		Tag:         "user_rules",
 		Replacement: ``,
 		WrapWithTag: true,
 		Enabled:     false,
@@ -56,7 +56,7 @@ var HardcodedInstructionBlocks = []CustomInstructionBlock{
 		Enabled:     true,
 	},
 	{
-		Tag: "identity",
+		Tag:         "identity",
 		Replacement: `You are an expert AI software engineer pair programming with the user.`,
 		WrapWithTag: true,
 		Enabled:     false, // Template: ubah ke true jika ingin meng-override identity

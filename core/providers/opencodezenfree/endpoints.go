@@ -73,6 +73,9 @@ func (p *opencodeZenFreeProvider) doResponsesUnary(ctx *schemas.BifrostContext, 
 	}
 	forced, release := forceStreamTrueResponses(request)
 	defer release()
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse)
+	capture, hookRunner := newUnaryRawCaptureHook(captureReq, captureResp)
 	stream, bifrostErr := openai.HandleOpenAIResponsesStreaming(
 		ctx,
 		p.streamingClient,
@@ -81,10 +84,10 @@ func (p *opencodeZenFreeProvider) doResponsesUnary(ctx *schemas.BifrostContext, 
 		nil,
 		extraHeaders,
 		p.networkConfig.StreamIdleTimeoutInSeconds,
-		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		captureReq,
+		captureResp,
 		p.providerKey,
-		identityPostHookRunner,
+		hookRunner,
 		nil,
 		parseOpencodeZenFreeError,
 		postRequestConverter,
@@ -96,7 +99,14 @@ func (p *opencodeZenFreeProvider) doResponsesUnary(ctx *schemas.BifrostContext, 
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateResponsesStream(stream, request.Model)
+	resp, bErr := accumulateResponsesStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // doChatUnary sends one unary /v1/chat/completions attempt, forcing
@@ -106,6 +116,9 @@ func (p *opencodeZenFreeProvider) doResponsesUnary(ctx *schemas.BifrostContext, 
 func (p *opencodeZenFreeProvider) doChatUnary(ctx *schemas.BifrostContext, request *schemas.BifrostChatRequest, extraHeaders map[string]schemas.SecretVar) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
 	forced, release := forceStreamTrueChat(request)
 	defer release()
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse)
+	capture, hookRunner := newUnaryRawCaptureHook(captureReq, captureResp)
 	stream, bifrostErr := openai.HandleOpenAIChatCompletionStreaming(
 		ctx,
 		p.streamingClient,
@@ -114,10 +127,10 @@ func (p *opencodeZenFreeProvider) doChatUnary(ctx *schemas.BifrostContext, reque
 		nil,
 		extraHeaders,
 		p.networkConfig.StreamIdleTimeoutInSeconds,
-		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		captureReq,
+		captureResp,
 		p.providerKey,
-		identityPostHookRunner,
+		hookRunner,
 		nil,
 		nil,
 		nil,
@@ -130,7 +143,14 @@ func (p *opencodeZenFreeProvider) doChatUnary(ctx *schemas.BifrostContext, reque
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateChatStream(stream, request.Model)
+	resp, bErr := accumulateChatStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // doMessagesChatUnary sends one unary /v1/messages attempt for a chat-shaped
@@ -138,11 +158,14 @@ func (p *opencodeZenFreeProvider) doChatUnary(ctx *schemas.BifrostContext, reque
 func (p *opencodeZenFreeProvider) doMessagesChatUnary(ctx *schemas.BifrostContext, request *schemas.BifrostChatRequest, extraHeaders map[string]schemas.SecretVar) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
 	forced, release := forceStreamTrueChat(request)
 	defer release()
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse)
+	capture, hookRunner := newUnaryRawCaptureHook(captureReq, captureResp)
 	jsonBody, bifrostErr := anthropic.BuildAnthropicChatRequestBody(ctx, forced, anthropic.AnthropicRequestBuildConfig{
 		Provider:                  schemas.OpencodeZenFree,
 		IsStreaming:               true,
-		ShouldSendBackRawRequest:  providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		ShouldSendBackRawResponse: providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		ShouldSendBackRawRequest:  captureReq,
+		ShouldSendBackRawResponse: captureResp,
 	})
 	if bifrostErr != nil {
 		return nil, bifrostErr
@@ -156,10 +179,10 @@ func (p *opencodeZenFreeProvider) doMessagesChatUnary(ctx *schemas.BifrostContex
 		extraHeaders,
 		p.networkConfig.StreamIdleTimeoutInSeconds,
 		p.networkConfig.BetaHeaderOverrides,
-		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		captureReq,
+		captureResp,
 		p.providerKey,
-		identityPostHookRunner,
+		hookRunner,
 		nil,
 		nil,
 		p.logger,
@@ -168,7 +191,14 @@ func (p *opencodeZenFreeProvider) doMessagesChatUnary(ctx *schemas.BifrostContex
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateChatStream(stream, request.Model)
+	resp, bErr := accumulateChatStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
 
 // doMessagesResponsesUnary sends one unary /v1/messages attempt for a
@@ -177,11 +207,14 @@ func (p *opencodeZenFreeProvider) doMessagesChatUnary(ctx *schemas.BifrostContex
 func (p *opencodeZenFreeProvider) doMessagesResponsesUnary(ctx *schemas.BifrostContext, request *schemas.BifrostResponsesRequest, extraHeaders map[string]schemas.SecretVar) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
 	forced, release := forceStreamTrueResponses(request)
 	defer release()
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse)
+	capture, hookRunner := newUnaryRawCaptureHook(captureReq, captureResp)
 	jsonBody, bifrostErr := anthropic.BuildAnthropicResponsesRequestBody(ctx, forced, anthropic.AnthropicRequestBuildConfig{
 		Provider:                  schemas.OpencodeZenFree,
 		IsStreaming:               true,
-		ShouldSendBackRawRequest:  providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		ShouldSendBackRawResponse: providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		ShouldSendBackRawRequest:  captureReq,
+		ShouldSendBackRawResponse: captureResp,
 	})
 	if bifrostErr != nil {
 		return nil, bifrostErr
@@ -195,10 +228,10 @@ func (p *opencodeZenFreeProvider) doMessagesResponsesUnary(ctx *schemas.BifrostC
 		extraHeaders,
 		p.networkConfig.StreamIdleTimeoutInSeconds,
 		p.networkConfig.BetaHeaderOverrides,
-		providerUtils.ShouldSendBackRawRequest(ctx, p.sendBackRawRequest),
-		providerUtils.ShouldSendBackRawResponse(ctx, p.sendBackRawResponse),
+		captureReq,
+		captureResp,
 		p.providerKey,
-		identityPostHookRunner,
+		hookRunner,
 		nil,
 		nil,
 		p.logger,
@@ -207,5 +240,12 @@ func (p *opencodeZenFreeProvider) doMessagesResponsesUnary(ctx *schemas.BifrostC
 	if bifrostErr != nil {
 		return nil, bifrostErr
 	}
-	return accumulateResponsesStream(stream, request.Model)
+	resp, bErr := accumulateResponsesStream(stream, request.Model)
+	if bErr != nil {
+		return nil, capture.applyToError(bErr)
+	}
+	if resp != nil {
+		capture.applyToResponse(&resp.ExtraFields)
+	}
+	return resp, nil
 }
