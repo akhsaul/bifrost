@@ -48,6 +48,7 @@
 package integrations
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -57,6 +58,7 @@ import (
 	"mime/multipart"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
@@ -65,9 +67,11 @@ import (
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/bedrock"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fasthttp"
 )
@@ -624,6 +628,193 @@ type GenericRouter struct {
 	largePayloadHook  LargePayloadHook  // Optional: enterprise hook for large payload detection
 	largeResponseHook LargeResponseHook // Optional: enterprise hook for large response scanning
 	accessResolver    AccessResolver    // What a request may reach, for the models listing. Nil lists as before.
+	proxyEngineOnce   sync.Once
+	proxyEngine       *proxy.Engine
+}
+
+// SetProxyEngine sets the proxy engine for testing or custom configuration.
+func (g *GenericRouter) SetProxyEngine(engine *proxy.Engine) {
+	g.proxyEngine = engine
+}
+
+func (g *GenericRouter) getProxyEngine() *proxy.Engine {
+	g.proxyEngineOnce.Do(func() {
+		if g.proxyEngine != nil {
+			return
+		}
+		if g.handlerStore == nil {
+			return
+		}
+		if csp, ok := g.handlerStore.(interface{ GetConfigStore() configstore.ConfigStore }); ok {
+			store := csp.GetConfigStore()
+			if store != nil {
+				engine, err := proxy.NewEngine(store, g.logger)
+				if err == nil {
+					g.proxyEngine = engine
+				} else if g.logger != nil {
+					g.logger.Warn("[GenericRouter] Failed to initialize proxy engine: %v", err)
+				}
+			}
+		}
+	})
+	return g.proxyEngine
+}
+
+type sseReaderStreamWriter struct {
+	reader *lib.SSEStreamReader
+}
+
+func (w *sseReaderStreamWriter) Write(p []byte) (int, error) {
+	if !w.reader.Send(p) {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func (g *GenericRouter) handleAntigravityProxy(
+	ctx *fasthttp.RequestCtx,
+	path string,
+	body []byte,
+) (handled bool) {
+	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
+		return false
+	}
+	if !strings.Contains(path, "streamGenerateContent") {
+		return false
+	}
+
+	engine := g.getProxyEngine()
+	if engine == nil {
+		return false
+	}
+
+	headers := make(map[string]string)
+	ctx.Request.Header.VisitAll(func(k, v []byte) {
+		headers[string(k)] = string(v)
+	})
+
+	evalCtx := proxy.ExtractAntigravityProxyContext(body, path, string(ctx.Method()), headers)
+	decision, err := engine.Evaluate(ctx, evalCtx)
+	if err != nil {
+		if g.logger != nil {
+			g.logger.Warn("[AntigravityProxy] Rule evaluation failed: %v", err)
+		}
+		return false
+	}
+	if decision == nil || decision.TargetProvider == "" || decision.TargetProvider == schemas.Antigravity {
+		return false
+	}
+
+	if g.logger != nil {
+		g.logger.Info("[AntigravityProxy] Proxying Antigravity request to provider=%s model=%s effort=%s (rule: %s)",
+			decision.TargetProvider, decision.TargetModel, decision.TargetReasoningEffort, decision.MatchedRuleName)
+	}
+
+	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
+
+	bifrostReq, convMeta, convErr := proxy.ToBifrostResponsesRequestWithMetadata(
+		bifrostCtx,
+		body,
+		decision.TargetProvider,
+		decision.TargetModel,
+		decision.TargetReasoningEffort,
+	)
+	if convErr != nil {
+		cancel()
+		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
+			return err
+		}, newBifrostErrorWithCode(convErr, convErr.Error(), fasthttp.StatusBadRequest))
+		return true
+	}
+
+	if convMeta != nil {
+		proxyScope := bifrostCtx.WithPluginScope(schemas.Ptr("proxy-rules"))
+		clientModel := convMeta.ClientModel
+		if clientModel == "" {
+			clientModel = "unknown"
+		}
+		targetModel := decision.TargetModel
+		if targetModel == "" {
+			targetModel = bifrostReq.Model
+		}
+		effortDetail := ""
+		if convMeta.ClientEffort != "" {
+			if convMeta.ClientThinkingLevel != "" {
+				effortDetail = fmt.Sprintf(" with effort %q (thinkingLevel=%s)", convMeta.ClientEffort, convMeta.ClientThinkingLevel)
+			} else {
+				effortDetail = fmt.Sprintf(" with effort %q", convMeta.ClientEffort)
+			}
+		}
+		targetEffortDetail := ""
+		if convMeta.FinalEffort != "" {
+			targetEffortDetail = fmt.Sprintf(" (effort=%q)", convMeta.FinalEffort)
+		}
+		proxyScope.Log(schemas.LogLevelInfo, fmt.Sprintf(
+			"Rule %q matched: redirected client model %q%s -> %s/%s%s",
+			decision.MatchedRuleName,
+			clientModel,
+			effortDetail,
+			decision.TargetProvider,
+			targetModel,
+			targetEffortDetail,
+		))
+		if convMeta.EffortConvertedByCatalog {
+			proxyScope.Log(schemas.LogLevelWarn, fmt.Sprintf(
+				"Converted reasoning.effort %q -> %q for target model %s/%s via model catalog (supported levels: %v)",
+				convMeta.ClientEffort,
+				convMeta.FinalEffort,
+				decision.TargetProvider,
+				targetModel,
+				convMeta.SupportedEffortLevels,
+			))
+		}
+		proxyScope.ReleasePluginScope()
+	}
+
+	if decision.TargetKeyID != "" {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, decision.TargetKeyID)
+	}
+
+	stream, bifrostErr := g.client.ResponsesStreamRequest(bifrostCtx, bifrostReq)
+	if bifrostErr != nil {
+		cancel()
+		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
+			return err
+		}, bifrostErr)
+		return true
+	}
+
+	ctx.SetUserValue(schemas.BifrostContextKeyDeferTraceCompletion, true)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	ctx.Response.Header.Set("Cache-Control", "no-cache")
+	ctx.Response.Header.Set("Connection", "keep-alive")
+	ctx.Response.Header.Set("X-Accel-Buffering", "no")
+
+	traceCompleter, _ := ctx.UserValue(schemas.BifrostContextKeyTraceCompleter).(func([]schemas.PluginLogEntry))
+
+	reader := lib.NewSSEStreamReader()
+	ctx.Response.SetBodyStream(reader, -1)
+
+	go func() {
+		defer func() {
+			if traceCompleter != nil {
+				traceCompleter(nil)
+			}
+			reader.Done()
+			cancel()
+		}()
+
+		writer := bufio.NewWriter(&sseReaderStreamWriter{reader: reader})
+		if err := proxy.StreamBifrostResponsesToAntigravitySSE(writer, stream, decision.TargetModel, g.logger); err != nil {
+			if g.logger != nil {
+				g.logger.Warn("[AntigravityProxy] Stream error: %v", err)
+			}
+		}
+		_ = writer.Flush()
+	}()
+
+	return true
 }
 
 type modelCatalogProvider interface {
@@ -3743,6 +3934,10 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	body := ctx.Request.Body()
 	if cfg.TransformBody != nil {
 		body = cfg.TransformBody(body)
+	}
+
+	if g.handleAntigravityProxy(ctx, path, body) {
+		return
 	}
 	// Parse body once to get both model and stream flag.
 	contentType := string(ctx.Request.Header.ContentType())

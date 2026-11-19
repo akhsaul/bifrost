@@ -253,3 +253,54 @@ func TestPluginConvertParamsFitsEachFallbackAttempt(t *testing.T) {
 		t.Errorf("fallback: max = %v, budget = %v, want 64000 and 50000", intValue(params.MaxCompletionTokens), intValue(params.Reasoning.MaxTokens))
 	}
 }
+
+func TestConvertUnsupportedParamValues_NormalizesReasoningEffortAndLogs(t *testing.T) {
+	schemas.SetCapabilityResolver(func(provider schemas.ModelProvider, model string) *schemas.ModelCapabilities {
+		if provider == schemas.OpencodeZenFree && model == "deepseek-v4.1-flash-free" {
+			return &schemas.ModelCapabilities{
+				ReasoningEffortLevels: []string{"low", "high", "max"},
+			}
+		}
+		return nil
+	})
+	t.Cleanup(func() { schemas.SetCapabilityResolver(nil) })
+
+	p := newConvertTestPlugin(t, Config{ShouldConvertParams: true})
+	ctx := newTestContext()
+	pluginName := PluginName
+	scopedCtx := ctx.WithPluginScope(&pluginName)
+	defer scopedCtx.ReleasePluginScope()
+
+	orig := newResponsesRequest(schemas.OpencodeZenFree, "deepseek-v4.1-flash-free", &schemas.ResponsesParameters{
+		Reasoning: &schemas.ResponsesParametersReasoning{
+			Effort: schemas.Ptr("medium"),
+		},
+	})
+
+	got, _, err := p.PreLLMHook(scopedCtx, orig)
+	if err != nil {
+		t.Fatalf("PreLLMHook: %v", err)
+	}
+	if got.ResponsesRequest.Params.Reasoning == nil || got.ResponsesRequest.Params.Reasoning.Effort == nil {
+		t.Fatalf("expected reasoning.effort to remain set")
+	}
+	if *got.ResponsesRequest.Params.Reasoning.Effort != "high" {
+		t.Errorf("effort = %q, want %q", *got.ResponsesRequest.Params.Reasoning.Effort, "high")
+	}
+	if *orig.ResponsesRequest.Params.Reasoning.Effort != "medium" {
+		t.Errorf("caller's request was mutated: effort = %q, want %q", *orig.ResponsesRequest.Params.Reasoning.Effort, "medium")
+	}
+
+	logs := ctx.GetPluginLogs()
+	var found bool
+	for _, entry := range logs {
+		if entry.PluginName == PluginName && entry.Level == schemas.LogLevelWarn &&
+			entry.Message == "converted 1 param value(s) for model deepseek-v4.1-flash-free: reasoning.effort: medium -> high" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected WARN plugin log for reasoning.effort conversion, got %+v", logs)
+	}
+}

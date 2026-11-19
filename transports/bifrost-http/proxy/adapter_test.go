@@ -1,0 +1,198 @@
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"testing"
+	"time"
+
+	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestToBifrostResponsesRequest_ShortPrompt(t *testing.T) {
+	// Antigravity request payload with short prompt "hi"
+	rawPayload := []byte(`{
+		"project": "aicode-consumers",
+		"model": "gemini-3.8-flash-low",
+		"request": {
+			"contents": [
+				{
+					"role": "user",
+					"parts": [{"text": "hi"}]
+				}
+			],
+			"systemInstruction": {
+				"role": "user",
+				"parts": [{"text": "You are a helpful assistant."}]
+			},
+			"generationConfig": {
+				"maxOutputTokens": 16,
+				"temperature": 0.7
+			}
+		}
+	}`)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+
+	bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano", "low")
+	require.NoError(t, err)
+	require.NotNil(t, bifrostReq)
+
+	assert.Equal(t, schemas.Zed, bifrostReq.Provider)
+	assert.Equal(t, "gpt-5-nano", bifrostReq.Model)
+	require.NotNil(t, bifrostReq.Params)
+	require.NotNil(t, bifrostReq.Params.Reasoning)
+	assert.Equal(t, "low", *bifrostReq.Params.Reasoning.Effort)
+	assert.Equal(t, 16, *bifrostReq.Params.MaxOutputTokens)
+
+	// Check messages: system prompt + user message
+	require.Len(t, bifrostReq.Input, 2)
+	assert.Equal(t, schemas.ResponsesInputMessageRoleSystem, *bifrostReq.Input[0].Role)
+	assert.Equal(t, "You are a helpful assistant.", *bifrostReq.Input[0].Content.ContentStr)
+
+	assert.Equal(t, schemas.ResponsesInputMessageRoleUser, *bifrostReq.Input[1].Role)
+	assert.Equal(t, "hi", *bifrostReq.Input[1].Content.ContentBlocks[0].Text)
+}
+
+func TestStreamBifrostResponsesToAntigravitySSE(t *testing.T) {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+
+	streamChan := make(chan *schemas.BifrostStreamChunk, 2)
+
+	deltaText := "Hello"
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:  schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			Delta: &deltaText,
+		},
+	}
+	close(streamChan)
+
+	err := StreamBifrostResponsesToAntigravitySSE(w, streamChan, "gpt-5-nano", nil)
+	require.NoError(t, err)
+
+	output := buf.String()
+	assert.Contains(t, output, "data: {")
+	assert.Contains(t, output, `"candidates"`)
+	assert.Contains(t, output, `"text":"Hello"`)
+	assert.Contains(t, output, `"role":"model"`)
+}
+
+func TestToBifrostResponsesRequest_ThinkingConfigConversion(t *testing.T) {
+	testCases := []struct {
+		name          string
+		thinkingLevel string
+		wantEffort    string
+	}{
+		{
+			name:          "medium thinking level",
+			thinkingLevel: "MEDIUM",
+			wantEffort:    "medium",
+		},
+		{
+			name:          "low thinking level",
+			thinkingLevel: "LOW",
+			wantEffort:    "low",
+		},
+		{
+			name:          "high thinking level",
+			thinkingLevel: "HIGH",
+			wantEffort:    "high",
+		},
+		{
+			name:          "minimal thinking level",
+			thinkingLevel: "MINIMAL",
+			wantEffort:    "minimal",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawPayload := []byte(`{
+				"project": "aicode-consumers",
+				"model": "gemini-3.8-flash-low",
+				"request": {
+					"contents": [
+						{
+							"role": "user",
+							"parts": [{"text": "hi"}]
+						}
+					],
+					"generationConfig": {
+						"maxOutputTokens": 32768,
+						"thinkingConfig": {
+							"includeThoughts": true,
+							"thinkingLevel": "` + tc.thinkingLevel + `"
+						}
+					}
+				}
+			}`)
+
+			ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+			// Passing empty targetReasoningEffort to verify automatic conversion from thinkingConfig
+			bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano", "")
+			require.NoError(t, err)
+			require.NotNil(t, bifrostReq)
+			require.NotNil(t, bifrostReq.Params)
+			require.NotNil(t, bifrostReq.Params.Reasoning, "Reasoning params should be populated from thinkingConfig")
+			assert.Equal(t, tc.wantEffort, *bifrostReq.Params.Reasoning.Effort)
+			assert.Equal(t, 32768, *bifrostReq.Params.MaxOutputTokens)
+		})
+	}
+}
+
+func TestToBifrostResponsesRequestWithMetadata_CatalogEffortNormalization(t *testing.T) {
+	schemas.SetCapabilityResolver(func(provider schemas.ModelProvider, model string) *schemas.ModelCapabilities {
+		if provider == schemas.OpencodeZenFree && model == "deepseek-v4.1-flash-free" {
+			return &schemas.ModelCapabilities{
+				ReasoningEffortLevels: []string{"low", "high", "max"},
+			}
+		}
+		return nil
+	})
+	t.Cleanup(func() { schemas.SetCapabilityResolver(nil) })
+
+	rawPayload := []byte(`{
+		"project": "aicode-consumers",
+		"model": "gemini-3.8-flash-medium",
+		"request": {
+			"contents": [
+				{
+					"role": "user",
+					"parts": [{"text": "5+3"}]
+				}
+			],
+			"generationConfig": {
+				"maxOutputTokens": 32768,
+				"thinkingConfig": {
+					"includeThoughts": true,
+					"thinkingLevel": "MEDIUM"
+				}
+			}
+		}
+	}`)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+	bifrostReq, meta, err := ToBifrostResponsesRequestWithMetadata(
+		ctx,
+		rawPayload,
+		schemas.OpencodeZenFree,
+		"deepseek-v4.1-flash-free",
+		"",
+	)
+	require.NoError(t, err)
+	require.NotNil(t, bifrostReq)
+	require.NotNil(t, meta)
+
+	assert.Equal(t, "gemini-3.8-flash-medium", meta.ClientModel)
+	assert.Equal(t, "MEDIUM", meta.ClientThinkingLevel)
+	assert.Equal(t, "medium", meta.ClientEffort)
+	assert.True(t, meta.EffortConvertedByCatalog)
+	assert.Equal(t, "high", meta.FinalEffort)
+	assert.Equal(t, "high", *bifrostReq.Params.Reasoning.Effort)
+	assert.Equal(t, []string{"low", "high", "max"}, meta.SupportedEffortLevels)
+}
