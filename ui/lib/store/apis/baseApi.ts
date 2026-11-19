@@ -185,6 +185,7 @@ export const baseApi = createApi({
 		"APIKeys",
 		"OAuth2Config",
 		"RoutingRules",
+		"ProxyRules",
 		"PricingOverrides",
 		"MCPToolGroups",
 		"VirtualMCPs",

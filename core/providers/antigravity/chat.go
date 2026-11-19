@@ -262,17 +262,14 @@ func prepareAntigravityRequest(geminiReq *gemini.GeminiGenerationRequest, maxRes
 			}
 		}
 
-		if geminiReq.SystemInstruction == nil || len(geminiReq.SystemInstruction.Parts) == 0 {
-			geminiReq.SystemInstruction = &gemini.Content{
-				Role: "user",
-				Parts: []*gemini.Part{
-					{
-						Text: "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.",
-					},
+		// Web search in Antigravity always uses its dedicated search engine bot prompt
+		geminiReq.SystemInstruction = &gemini.Content{
+			Role: "user",
+			Parts: []*gemini.Part{
+				{
+					Text: "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.",
 				},
-			}
-		} else {
-			geminiReq.SystemInstruction.Role = "user"
+			},
 		}
 
 		geminiReq.GenerationConfig.CandidateCount = 1
@@ -344,8 +341,23 @@ func sanitizeAntigravityRequest(req *gemini.GeminiGenerationRequest, model strin
 		return
 	}
 
-	// Sanitize competitive system prompt strings that Google Cloud Code flags and apply custom overrides
-	if req.SystemInstruction != nil {
+	if HardcodedFullSystemPrompt.Enabled {
+		existingText := ""
+		if req.SystemInstruction != nil && len(req.SystemInstruction.Parts) > 0 {
+			existingText = req.SystemInstruction.Parts[0].Text
+		}
+
+		if !ShouldSkipSystemPromptOverride(nil, existingText) {
+			prompt := normalizeReplacementNewlines(HardcodedFullSystemPrompt.Prompt)
+			req.SystemInstruction = &gemini.Content{
+				Role: "user",
+				Parts: []*gemini.Part{
+					{Text: prompt},
+				},
+			}
+		}
+	} else if req.SystemInstruction != nil {
+		// Sanitize competitive system prompt strings that Google Cloud Code flags and apply custom overrides
 		blockedPhrase := "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 		for i := range req.SystemInstruction.Parts {
 			if strings.Contains(req.SystemInstruction.Parts[i].Text, blockedPhrase) {

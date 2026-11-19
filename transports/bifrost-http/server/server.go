@@ -3105,6 +3105,13 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 			return fmt.Errorf("failed to initialize routing handler: %v", err)
 		}
 	}
+	var proxyHandler *handlers.ProxyHandler
+	if s.Config.ConfigStore != nil {
+		proxyHandler, err = handlers.NewProxyHandler(s.Config.ConfigStore, logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize proxy handler: %v", err)
+		}
+	}
 	// Resolve the semantic_cache plugin per request so plugin reloads via
 	// /api/plugins are honored — the previous boot-time capture left stale
 	// references and (worse) skipped route registration entirely when the
@@ -3290,6 +3297,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	}
 	if routingHandler != nil {
 		routingHandler.RegisterRoutes(s.Router, middlewares...)
+	}
+	if proxyHandler != nil {
+		proxyHandler.RegisterRoutes(s.Router, middlewares...)
 	}
 	if loggingHandler != nil {
 		loggingHandler.RegisterRoutes(s.Router, middlewares...)

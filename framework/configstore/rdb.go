@@ -6726,6 +6726,63 @@ func (s *RDBConfigStore) DeleteRoutingRule(ctx context.Context, id string, tx ..
 	}))
 }
 
+// GetProxyRules retrieves all proxy rules ordered by priority ASC, created_at DESC, id ASC.
+func (s *RDBConfigStore) GetProxyRules(ctx context.Context) ([]tables.TableProxyRule, error) {
+	var rules []tables.TableProxyRule
+	err := s.ScopedDB(ctx).Order("priority ASC, created_at DESC, id ASC").Find(&rules).Error
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return rules, nil
+}
+
+// GetProxyRule retrieves a single proxy rule by ID.
+func (s *RDBConfigStore) GetProxyRule(ctx context.Context, id string) (*tables.TableProxyRule, error) {
+	var rule tables.TableProxyRule
+	err := s.ScopedDB(ctx).First(&rule, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, s.parseGormError(err)
+	}
+	return &rule, nil
+}
+
+// CreateProxyRule inserts a new proxy rule.
+func (s *RDBConfigStore) CreateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	return s.parseGormError(db.WithContext(ctx).Create(rule).Error)
+}
+
+// UpdateProxyRule updates an existing proxy rule.
+func (s *RDBConfigStore) UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	return s.parseGormError(db.WithContext(ctx).Save(rule).Error)
+}
+
+// DeleteProxyRule deletes a proxy rule by ID.
+func (s *RDBConfigStore) DeleteProxyRule(ctx context.Context, id string, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	result := db.WithContext(ctx).Delete(&tables.TableProxyRule{}, "id = ?", id)
+	if result.Error != nil {
+		return s.parseGormError(result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // GetModelConfigs retrieves all model configs from the database.
 func (s *RDBConfigStore) GetModelConfigs(ctx context.Context) ([]tables.TableModelConfig, error) {
 	var allModelConfigs []tables.TableModelConfig

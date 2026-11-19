@@ -1638,6 +1638,13 @@
             "$ref": "#/$defs/routing_rule"
           }
         },
+        "proxy_rules": {
+          "type": "array",
+          "description": "Proxy rules for redirecting Antigravity requests to target providers based on CEL expressions",
+          "items": {
+            "$ref": "#/$defs/proxy_rule"
+          }
+        },
         "pricing_overrides": {
           "type": "array",
           "description": "Scoped pricing overrides applied at runtime by the model catalog",
@@ -6856,6 +6863,59 @@
         ]
       },
       "additionalProperties": false
+    },
+    "proxy_rule": {
+      "type": "object",
+      "description": "Proxy rule for redirecting Antigravity requests to target providers",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique proxy rule ID"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable rule name"
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional description of the rule"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the rule is enabled",
+          "default": true
+        },
+        "priority": {
+          "type": "integer",
+          "description": "Evaluation priority (lower values evaluated first)",
+          "default": 0
+        },
+        "cel_expression": {
+          "type": "string",
+          "description": "CEL (Common Expression Language) expression for rule evaluation against system_prompt, agent, model, headers, body, path, method"
+        },
+        "target_provider": {
+          "type": "string",
+          "description": "Target LLM provider (e.g. zed, openai, anthropic)"
+        },
+        "target_model": {
+          "type": "string",
+          "description": "Target model identifier (e.g. gpt-5-nano)"
+        },
+        "target_reasoning_effort": {
+          "type": "string",
+          "description": "Target reasoning effort level (e.g. low, medium, high)"
+        },
+        "target_key_id": {
+          "type": "string",
+          "description": "Optional specific API key ID to use for the target provider"
+        }
+      },
+      "required": [
+        "name",
+        "cel_expression",
+        "target_provider"
+      ]
     },
     "routing_rule": {
       "type": "object",

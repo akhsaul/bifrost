@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -242,13 +243,310 @@ func BenchmarkCustomizeAntigravitySystemInstruction_FastPathUnmatched(b *testing
 }
 
 func BenchmarkCustomizeAntigravitySystemInstruction_Matched(b *testing.B) {
+	origBlocks := HardcodedInstructionBlocks
+	HardcodedInstructionBlocks = []CustomInstructionBlock{
+		{
+			Tag:         "user_rules",
+			Replacement: "- Custom rule",
+			WrapWithTag: true,
+			Enabled:     true,
+		},
+	}
+	defer func() { HardcodedInstructionBlocks = origBlocks }()
+
 	body := []byte(`{"model":"gemini-3.8-flash","request":{"systemInstruction":{"parts":[{"text":"<user_rules>\nDefault rules\n</user_rules>"}]}}}`)
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		res := CustomizeAntigravitySystemInstruction(body)
-		if !strings.Contains(string(res), "- Selalu berikan") {
+		if !strings.Contains(string(res), "- Custom rule") {
 			b.Fatal("unexpected result")
+		}
+	}
+}
+
+func TestHardcodedFullSystemPrompt_ApplyCustomInstructionOverrides(t *testing.T) {
+	origFull := HardcodedFullSystemPrompt
+	origBlocks := HardcodedInstructionBlocks
+	defer func() {
+		HardcodedFullSystemPrompt = origFull
+		HardcodedInstructionBlocks = origBlocks
+	}()
+
+	t.Run("disabled uses standard behavior", func(t *testing.T) {
+		HardcodedFullSystemPrompt = FullSystemPromptOverride{
+			Enabled: false,
+			Prompt:  "CUSTOM_PROMPT",
+		}
+		res := ApplyCustomInstructionOverrides("Original text without tags")
+		assert.Equal(t, "Original text without tags", res)
+	})
+
+	t.Run("enabled replaces chat prompt", func(t *testing.T) {
+		HardcodedFullSystemPrompt = FullSystemPromptOverride{
+			Enabled: true,
+			Prompt:  "HARDCODED_SYSTEM_PROMPT",
+		}
+		res := ApplyCustomInstructionOverrides("Some standard assistant instruction")
+		assert.Equal(t, "HARDCODED_SYSTEM_PROMPT", res)
+	})
+
+	t.Run("enabled converts literal newlines", func(t *testing.T) {
+		HardcodedFullSystemPrompt = FullSystemPromptOverride{
+			Enabled: true,
+			Prompt:  `Line 1\nLine 2`,
+		}
+		res := ApplyCustomInstructionOverrides("Some standard instruction")
+		assert.Equal(t, "Line 1\nLine 2", res)
+	})
+
+	t.Run("skips title generator", func(t *testing.T) {
+		HardcodedFullSystemPrompt = FullSystemPromptOverride{
+			Enabled: true,
+			Prompt:  "HARDCODED_SYSTEM_PROMPT",
+		}
+		titlePrompt := "You are a conversation title generator. The message provided is a transcript..."
+		res := ApplyCustomInstructionOverrides(titlePrompt)
+		assert.Equal(t, titlePrompt, res)
+	})
+
+	t.Run("skips web search bot", func(t *testing.T) {
+		HardcodedFullSystemPrompt = FullSystemPromptOverride{
+			Enabled: true,
+			Prompt:  "HARDCODED_SYSTEM_PROMPT",
+		}
+		searchPrompt := "You are a search engine bot. You will be given a query from a user..."
+		res := ApplyCustomInstructionOverrides(searchPrompt)
+		assert.Equal(t, searchPrompt, res)
+	})
+}
+
+func TestHardcodedFullSystemPrompt_CustomizeAntigravitySystemInstruction(t *testing.T) {
+	origFull := HardcodedFullSystemPrompt
+	origBlocks := HardcodedInstructionBlocks
+	defer func() {
+		HardcodedFullSystemPrompt = origFull
+		HardcodedInstructionBlocks = origBlocks
+	}()
+
+	HardcodedFullSystemPrompt = FullSystemPromptOverride{
+		Enabled: true,
+		Prompt:  "MY_HARDCODED_AGENT_PROMPT",
+	}
+
+	t.Run("replaces existing request.systemInstruction", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.8-flash-high",
+			"request": {
+				"contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+				"systemInstruction": {
+					"role": "user",
+					"parts": [
+						{"text": "Old prompt part 1"},
+						{"text": "Old prompt part 2"}
+					]
+				}
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		require.NotEmpty(t, modified)
+
+		parts := gjson.GetBytes(modified, "request.systemInstruction.parts").Array()
+		require.Len(t, parts, 1)
+		assert.Equal(t, "MY_HARDCODED_AGENT_PROMPT", parts[0].Get("text").String())
+		assert.Equal(t, "hello", gjson.GetBytes(modified, "request.contents.0.parts.0.text").String())
+	})
+
+	t.Run("replaces flat systemInstruction", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.8-flash-high",
+			"systemInstruction": {
+				"parts": [{"text": "Old prompt"}]
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		require.NotEmpty(t, modified)
+
+		parts := gjson.GetBytes(modified, "systemInstruction.parts").Array()
+		require.Len(t, parts, 1)
+		assert.Equal(t, "MY_HARDCODED_AGENT_PROMPT", parts[0].Get("text").String())
+	})
+
+	t.Run("injects request.systemInstruction when absent", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.8-flash-high",
+			"request": {
+				"contents": [{"role": "user", "parts": [{"text": "hello"}]}]
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		require.NotEmpty(t, modified)
+
+		assert.Equal(t, "user", gjson.GetBytes(modified, "request.systemInstruction.role").String())
+		assert.Equal(t, "MY_HARDCODED_AGENT_PROMPT", gjson.GetBytes(modified, "request.systemInstruction.parts.0.text").String())
+	})
+
+	t.Run("injects root systemInstruction when absent", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.8-flash-high",
+			"contents": [{"role": "user", "parts": [{"text": "hello"}]}]
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		require.NotEmpty(t, modified)
+
+		assert.Equal(t, "user", gjson.GetBytes(modified, "systemInstruction.role").String())
+		assert.Equal(t, "MY_HARDCODED_AGENT_PROMPT", gjson.GetBytes(modified, "systemInstruction.parts.0.text").String())
+	})
+
+	t.Run("skips title generator by requestType", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.5-flash-lite",
+			"requestType": "checkpoint",
+			"request": {
+				"systemInstruction": {
+					"parts": [{"text": "You are a conversation title generator..."}]
+				}
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		assert.Equal(t, []byte(raw), modified)
+	})
+
+	t.Run("skips web search by requestType", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.1-flash-lite",
+			"requestType": "web_search",
+			"request": {
+				"systemInstruction": {
+					"parts": [{"text": "You are a search engine bot..."}]
+				}
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		assert.Equal(t, []byte(raw), modified)
+	})
+
+	t.Run("skips title generator by prompt text", func(t *testing.T) {
+		raw := `{
+			"model": "gemini-3.5-flash-lite",
+			"request": {
+				"systemInstruction": {
+					"parts": [{"text": "You are a conversation title generator. Respond with title."}]
+				}
+			}
+		}`
+
+		modified := CustomizeAntigravitySystemInstruction([]byte(raw))
+		assert.Equal(t, []byte(raw), modified)
+	})
+}
+
+func TestHardcodedFullSystemPrompt_SanitizeAntigravityRequest(t *testing.T) {
+	origFull := HardcodedFullSystemPrompt
+	defer func() { HardcodedFullSystemPrompt = origFull }()
+
+	HardcodedFullSystemPrompt = FullSystemPromptOverride{
+		Enabled: true,
+		Prompt:  "OVERRIDDEN_CHAT_PROMPT",
+	}
+
+	t.Run("replaces existing SystemInstruction", func(t *testing.T) {
+		req := &gemini.GeminiGenerationRequest{
+			SystemInstruction: &gemini.Content{
+				Role: "user",
+				Parts: []*gemini.Part{
+					{Text: "Original System Prompt"},
+				},
+			},
+		}
+
+		sanitizeAntigravityRequest(req, "gemini-3.8-flash")
+		require.NotNil(t, req.SystemInstruction)
+		require.Len(t, req.SystemInstruction.Parts, 1)
+		assert.Equal(t, "OVERRIDDEN_CHAT_PROMPT", req.SystemInstruction.Parts[0].Text)
+		assert.Equal(t, "user", req.SystemInstruction.Role)
+	})
+
+	t.Run("injects SystemInstruction when nil", func(t *testing.T) {
+		req := &gemini.GeminiGenerationRequest{}
+
+		sanitizeAntigravityRequest(req, "gemini-3.8-flash")
+		require.NotNil(t, req.SystemInstruction)
+		require.Len(t, req.SystemInstruction.Parts, 1)
+		assert.Equal(t, "OVERRIDDEN_CHAT_PROMPT", req.SystemInstruction.Parts[0].Text)
+		assert.Equal(t, "user", req.SystemInstruction.Role)
+	})
+
+	t.Run("skips title generator", func(t *testing.T) {
+		titleText := "You are a conversation title generator. Respond with title."
+		req := &gemini.GeminiGenerationRequest{
+			SystemInstruction: &gemini.Content{
+				Role: "user",
+				Parts: []*gemini.Part{
+					{Text: titleText},
+				},
+			},
+		}
+
+		sanitizeAntigravityRequest(req, "gemini-3.5-flash-lite")
+		require.NotNil(t, req.SystemInstruction)
+		assert.Equal(t, titleText, req.SystemInstruction.Parts[0].Text)
+	})
+
+	t.Run("skips web search bot", func(t *testing.T) {
+		searchText := "You are a search engine bot. You will be given a query from a user."
+		req := &gemini.GeminiGenerationRequest{
+			SystemInstruction: &gemini.Content{
+				Role: "user",
+				Parts: []*gemini.Part{
+					{Text: searchText},
+				},
+			},
+		}
+
+		sanitizeAntigravityRequest(req, "gemini-3.1-flash-lite")
+		require.NotNil(t, req.SystemInstruction)
+		assert.Equal(t, searchText, req.SystemInstruction.Parts[0].Text)
+	})
+}
+
+func BenchmarkCustomizeAntigravitySystemInstruction_FullOverrideDisabledFastPath(b *testing.B) {
+	origFull := HardcodedFullSystemPrompt
+	HardcodedFullSystemPrompt = FullSystemPromptOverride{Enabled: false}
+	defer func() { HardcodedFullSystemPrompt = origFull }()
+
+	body := []byte(`{"model":"gemini-3.8-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		res := CustomizeAntigravitySystemInstruction(body)
+		if len(res) == 0 {
+			b.Fatal("unexpected empty result")
+		}
+	}
+}
+
+func BenchmarkCustomizeAntigravitySystemInstruction_FullOverrideEnabled(b *testing.B) {
+	origFull := HardcodedFullSystemPrompt
+	HardcodedFullSystemPrompt = FullSystemPromptOverride{
+		Enabled: true,
+		Prompt:  "HARDCODED_SYSTEM_PROMPT",
+	}
+	defer func() { HardcodedFullSystemPrompt = origFull }()
+
+	body := []byte(`{"model":"gemini-3.8-flash","request":{"systemInstruction":{"parts":[{"text":"Old prompt"}]}}}`)
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		res := CustomizeAntigravitySystemInstruction(body)
+		if len(res) == 0 {
+			b.Fatal("unexpected empty result")
 		}
 	}
 }

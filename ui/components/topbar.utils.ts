@@ -60,6 +60,7 @@ const routeTitleOverrides: Record<string, string> = {
 	"/workspace/observability": "Observability Connectors",
 	"/workspace/prompt-repo": "Prompt Repository",
 	"/workspace/providers": "Model Providers",
+	"/workspace/proxy-rules": "Proxy Rules",
 	"/workspace/routing-rules/tree": "Routing Tree",
 	"/workspace/scim": "User Provisioning",
 };

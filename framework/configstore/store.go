@@ -525,6 +525,13 @@ type ConfigStore interface {
 	SyncRoutingRules(ctx context.Context, toAdd []tables.TableRoutingRule, toUpdate []tables.TableRoutingRule, tx ...*gorm.DB) error
 	DeleteRoutingRule(ctx context.Context, id string, tx ...*gorm.DB) error
 
+	// Proxy rule CRUD
+	GetProxyRules(ctx context.Context) ([]tables.TableProxyRule, error)
+	GetProxyRule(ctx context.Context, id string) (*tables.TableProxyRule, error)
+	CreateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error
+	UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error
+	DeleteProxyRule(ctx context.Context, id string, tx ...*gorm.DB) error
+
 	// Model config CRUD
 	GetModelConfigs(ctx context.Context) ([]tables.TableModelConfig, error)
 	GetModelConfigsByScopeAndScopeIDs(ctx context.Context, scope string, scopeIDs []string, tx ...*gorm.DB) ([]tables.TableModelConfig, error)

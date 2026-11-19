@@ -593,6 +593,8 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"cleanup_antigravity_oauth_keys"}, run: migrationCleanupAntigravityOAuthKeys},
 	{IDs: []string{"add_traycer_key_config_columns"}, run: migrationAddTraycerKeyConfigColumns},
 	{IDs: []string{"add_search_tables"}, run: migrationAddSearchTables},
+	{IDs: []string{"add_proxy_rules_table"}, run: migrationAddProxyRulesTable},
+	{IDs: []string{"add_proxy_rules_query_column"}, run: migrationAddProxyRulesQueryColumn},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -1279,6 +1281,32 @@ func migrationAddSearchTables(ctx context.Context, db *gorm.DB, logger schemas.L
 		},
 		Rollback: func(*gorm.DB) error {
 			return fmt.Errorf("%s is non-rollbackable: dropping the search tables would permanently delete search providers and routing rules", migrationName)
+		},
+	})
+}
+
+func migrationAddProxyRulesTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_proxy_rules_table"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			return tx.WithContext(ctx).AutoMigrate(&tables.TableProxyRule{})
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: dropping the proxy_rules table would permanently delete proxy rules", migrationName)
+		},
+	})
+}
+
+func migrationAddProxyRulesQueryColumn(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_proxy_rules_query_column"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			return addColumnIfNotExists(tx.WithContext(ctx), logger, &tables.TableProxyRule{}, "query")
+		},
+		Rollback: func(tx *gorm.DB) error {
+			return dropColumnIfExists(tx.WithContext(ctx), logger, &tables.TableProxyRule{}, "query")
 		},
 	})
 }

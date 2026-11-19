@@ -1,10 +1,14 @@
 package integrations
 
 import (
+	"context"
 	"testing"
 
 	"github.com/fasthttp/router"
+	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
+	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
@@ -113,5 +117,54 @@ func TestAntigravityPassthroughRouter_PreserveProxyHeaders(t *testing.T) {
 		assert.NotContains(t, safeHeaders, "accept-encoding")
 		assert.NotContains(t, safeHeaders, "cookie")
 		assert.Equal(t, "other-client", safeHeaders["user-agent"])
+	})
+}
+
+type mockProxyRuleProvider struct {
+	rules []configstoreTables.TableProxyRule
+}
+
+func (m *mockProxyRuleProvider) GetProxyRules(ctx context.Context) ([]configstoreTables.TableProxyRule, error) {
+	return m.rules, nil
+}
+
+func TestAntigravityPassthroughRouter_ProxyInterception(t *testing.T) {
+	rules := []configstoreTables.TableProxyRule{
+		{
+			ID:             "rule-zed",
+			Name:           "Route research agent to Zed",
+			Enabled:        bifrost.Ptr(true),
+			Priority:       1,
+			CelExpression:  `system_prompt.contains("research agent")`,
+			TargetProvider: "zed",
+			TargetModel:    bifrost.Ptr("gpt-5-nano"),
+		},
+	}
+
+	engine, err := proxy.NewEngine(&mockProxyRuleProvider{rules: rules}, nil)
+	require.NoError(t, err)
+
+	passthroughRouter := NewAntigravityPassthroughRouter(nil, &mockHandlerStore{}, nil, &testLogger{})
+	passthroughRouter.SetProxyEngine(engine)
+
+	t.Run("non-chat endpoint bypasses proxy rules", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		handled := passthroughRouter.handleAntigravityProxy(ctx, "/v1internal:loadCodeAssist", []byte(`{}`))
+		assert.False(t, handled)
+	})
+
+	t.Run("chat endpoint without matching rule returns false (falls through)", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		body := []byte(`{
+			"model": "gemini-3.8-flash-low",
+			"request": {
+				"contents": [{"parts": [{"text": "hello"}]}],
+				"systemInstruction": {"parts": [{"text": "You are a general assistant"}]}
+			}
+		}`)
+		handled := passthroughRouter.handleAntigravityProxy(ctx, "/v1internal:streamGenerateContent", body)
+		assert.False(t, handled)
 	})
 }

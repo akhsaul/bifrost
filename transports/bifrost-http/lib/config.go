@@ -8006,6 +8006,13 @@ func (c *Config) GetModelCatalog() *modelcatalog.ModelCatalog {
 	return c.ModelCatalog
 }
 
+func (c *Config) GetConfigStore() configstore.ConfigStore {
+	if c == nil {
+		return nil
+	}
+	return c.ConfigStore
+}
+
 // SetHeaderMatcher atomically stores a new precompiled header matcher.
 // Called when header filter config changes.
 func (c *Config) SetHeaderMatcher(m *HeaderMatcher) {

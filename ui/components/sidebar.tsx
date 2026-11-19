@@ -1,4 +1,5 @@
 import {
+	ArrowRightLeft,
 	ArrowUpRight,
 	BadgeCheck,
 	BadgeInfo,
@@ -788,6 +789,13 @@ export default function AppSidebar() {
 						url: "/workspace/routing-rules",
 						icon: Network,
 						description: "Intelligent routing rules",
+						hasAccess: hasRoutingRulesAccess,
+					},
+					{
+						title: "Proxy Rules",
+						url: "/workspace/proxy-rules",
+						icon: ArrowRightLeft,
+						description: "Antigravity request proxying rules",
 						hasAccess: hasRoutingRulesAccess,
 					},
 					{

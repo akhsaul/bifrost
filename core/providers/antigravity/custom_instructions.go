@@ -11,6 +11,27 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// FullSystemPromptOverride defines configuration to completely replace the system prompt
+// with a hardcoded prompt string for chat/completions requests, taking precedence over block-level overrides.
+type FullSystemPromptOverride struct {
+	// Enabled controls whether full system prompt replacement is active.
+	Enabled bool
+
+	// Prompt is the hardcoded system prompt content that replaces the entire system instruction
+	// for standard chat completions requests. Special requests like title generator or
+	// internal web search preserve their dedicated system instructions.
+	Prompt string
+}
+
+// HardcodedFullSystemPrompt contains the full system prompt override setting.
+// When Enabled is true, the entire system prompt (systemInstruction) for chat requests
+// is replaced by Prompt, bypassing individual block replacements.
+// Set Enabled to true to activate.
+var HardcodedFullSystemPrompt = FullSystemPromptOverride{
+	Enabled: false, // ubah ke true untuk mengaktifkan replace system prompt
+	Prompt:  `You are an expert AI software engineer. Follow all instructions precisely.`,
+}
+
 // CustomInstructionBlock defines a tag and its replacement content for customizing
 // systemInstruction blocks in Antigravity requests.
 type CustomInstructionBlock struct {
@@ -171,9 +192,34 @@ func buildBlockReplacement(block CustomInstructionBlock) string {
 	return fmt.Sprintf("<%s>\n%s\n</%s>", block.Tag, strings.Trim(content, "\r\n"), block.Tag)
 }
 
+// ShouldSkipSystemPromptOverride checks whether the payload or prompt belongs to a special non-chat operation
+// such as conversation title generation or internal web search, which must preserve their dedicated system instructions.
+func ShouldSkipSystemPromptOverride(body []byte, existingText string) bool {
+	if strings.Contains(existingText, "You are a conversation title generator") ||
+		strings.Contains(existingText, "You are a search engine bot") {
+		return true
+	}
+
+	if len(body) > 0 {
+		reqType := gjson.GetBytes(body, "requestType").String()
+		if reqType == "checkpoint" || reqType == "web_search" {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ApplyCustomInstructionOverrides searches for configured block tags in text and replaces them
-// with their designated custom contents.
+// with their designated custom contents. When HardcodedFullSystemPrompt.Enabled is true, it replaces
+// standard chat system instructions with the hardcoded prompt, while preserving special operations.
 func ApplyCustomInstructionOverrides(text string) string {
+	if HardcodedFullSystemPrompt.Enabled {
+		if !ShouldSkipSystemPromptOverride(nil, text) {
+			return normalizeReplacementNewlines(HardcodedFullSystemPrompt.Prompt)
+		}
+	}
+
 	if text == "" {
 		return text
 	}
@@ -207,13 +253,67 @@ var systemInstructionPaths = []string{
 }
 
 // CustomizeAntigravitySystemInstruction inspects the request JSON payload, locates systemInstruction,
-// and replaces active instruction blocks. If no active tag or systemInstruction is present,
-// it returns the original body immediately with zero allocations.
+// and replaces active instruction blocks. When HardcodedFullSystemPrompt.Enabled is true, it replaces
+// the full system prompt for standard chat/agent requests with zero overhead when disabled.
 func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 	if len(body) == 0 {
 		return body
 	}
 
+	// Full System Prompt Override path
+	if HardcodedFullSystemPrompt.Enabled {
+		if ShouldSkipSystemPromptOverride(body, "") {
+			return body
+		}
+
+		prompt := normalizeReplacementNewlines(HardcodedFullSystemPrompt.Prompt)
+
+		// Locate systemInstruction parts array
+		var matchedPath string
+		for _, path := range systemInstructionPaths {
+			field := gjson.GetBytes(body, path)
+			if field.IsArray() {
+				matchedPath = path
+				break
+			}
+		}
+
+		if matchedPath != "" {
+			firstPartText := gjson.GetBytes(body, matchedPath+".0.text").String()
+			if ShouldSkipSystemPromptOverride(body, firstPartText) {
+				return body
+			}
+
+			newParts := []map[string]string{{"text": prompt}}
+			newBody, err := sjson.SetBytes(body, matchedPath, newParts)
+			if err != nil {
+				return body
+			}
+			return newBody
+		}
+
+		// Inject systemInstruction if missing from payload
+		sysObj := map[string]any{
+			"role":  "user",
+			"parts": []map[string]string{{"text": prompt}},
+		}
+
+		if gjson.GetBytes(body, "request").Exists() {
+			newBody, err := sjson.SetBytes(body, "request.systemInstruction", sysObj)
+			if err != nil {
+				return body
+			}
+			return newBody
+		}
+
+		newBody, err := sjson.SetBytes(body, "systemInstruction", sysObj)
+		if err != nil {
+			return body
+		}
+		return newBody
+	}
+
+	// Below: Standard Tag Block Overrides (Fast-paths ensure 0 allocs when nothing is active)
 	// Fast-path 1: verify if systemInstruction keyword is present anywhere in payload
 	if !bytes.Contains(body, []byte("systemInstruction")) && !bytes.Contains(body, []byte("system_instruction")) {
 		return body
