@@ -93,7 +93,10 @@ def _capture(**overrides):
         },
         "defaultAgentModelId": "gemini-3.8-flash-high",
         "agentModelSorts": [
-            {"displayName": "Recommended", "groups": [{"modelIds": ["gemini-3.8-flash-high"]}]}
+            {
+                "displayName": "Recommended",
+                "groups": [{"modelIds": ["gemini-3.8-flash-high"]}],
+            }
         ],
         "commandModelIds": ["gemini-3-flash"],
         "tabModelIds": ["chat_20706"],
@@ -190,7 +193,9 @@ def test_only_the_six_lists_are_converted():
 def test_is_internal_models_are_excluded_with_a_warning():
     result = import_antigravity_models(_capture(), {})
     assert "antigravity/chat-internal-commit" not in result.entries
-    assert any("chat-internal-commit" in w and "isInternal" in w for w in result.warnings)
+    assert any(
+        "chat-internal-commit" in w and "isInternal" in w for w in result.warnings
+    )
 
 
 def test_same_id_in_two_chat_lists_converts_once():
@@ -317,7 +322,10 @@ def test_import_result_merges_against_the_overlay():
 
     result = import_antigravity_models(_capture(), overlay, overwrite_existing=True)
     apply_antigravity_import(overlay, result, overwrite_existing=True)
-    assert overlay["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    assert (
+        overlay["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"]
+        is True
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -333,12 +341,20 @@ def test_cli_import_creates_custom_file(tmp_path):
     src = tmp_path / "agy-models.json"
     custom = tmp_path / "custom.json"
     _write(src, _capture())
-    code = cli.main([
-        "import-antigravity", "--agy-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-antigravity",
+            "--agy-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
-    assert saved["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    assert (
+        saved["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    )
 
 
 def test_cli_import_skips_existing_without_flag(tmp_path, capsys):
@@ -346,9 +362,15 @@ def test_cli_import_skips_existing_without_flag(tmp_path, capsys):
     custom = tmp_path / "custom.json"
     _write(src, _capture())
     _write(custom, {"antigravity/gemini-3-flash": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-antigravity", "--agy-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-antigravity",
+            "--agy-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["antigravity/gemini-3-flash"] == {"parameters": {"mode": "chat"}}
@@ -360,22 +382,37 @@ def test_cli_import_overwrites_with_flag(tmp_path):
     custom = tmp_path / "custom.json"
     _write(src, _capture())
     _write(custom, {"antigravity/gemini-3-flash": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-antigravity", "--agy-models", str(src), "--custom", str(custom),
-        "--overwrite-existing",
-    ])
+    code = cli.main(
+        [
+            "import-antigravity",
+            "--agy-models",
+            str(src),
+            "--custom",
+            str(custom),
+            "--overwrite-existing",
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
-    assert saved["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    assert (
+        saved["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    )
 
 
 def test_cli_import_dry_run_writes_nothing(tmp_path, capsys):
     src = tmp_path / "agy-models.json"
     custom = tmp_path / "custom.json"
     _write(src, _capture())
-    code = cli.main([
-        "import-antigravity", "--agy-models", str(src), "--custom", str(custom), "--dry-run",
-    ])
+    code = cli.main(
+        [
+            "import-antigravity",
+            "--agy-models",
+            str(src),
+            "--custom",
+            str(custom),
+            "--dry-run",
+        ]
+    )
     assert code == cli.EXIT_OK
     assert not custom.exists()
     assert "antigravity/gemini-3-flash" in capsys.readouterr().out
@@ -385,9 +422,15 @@ def test_cli_import_rejects_non_agy_file(tmp_path):
     src = tmp_path / "agy-models.json"
     custom = tmp_path / "custom.json"
     _write(src, {"hello": "world"})
-    code = cli.main([
-        "import-antigravity", "--agy-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-antigravity",
+            "--agy-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_VALIDATION
     assert not custom.exists()
 
@@ -409,7 +452,9 @@ def gui_app():
 
 
 def test_antigravity_import_dialog_reports_counts(gui_app):
-    dialog = AntigravityImportDialog("agy-models.json", ["antigravity/a"], ["antigravity/b"])
+    dialog = AntigravityImportDialog(
+        "agy-models.json", ["antigravity/a"], ["antigravity/b"]
+    )
     text = dialog._list_text.toPlainText()
     assert "+ antigravity/a" in text
     assert "= antigravity/b (already present)" in text
@@ -419,7 +464,9 @@ def test_antigravity_import_dialog_reports_counts(gui_app):
 
 def test_antigravity_import_dialog_shows_exclusions(gui_app):
     dialog = AntigravityImportDialog(
-        "agy-models.json", ["antigravity/a"], [],
+        "agy-models.json",
+        ["antigravity/a"],
+        [],
         ["antigravity/chat_20706: excluded (isInternal: true)"],
     )
     assert "excluded (isInternal: true)" in dialog._list_text.toPlainText()
@@ -448,18 +495,24 @@ def test_window_import_applies_to_overlay(gui_app, monkeypatch, tmp_path):
     src.write_text(_json.dumps(_capture()), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(src), "JSON files (*.json)")),
     )
     monkeypatch.setattr(
-        AntigravityImportDialog, "exec", lambda self: QDialog.Accepted,
+        AntigravityImportDialog,
+        "exec",
+        lambda self: QDialog.Accepted,
     )
 
     window = MainWindow()
     window.overlay = {}
     window._on_import_antigravity()
     assert "antigravity/gemini-3-flash" in window.overlay
-    assert window.overlay["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"] is True
+    assert (
+        window.overlay["antigravity/gemini-3-flash"]["parameters"]["supports_reasoning"]
+        is True
+    )
     assert window.dirty is True
     assert "Save To" in window.status_label.text()
 
@@ -475,7 +528,8 @@ def test_window_import_cancel_leaves_overlay_untouched(gui_app, monkeypatch, tmp
     src.write_text(_json.dumps(_capture()), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(src), "JSON files (*.json)")),
     )
     monkeypatch.setattr(AntigravityImportDialog, "exec", lambda self: QDialog.Rejected)
@@ -497,12 +551,14 @@ def test_window_import_bad_file_shows_error_and_writes_nothing(
     bad = tmp_path / "bad.json"
     bad.write_text('{"nope": true}', encoding="utf-8")
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(bad), "JSON files (*.json)")),
     )
     seen: dict = {}
     monkeypatch.setattr(
-        QMessageBox, "critical",
+        QMessageBox,
+        "critical",
         staticmethod(lambda *a, **k: seen.setdefault("shown", True)),
     )
 

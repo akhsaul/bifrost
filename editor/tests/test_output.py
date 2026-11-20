@@ -64,15 +64,21 @@ def sheets(tmp_path):
 
 def run_merge(sheets, out, *extra):
     params, pricing, custom, _ = sheets
-    return cli.main([
-        "merge",
-        "--original-parameters", str(params),
-        "--original-pricing", str(pricing),
-        "--custom", str(custom),
-        "--output", str(out),
-        "--quiet",
-        *extra,
-    ])
+    return cli.main(
+        [
+            "merge",
+            "--original-parameters",
+            str(params),
+            "--original-pricing",
+            str(pricing),
+            "--custom",
+            str(custom),
+            "--output",
+            str(out),
+            "--quiet",
+            *extra,
+        ]
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -111,7 +117,8 @@ def test_a_partial_collision_still_moves_both_files(tmp_path):
     (tmp_path / "model_pricing.json").write_text("{}", encoding="utf-8")
     paths = plan_output(tmp_path, add_number=True)
     assert [paths[n].name for n in OUTPUT_FILENAMES] == [
-        "model_parameters_1.json", "model_pricing_1.json"
+        "model_parameters_1.json",
+        "model_pricing_1.json",
     ]
 
 
@@ -136,7 +143,9 @@ def test_a_pre_existing_numbered_file_does_not_make_the_plain_name_busy(tmp_path
     """Only the name actually being written counts as a conflict."""
     (tmp_path / "model_parameters_1.json").write_text("{}", encoding="utf-8")
     assert find_conflicts(tmp_path) == []
-    assert plan_output(tmp_path)["model_parameters.json"].name == "model_parameters.json"
+    assert (
+        plan_output(tmp_path)["model_parameters.json"].name == "model_parameters.json"
+    )
 
 
 def test_a_full_folder_fails_instead_of_scanning_forever(tmp_path, monkeypatch):
@@ -158,7 +167,9 @@ def test_the_ceiling_is_a_finite_number():
 
 
 def test_no_collision_means_no_number(tmp_path):
-    assert plan_output(tmp_path)["model_parameters.json"].name == "model_parameters.json"
+    assert (
+        plan_output(tmp_path)["model_parameters.json"].name == "model_parameters.json"
+    )
 
 
 def test_a_collision_without_a_policy_raises(tmp_path):
@@ -184,7 +195,9 @@ def test_the_conflict_carries_its_own_alternatives(tmp_path):
     with pytest.raises(OutputConflict) as caught:
         plan_output(tmp_path)
     assert [p.name for p in caught.value.conflicts] == ["model_parameters.json"]
-    assert caught.value.numbered["model_parameters.json"].name == "model_parameters_1.json"
+    assert (
+        caught.value.numbered["model_parameters.json"].name == "model_parameters_1.json"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -262,9 +275,12 @@ def test_overwrite_replaces_and_still_merges(sheets):
     (out / "model_parameters.json").write_text("{}", encoding="utf-8")
     (out / "model_pricing.json").write_text("{}", encoding="utf-8")
     assert run_merge(sheets, out, "--overwrite") == cli.EXIT_OK
-    assert json.loads((out / "model_parameters.json").read_text())["grok-4.20"][
-        "max_output_tokens"
-    ] == 32768
+    assert (
+        json.loads((out / "model_parameters.json").read_text())["grok-4.20"][
+            "max_output_tokens"
+        ]
+        == 32768
+    )
 
 
 def test_add_number_keeps_the_originals(sheets):
@@ -298,14 +314,21 @@ def test_overwrite_still_guards_an_input(sheets, capsys):
     params, pricing, custom, out = sheets
     target = out / "model_parameters.json"
     target.write_text(json.dumps(PARAMS), encoding="utf-8")
-    code = cli.main([
-        "merge",
-        "--original-parameters", str(target),
-        "--original-pricing", str(pricing),
-        "--custom", str(custom),
-        "--output", str(out),
-        "--quiet", "--overwrite",
-    ])
+    code = cli.main(
+        [
+            "merge",
+            "--original-parameters",
+            str(target),
+            "--original-pricing",
+            str(pricing),
+            "--custom",
+            str(custom),
+            "--output",
+            str(out),
+            "--quiet",
+            "--overwrite",
+        ]
+    )
     assert code == cli.EXIT_USAGE
     assert "--force" in capsys.readouterr().err
 
@@ -314,14 +337,22 @@ def test_force_and_overwrite_together_still_refuse_the_input(sheets, tmp_path, c
     params, pricing, custom, _ = sheets
     target = tmp_path / "model_parameters.json"
     target.write_text(json.dumps(PARAMS), encoding="utf-8")
-    code = cli.main([
-        "merge",
-        "--original-parameters", str(target),
-        "--original-pricing", str(pricing),
-        "--custom", str(custom),
-        "--output", str(tmp_path),
-        "--quiet", "--overwrite", "--force",
-    ])
+    code = cli.main(
+        [
+            "merge",
+            "--original-parameters",
+            str(target),
+            "--original-pricing",
+            str(pricing),
+            "--custom",
+            str(custom),
+            "--output",
+            str(tmp_path),
+            "--quiet",
+            "--overwrite",
+            "--force",
+        ]
+    )
     assert code == cli.EXIT_OK
 
 

@@ -86,7 +86,10 @@ def test_non_cost_field_is_refused_in_pricing():
 
 def test_known_dataset_field_is_allowed_in_pricing():
     """tiered_pricing is not in the Go read-set but is a real pricing field."""
-    assert check_field_placement("m", "pricing", "tiered_pricing", {"tiered_pricing"}) is None
+    assert (
+        check_field_placement("m", "pricing", "tiered_pricing", {"tiered_pricing"})
+        is None
+    )
 
 
 def test_unknown_section_is_rejected():
@@ -140,7 +143,10 @@ def test_add_model_result_actually_merges(model_dialog):
 
 def test_model_providers_are_offered_for_filtering(model_dialog):
     assert model_dialog.provider_combo.isEditable()
-    texts = [model_dialog.provider_combo.itemText(i) for i in range(model_dialog.provider_combo.count())]
+    texts = [
+        model_dialog.provider_combo.itemText(i)
+        for i in range(model_dialog.provider_combo.count())
+    ]
     assert "openai" in texts and "anthropic" in texts
 
 
@@ -182,7 +188,10 @@ def test_add_field_placement_uses_dataset_vocabulary(app):
 
 def test_add_field_refuses_param_array_in_pricing(app):
     dialog = AddFieldDialog(
-        section="pricing", model_id="m", known_fields=["input_cost_per_token"], existing=set()
+        section="pricing",
+        model_id="m",
+        known_fields=["input_cost_per_token"],
+        existing=set(),
     )
     dialog.name_combo.setCurrentText("model_parameters")
     assert "parameters" in dialog.error_label.text()
@@ -241,15 +250,24 @@ def test_added_pricing_field_reaches_the_output(app):
 #: learn the field types from -- which is how the real datasheet works, since the
 #: shape of a field is known from the thousands of other models that have it.
 PARAMS = {
-    "m": {"mode": "chat", "model_parameters": [
-        {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}}]},
+    "m": {
+        "mode": "chat",
+        "model_parameters": [
+            {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}}
+        ],
+    },
     "other": {
         "mode": "chat",
         "supports_vision": True,
         "model_parameters": [
             {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}},
-            {"id": "reasoning_effort", "type": "select", "label": "Reasoning Effort",
-             "options": [{"value": "low"}, {"value": "high"}], "default": "low"},
+            {
+                "id": "reasoning_effort",
+                "type": "select",
+                "label": "Reasoning Effort",
+                "options": [{"value": "low"}, {"value": "high"}],
+                "default": "low",
+            },
         ],
     },
 }
@@ -264,7 +282,9 @@ def _window(app, monkeypatch, overlay=None):
 
     # Constructing the window with nothing loaded raises the both-files-required
     # modal, which would block the test run headless.
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
 
     window = MainWindow()
     window.parameters = PARAMS
@@ -299,8 +319,13 @@ def _drive(monkeypatch, script):
 
 def test_window_adds_a_top_level_field(app, monkeypatch):
     window = _window(app, monkeypatch)
-    _drive(monkeypatch, lambda d: (d.name_combo.setCurrentText("supports_vision"),
-                                   d._checkbox.setChecked(False)))
+    _drive(
+        monkeypatch,
+        lambda d: (
+            d.name_combo.setCurrentText("supports_vision"),
+            d._checkbox.setChecked(False),
+        ),
+    )
     window._on_add_field("parameters")
     assert window.overlay["m"]["parameters"]["supports_vision"] is False
     assert "Added m.parameters.supports_vision" in window.status_label.text()
@@ -309,8 +334,13 @@ def test_window_adds_a_top_level_field(app, monkeypatch):
 def test_window_routes_a_descriptor_into_the_param_array(app, monkeypatch):
     """The whole point of the target selector: no bogus top-level key."""
     window = _window(app, monkeypatch)
-    window.overlay = {"m": {"parameters": {"model_parameters": [
-        {"id": "already_added", "type": "boolean"}]}}}
+    window.overlay = {
+        "m": {
+            "parameters": {
+                "model_parameters": [{"id": "already_added", "type": "boolean"}]
+            }
+        }
+    }
 
     def script(d):
         d.target_combo.setCurrentIndex(1)
@@ -325,7 +355,10 @@ def test_window_routes_a_descriptor_into_the_param_array(app, monkeypatch):
     # The overlay carries only what the user added. The engine matches on id, so
     # restating the model's own descriptors would bloat the custom file and put
     # original data where an override belongs.
-    assert [i["id"] for i in section["model_parameters"]] == ["already_added", "reasoning_effort"]
+    assert [i["id"] for i in section["model_parameters"]] == [
+        "already_added",
+        "reasoning_effort",
+    ]
     assert "model_parameters[id=reasoning_effort]" in window.status_label.text()
 
     result = merge(PARAMS, PRICING, window.overlay)
@@ -350,7 +383,11 @@ def test_window_descriptor_result_merges_against_the_original(app, monkeypatch):
     window._on_add_field("parameters")
 
     result = merge(PARAMS, PRICING, window.overlay)
-    added = next(d for d in result.parameters["m"]["model_parameters"] if d["id"] == "reasoning_effort")
+    added = next(
+        d
+        for d in result.parameters["m"]["model_parameters"]
+        if d["id"] == "reasoning_effort"
+    )
     assert added["type"] == "select"
     assert added["default"] == "high"
     # The other model's descriptors are untouched.
@@ -359,8 +396,13 @@ def test_window_descriptor_result_merges_against_the_original(app, monkeypatch):
 
 def test_window_refuses_to_add_a_descriptor_the_model_already_has(app, monkeypatch):
     window = _window(app, monkeypatch)
-    _drive(monkeypatch, lambda d: (d.target_combo.setCurrentIndex(1),
-                                   d.name_combo.setCurrentText("temperature")))
+    _drive(
+        monkeypatch,
+        lambda d: (
+            d.target_combo.setCurrentIndex(1),
+            d.name_combo.setCurrentText("temperature"),
+        ),
+    )
     window._on_add_field("parameters")
     assert window.overlay == {}, "a refused dialog must not write to the overlay"
 
@@ -420,7 +462,8 @@ def test_load_dialog_rejects_a_missing_custom_file(app, tmp_path):
     pricing = tmp_path / "model_pricing.json"
     pricing.write_text("{}")
     dialog = LoadDataDialog(
-        parameters=str(params), pricing=str(pricing),
+        parameters=str(params),
+        pricing=str(pricing),
         custom=str(tmp_path / "nope.json"),
     )
     assert dialog._buttons.button(QDialogButtonBox.Ok).isEnabled() is False

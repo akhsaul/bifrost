@@ -32,6 +32,7 @@ PRICING = REPO_EDITOR / "model_pricing.json"
 PARAMS_BEAUTY = REPO_EDITOR / "model_parameters_beauty.json"
 PRICING_BEAUTY = REPO_EDITOR / "model_pricing_beauty.json"
 
+
 #: Any real copy of the two originals will do; the compact ones are not tracked.
 def _existing() -> tuple[Path, Path]:
     for params, pricing in ((PARAMS, PRICING), (PARAMS_BEAUTY, PRICING_BEAUTY)):
@@ -64,9 +65,15 @@ def _run_worker(worker: LoadWorker, timeout_ms: int = 15000) -> dict:
     loop = QEventLoop()
     out: dict = {}
 
-    worker.signals.finished.connect(lambda p: (out.update(payload=p, kind="finished"), loop.quit()))
-    worker.signals.failed.connect(lambda m: (out.update(message=m, kind="failed"), loop.quit()))
-    worker.signals.cancelled.connect(lambda: (out.update(kind="cancelled"), loop.quit()))
+    worker.signals.finished.connect(
+        lambda p: (out.update(payload=p, kind="finished"), loop.quit())
+    )
+    worker.signals.failed.connect(
+        lambda m: (out.update(message=m, kind="failed"), loop.quit())
+    )
+    worker.signals.cancelled.connect(
+        lambda: (out.update(kind="cancelled"), loop.quit())
+    )
 
     QTimer.singleShot(0, lambda: QThreadPool.globalInstance().start(worker))
     QTimer.singleShot(timeout_ms, loop.quit)
@@ -152,12 +159,16 @@ def test_worker_reads_the_custom_overlay(app, tmp_path):
     custom = tmp_path / "custom_model_metadata.json"
     custom.write_text(json.dumps({"m": {"pricing": {"input_cost_per_token": 1.0}}}))
     out = _run_worker(LoadWorker(params, pricing, custom))
-    assert out["payload"]["overlay"] == {"m": {"pricing": {"input_cost_per_token": 1.0}}}
+    assert out["payload"]["overlay"] == {
+        "m": {"pricing": {"input_cost_per_token": 1.0}}
+    }
 
 
 def test_worker_tolerates_a_missing_custom_overlay(app, tmp_path):
     """A chosen-but-absent custom file is not an error; you may have none yet."""
-    params, pricing = _existing() if (PARAMS.exists() or PARAMS_BEAUTY.exists()) else (None, None)
+    params, pricing = (
+        _existing() if (PARAMS.exists() or PARAMS_BEAUTY.exists()) else (None, None)
+    )
     if params is None:
         pytest.skip("no datasheet files present")
     out = _run_worker(LoadWorker(params, pricing, tmp_path / "nope.json"))
@@ -319,7 +330,10 @@ def test_full_load_populates_and_enables_merge(window):
     loop = QEventLoop()
     # Connect before starting: load_paths wires the worker straight away, so
     # replacing the handler afterwards would never be called.
-    window._on_loaded = lambda payload: (MainWindow._on_loaded(window, payload), loop.quit())
+    window._on_loaded = lambda payload: (
+        MainWindow._on_loaded(window, payload),
+        loop.quit(),
+    )
     window.load_paths(params, pricing, None)
     QTimer.singleShot(20000, loop.quit)
     loop.exec()

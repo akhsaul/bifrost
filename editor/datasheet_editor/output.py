@@ -58,14 +58,18 @@ class OutputConflict(Exception):
     def _describe(self) -> str:
         names = ", ".join(p.name for p in self.conflicts)
         targets = ", ".join(
-            f"{ORIGINAL_NAMES[key]} -> {self.numbered[key].name}" for key in sorted(self.numbered)
+            f"{ORIGINAL_NAMES[key]} -> {self.numbered[key].name}"
+            for key in sorted(self.numbered)
         )
         return f"{names} already exist in the output folder; or write {targets}"
 
 
 #: Reverse lookup for a nicer message, kept next to the conflict so the two
 #: filename lists cannot drift apart.
-ORIGINAL_NAMES = {PARAMETERS_FILENAME: PARAMETERS_FILENAME, PRICING_FILENAME: PRICING_FILENAME}
+ORIGINAL_NAMES = {
+    PARAMETERS_FILENAME: PARAMETERS_FILENAME,
+    PRICING_FILENAME: PRICING_FILENAME,
+}
 
 
 def numbered_name(name: str, number: int) -> str:
@@ -88,10 +92,14 @@ def _first_free_number(output_dir: Path, filenames: tuple[str, ...]) -> int:
     ``model_pricing.json`` is never offered.
     """
     for number in range(1, MAX_NUMBERED_SUFFIX + 1):
-        if not any((output_dir / numbered_name(name, number)).exists() for name in filenames):
+        if not any(
+            (output_dir / numbered_name(name, number)).exists() for name in filenames
+        ):
             return number
     raise OutputConflict(
-        conflicts=[output_dir / name for name in filenames if (output_dir / name).exists()],
+        conflicts=[
+            output_dir / name for name in filenames if (output_dir / name).exists()
+        ],
         numbered={},
     )
 

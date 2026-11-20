@@ -25,7 +25,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-FieldKind = Literal["bool", "int", "float", "string", "object", "array", "null", "unknown"]
+FieldKind = Literal[
+    "bool", "int", "float", "string", "object", "array", "null", "unknown"
+]
 
 #: Fields in the read-set that describe *identity or capability* rather than cost.
 #: Everything else the read-set knows about is treated as a cost/pricing field.
@@ -65,7 +67,9 @@ def _load_snapshot() -> dict[str, Any]:
             "regenerate with tools/gen_pricing_fields.py"
         ) from exc
     except json.JSONDecodeError as exc:  # pragma: no cover - packaging error
-        raise FieldSetUnavailable(f"pricing read-set snapshot is not valid JSON: {exc}") from exc
+        raise FieldSetUnavailable(
+            f"pricing read-set snapshot is not valid JSON: {exc}"
+        ) from exc
 
 
 @lru_cache(maxsize=1)

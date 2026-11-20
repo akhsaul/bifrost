@@ -46,8 +46,12 @@ def test_new_model_takes_its_provider_from_the_overlay():
     rows = build_rows(
         {},
         {},
-        {"acme/new-model": {"parameters": {"provider": "acme", "mode": "chat"},
-                            "pricing": {"provider": "acme", "mode": "chat"}}},
+        {
+            "acme/new-model": {
+                "parameters": {"provider": "acme", "mode": "chat"},
+                "pricing": {"provider": "acme", "mode": "chat"},
+            }
+        },
     )
     assert len(rows) == 1
     assert rows[0]["provider"] == "acme"

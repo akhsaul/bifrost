@@ -28,7 +28,12 @@ import re
 import sys
 from pathlib import Path
 
-from gen_pricing_fields import _FIELD_RE, _struct_body, display_path as _display_path, repo_root
+from gen_pricing_fields import (
+    _FIELD_RE,
+    _struct_body,
+    display_path as _display_path,
+    repo_root,
+)
 
 #: The struct ``model_parameters.json`` is parsed into.
 READ_SET_STRUCT = "ModelCapabilities"
@@ -150,8 +155,6 @@ def parse_struct(lines: list[str], name: str) -> dict[str, dict[str, str]]:
     return dict(sorted(fields.items()))
 
 
-
-
 def build(source: Path) -> dict[str, object]:
     lines = source.read_text(encoding="utf-8").split("\n")
     fields = parse_struct(lines, READ_SET_STRUCT)
@@ -174,9 +177,20 @@ def build(source: Path) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE, help="path to modelcapabilities.go")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="snapshot output path")
-    parser.add_argument("--check", action="store_true", help="verify the snapshot is current; do not write")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=DEFAULT_SOURCE,
+        help="path to modelcapabilities.go",
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_OUT, help="snapshot output path"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the snapshot is current; do not write",
+    )
     args = parser.parse_args(argv)
 
     if not args.source.exists():
@@ -191,7 +205,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: snapshot missing: {args.out}", file=sys.stderr)
             return 1
         if args.out.read_text(encoding="utf-8") != rendered:
-            print(f"error: {args.out} is stale; rerun tools/gen_param_fields.py", file=sys.stderr)
+            print(
+                f"error: {args.out} is stale; rerun tools/gen_param_fields.py",
+                file=sys.stderr,
+            )
             return 1
         print(f"ok: {args.out} is current ({payload['count']} fields)")
         return 0

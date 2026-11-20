@@ -33,6 +33,7 @@ from datasheet_editor.validate import (
 REPO = Path(__file__).resolve().parents[2]
 EDITOR = REPO / "editor"
 
+
 def _resolve(*names: str) -> Path:
     """First existing copy of a datasheet, searched in each of its locations.
 
@@ -46,6 +47,7 @@ def _resolve(*names: str) -> Path:
             if candidate.exists():
                 return candidate
     return EDITOR / names[0]
+
 
 PARAMS_PATH = _resolve("model_parameters.json", "model_parameters_beauty.json")
 PRICING_PATH = _resolve("model_pricing.json", "model_pricing_beauty.json")
@@ -158,7 +160,11 @@ def test_param_array_merges_by_id_preserving_order():
             ]
         }
     }
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "temperature", "default": 0.5}]}}}
+    overlay = {
+        "a": {
+            "parameters": {"model_parameters": [{"id": "temperature", "default": 0.5}]}
+        }
+    }
     res = merge(original, {}, overlay)
     got = res.parameters["a"]["model_parameters"]
     assert [p["id"] for p in got] == ["temperature", "max_tokens"]
@@ -168,7 +174,11 @@ def test_param_array_merges_by_id_preserving_order():
 
 def test_param_array_appends_new_ids_at_end():
     original = {"a": {"model_parameters": [{"id": "temperature", "default": 1}]}}
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "brandNew", "type": "number"}]}}}
+    overlay = {
+        "a": {
+            "parameters": {"model_parameters": [{"id": "brandNew", "type": "number"}]}
+        }
+    }
     res = merge(original, {}, overlay)
     got = res.parameters["a"]["model_parameters"]
     assert [p["id"] for p in got] == ["temperature", "brandNew"]
@@ -176,7 +186,9 @@ def test_param_array_appends_new_ids_at_end():
 
 def test_param_array_replace_mode():
     original = {"a": {"model_parameters": [{"id": "temperature", "default": 1}]}}
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "only", "type": "text"}]}}}
+    overlay = {
+        "a": {"parameters": {"model_parameters": [{"id": "only", "type": "text"}]}}
+    }
     res = merge(original, {}, overlay, param_array_mode=ParamArrayMode.REPLACE)
     assert res.parameters["a"]["model_parameters"] == [{"id": "only", "type": "text"}]
 
@@ -188,8 +200,16 @@ def test_param_array_override_is_reported_as_a_change():
     against the same (already-mutated) dicts and so reported no change at all --
     making a real override invisible in the merge preview.
     """
-    original = {"a": {"model_parameters": [{"id": "temperature", "default": 1, "label": "Temp"}]}}
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "temperature", "default": 0.3}]}}}
+    original = {
+        "a": {
+            "model_parameters": [{"id": "temperature", "default": 1, "label": "Temp"}]
+        }
+    }
+    overlay = {
+        "a": {
+            "parameters": {"model_parameters": [{"id": "temperature", "default": 0.3}]}
+        }
+    }
     res = merge(original, {}, overlay)
 
     assert res.parameters["a"]["model_parameters"][0]["default"] == 0.3
@@ -203,7 +223,11 @@ def test_param_array_override_is_reported_as_a_change():
 
 def test_param_array_new_id_is_reported_as_a_change():
     original = {"a": {"model_parameters": [{"id": "temperature", "default": 1}]}}
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "brandNew", "type": "number"}]}}}
+    overlay = {
+        "a": {
+            "parameters": {"model_parameters": [{"id": "brandNew", "type": "number"}]}
+        }
+    }
     res = merge(original, {}, overlay)
     assert [c.path for c in res.changes] == ["model_parameters[id=brandNew].*"]
     assert res.changes[0].kind == "added"
@@ -212,13 +236,25 @@ def test_param_array_new_id_is_reported_as_a_change():
 def test_param_array_merge_does_not_mutate_the_original():
     original = {"a": {"model_parameters": [{"id": "temperature", "default": 1}]}}
     snapshot = json.dumps(original, sort_keys=True)
-    merge(original, {}, {"a": {"parameters": {"model_parameters": [{"id": "temperature", "default": 0.3}]}}})
+    merge(
+        original,
+        {},
+        {
+            "a": {
+                "parameters": {
+                    "model_parameters": [{"id": "temperature", "default": 0.3}]
+                }
+            }
+        },
+    )
     assert json.dumps(original, sort_keys=True) == snapshot
 
 
 def test_param_array_noop_reports_nothing():
     original = {"a": {"model_parameters": [{"id": "temperature", "default": 1}]}}
-    overlay = {"a": {"parameters": {"model_parameters": [{"id": "temperature", "default": 1}]}}}
+    overlay = {
+        "a": {"parameters": {"model_parameters": [{"id": "temperature", "default": 1}]}}
+    }
     res = merge(original, {}, overlay)
     assert [c.path for c in res.changes] == []
 
@@ -298,7 +334,12 @@ def real_datasets():
 @requires_files
 def test_real_params_has_no_cost_fields(real_datasets):
     params, _ = real_datasets
-    offenders = [n for e in params.data.values() for n in e if looks_like_cost(n) and is_cost_field(n)]
+    offenders = [
+        n
+        for e in params.data.values()
+        for n in e
+        if looks_like_cost(n) and is_cost_field(n)
+    ]
     assert offenders == []
 
 
@@ -349,7 +390,9 @@ def test_unknown_mode_is_a_warning():
 
 
 def test_duplicate_param_ids_rejected():
-    report = validate_entry("m", {"model_parameters": [{"id": "a"}, {"id": "a"}]}, section="parameters")
+    report = validate_entry(
+        "m", {"model_parameters": [{"id": "a"}, {"id": "a"}]}, section="parameters"
+    )
     assert any("duplicate" in f.message for f in report.errors())
 
 

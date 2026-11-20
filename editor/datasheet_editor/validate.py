@@ -50,7 +50,9 @@ class Finding:
 class ValidationReport:
     findings: list[Finding] = field(default_factory=list)
 
-    def add(self, severity: Severity, model: str, field_name: str, message: str) -> None:
+    def add(
+        self, severity: Severity, model: str, field_name: str, message: str
+    ) -> None:
         self.findings.append(Finding(severity, model, field_name, message))
 
     def extend(self, other: ValidationReport) -> None:
@@ -80,7 +82,9 @@ class ValidationReport:
         if not self.findings:
             return "no findings"
         order = {"error": 0, "warning": 1, "info": 2}
-        rows = sorted(self.findings, key=lambda f: (order[f.severity], f.model, f.field_name))
+        rows = sorted(
+            self.findings, key=lambda f: (order[f.severity], f.model, f.field_name)
+        )
         shown = rows if limit is None else rows[:limit]
         text = "\n".join(str(f) for f in shown)
         if limit is not None and len(rows) > limit:
@@ -88,14 +92,18 @@ class ValidationReport:
         return text
 
 
-def validate_entry(model: str, entry: dict[str, Any], *, section: str) -> ValidationReport:
+def validate_entry(
+    model: str, entry: dict[str, Any], *, section: str
+) -> ValidationReport:
     """Type-check one model entry's fields."""
     report = ValidationReport()
 
     mode = entry.get("mode")
     if mode is not None:
         if not isinstance(mode, str):
-            report.add("error", model, "mode", f"must be a string, got {value_kind(mode)}")
+            report.add(
+                "error", model, "mode", f"must be a string, got {value_kind(mode)}"
+            )
         elif mode not in KNOWN_MODES:
             report.add("warning", model, "mode", f"unknown mode {mode!r}")
 
@@ -104,17 +112,31 @@ def validate_entry(model: str, entry: dict[str, Any], *, section: str) -> Valida
 
         if name in _INT_FIELDS and kind not in {"int", "null"}:
             report.add("warning", model, name, f"expected an integer, got {kind}")
-        elif name in _INT_FIELDS and isinstance(value, int) and not isinstance(value, bool) and value < 0:
+        elif (
+            name in _INT_FIELDS
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and value < 0
+        ):
             report.add("error", model, name, "must not be negative")
 
         if _is_cost_name(name) and kind not in {"float", "int", "null", "object"}:
             report.add("error", model, name, f"cost field must be a number, got {kind}")
-        elif _is_cost_name(name) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        elif (
+            _is_cost_name(name)
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ):
             if value < 0:
                 report.add("error", model, name, "cost must not be negative")
 
         if name.startswith(_BOOL_PREFIX) and kind not in {"bool", "null"}:
-            report.add("warning", model, name, f"capability flag should be a boolean, got {kind}")
+            report.add(
+                "warning",
+                model,
+                name,
+                f"capability flag should be a boolean, got {kind}",
+            )
 
         if section == "parameters" and looks_like_cost(name) and is_cost_field(name):
             report.add("error", model, name, "cost field in the parameters dataset")
@@ -136,14 +158,21 @@ def _validate_param_array(model: str, value: Any) -> ValidationReport:
     if value is None:
         return report
     if not isinstance(value, list):
-        report.add("error", model, "model_parameters", f"expected an array, got {value_kind(value)}")
+        report.add(
+            "error",
+            model,
+            "model_parameters",
+            f"expected an array, got {value_kind(value)}",
+        )
         return report
 
     seen: set[str] = set()
     for i, item in enumerate(value):
         where = f"model_parameters[{i}]"
         if not isinstance(item, dict):
-            report.add("error", model, where, f"expected an object, got {value_kind(item)}")
+            report.add(
+                "error", model, where, f"expected an object, got {value_kind(item)}"
+            )
             continue
         item_id = item.get("id")
         if not isinstance(item_id, str):
@@ -155,9 +184,19 @@ def _validate_param_array(model: str, value: Any) -> ValidationReport:
 
         ptype = item.get("type")
         if ptype is not None and not isinstance(ptype, str):
-            report.add("error", model, f"{where}.type", f"must be a string, got {value_kind(ptype)}")
+            report.add(
+                "error",
+                model,
+                f"{where}.type",
+                f"must be a string, got {value_kind(ptype)}",
+            )
         elif isinstance(ptype, str) and ptype not in KNOWN_PARAM_TYPES:
-            report.add("warning", model, f"{where}.type", f"unrecognized parameter type {ptype!r}")
+            report.add(
+                "warning",
+                model,
+                f"{where}.type",
+                f"unrecognized parameter type {ptype!r}",
+            )
 
     return report
 
@@ -186,19 +225,31 @@ def validate_overlay(
 
         if "parameters" in sections or "pricing" in sections:
             if model not in parameters and model not in pricing:
-                report.add("warning", model, "", "new model: present in neither original")
+                report.add(
+                    "warning", model, "", "new model: present in neither original"
+                )
 
         params_section = sections.get("parameters")
         if isinstance(params_section, dict):
             report.extend(validate_entry(model, params_section, section="parameters"))
         elif params_section is not None:
-            report.add("error", model, "parameters", f"must be an object, got {value_kind(params_section)}")
+            report.add(
+                "error",
+                model,
+                "parameters",
+                f"must be an object, got {value_kind(params_section)}",
+            )
 
         pricing_section = sections.get("pricing")
         if isinstance(pricing_section, dict):
             report.extend(validate_entry(model, pricing_section, section="pricing"))
         elif pricing_section is not None:
-            report.add("error", model, "pricing", f"must be an object, got {value_kind(pricing_section)}")
+            report.add(
+                "error",
+                model,
+                "pricing",
+                f"must be an object, got {value_kind(pricing_section)}",
+            )
 
     return report
 
@@ -228,7 +279,14 @@ def find_cross_file_conflicts(
             if name == "model_parameters":
                 continue
             if a[name] != b[name]:
-                conflicts.append({"model": model, "field": name, "parameters": a[name], "pricing": b[name]})
+                conflicts.append(
+                    {
+                        "model": model,
+                        "field": name,
+                        "parameters": a[name],
+                        "pricing": b[name],
+                    }
+                )
     return conflicts
 
 
@@ -256,7 +314,9 @@ def format_conflicts(conflicts: list[dict[str, Any]], limit: int = 50) -> str:
         return "no cross-file disagreements"
     lines = [f"{len(conflicts)} field(s) disagree between the two datasheets:"]
     for c in conflicts[:limit]:
-        lines.append(f"  {c['model']}.{c['field']}: parameters={c['parameters']!r} pricing={c['pricing']!r}")
+        lines.append(
+            f"  {c['model']}.{c['field']}: parameters={c['parameters']!r} pricing={c['pricing']!r}"
+        )
     if len(conflicts) > limit:
         lines.append(f"  ... and {len(conflicts) - limit} more")
     return "\n".join(lines)

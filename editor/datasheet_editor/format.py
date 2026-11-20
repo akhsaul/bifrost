@@ -33,9 +33,9 @@ from typing import Any
 #: This is checked BEFORE the per-unit list, because ``per_image_token`` also
 #: contains ``per_image`` and would otherwise be misread as a per-image price.
 _TOKEN_COST_RE = re.compile(
-    r"cost_per_token"          # input_cost_per_token, ..._above_272k_tokens, _priority
-    r"|token_cost"             # cache_read_input_token_cost, ..._batches, _1hr
-    r"|dbu_cost"               # cache_read_input_token_dbu_cost (Bedrock DBU)
+    r"cost_per_token"  # input_cost_per_token, ..._above_272k_tokens, _priority
+    r"|token_cost"  # cache_read_input_token_cost, ..._batches, _1hr
+    r"|dbu_cost"  # cache_read_input_token_dbu_cost (Bedrock DBU)
     r"|per_(?:audio|image|video|reasoning)_token"  # per token of that modality
 )
 

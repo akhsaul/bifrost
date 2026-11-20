@@ -51,8 +51,10 @@ def rows():
             },
         },
         {"gpt-4o": {"provider": "openai", "input_cost_per_token": 1.0}},
-        {"gpt-4o": {"pricing": {"input_cost_per_token": 2.0}},
-         "new-model": {"parameters": {"provider": "custom"}}},
+        {
+            "gpt-4o": {"pricing": {"input_cost_per_token": 2.0}},
+            "new-model": {"parameters": {"provider": "custom"}},
+        },
         {"gpt-4o": ["input_cost_per_token"]},
     )
 
@@ -139,7 +141,8 @@ def test_conflict_badge_wins_over_overridden(app, rows):
     model = ModelListModel()
     model.set_rows(rows)
     labels = {
-        model.row(i)["id"]: model.data(model.index(i, 4), Qt.DisplayRole) for i in range(model.rowCount())
+        model.row(i)["id"]: model.data(model.index(i, 4), Qt.DisplayRole)
+        for i in range(model.rowCount())
     }
     # gpt-4o is both overridden and in conflict; the disagreement is the more
     # actionable signal, so it is what the badge shows.
@@ -148,7 +151,9 @@ def test_conflict_badge_wins_over_overridden(app, rows):
 
 def test_param_descriptor_model(app):
     model = ParamDescriptorModel()
-    model.set_items([{"id": "temperature", "type": "number", "default": 1, "range": {"max": 2}}])
+    model.set_items(
+        [{"id": "temperature", "type": "number", "default": 1, "range": {"max": 2}}]
+    )
     assert model.rowCount() == 1
     assert model.data(model.index(0, 0)) == "temperature"
     assert model.data(model.index(0, 3)) == "1"

@@ -132,7 +132,9 @@ def test_field_go_reads_from_pricing_is_flagged_as_such():
     Editing it in the parameters section is accepted by the merge and then has no
     effect, which is exactly the confusion this classification exists to prevent.
     """
-    cat = build_catalog(_dataset(max_input_tokens=1000), {"m": {"max_input_tokens": 1000}})
+    cat = build_catalog(
+        _dataset(max_input_tokens=1000), {"m": {"max_input_tokens": 1000}}
+    )
     info = cat.field("max_input_tokens")
     assert info.read_from == "pricing"
     assert "model_pricing.json" in info.read_sentence()
@@ -146,7 +148,9 @@ def test_field_no_go_struct_declares_is_flagged_as_unread():
 
 
 def test_pricing_source_never_reports_the_parameters_file():
-    cat = build_catalog({"m": {"mode": "chat"}}, {"m": {"mode": "chat"}}, source="pricing")
+    cat = build_catalog(
+        {"m": {"mode": "chat"}}, {"m": {"mode": "chat"}}, source="pricing"
+    )
     assert cat.field("mode").read_from == "pricing"
 
 
@@ -157,7 +161,9 @@ def test_pricing_source_never_reports_the_parameters_file():
 
 def test_closed_string_vocabulary_becomes_an_enum():
     cat = build_catalog(_dataset(service_tiers=["priority"]))
-    cat.fields["service_tiers"].__class__  # dataclass is frozen; build with real data instead
+    cat.fields[
+        "service_tiers"
+    ].__class__  # dataclass is frozen; build with real data instead
     real = build_catalog(
         {"m": {"service_tiers": ["priority", "flex"]}},
         {"m": {"service_tiers": ["priority"]}},
@@ -183,7 +189,9 @@ def test_unread_field_does_not_get_an_enum_even_when_small():
 
 
 def test_enum_is_reported_in_the_summary():
-    cat = build_catalog(_dataset(service_tiers=["priority"]), {"m": {"service_tiers": ["priority"]}})
+    cat = build_catalog(
+        _dataset(service_tiers=["priority"]), {"m": {"service_tiers": ["priority"]}}
+    )
     assert "tick the values that apply" in cat.field("service_tiers").summary()
 
 
@@ -201,7 +209,9 @@ def test_presence_and_total_are_reported():
 
 
 def test_numeric_bounds_span_every_model():
-    cat = build_catalog({"a": {"max_tokens": 10}, "b": {"max_tokens": 999}, "c": {"max_tokens": 50}})
+    cat = build_catalog(
+        {"a": {"max_tokens": 10}, "b": {"max_tokens": 999}, "c": {"max_tokens": 50}}
+    )
     info = cat.field("max_tokens")
     assert (info.minimum, info.maximum) == (10.0, 999.0)
     assert "10" in info.summary()
@@ -216,8 +226,13 @@ def test_bounds_avoid_exponent_notation():
 
 
 def test_bool_distribution_is_described():
-    cat = build_catalog({"a": {"supports_vision": True}, "b": {"supports_vision": True},
-                         "c": {"supports_vision": False}})
+    cat = build_catalog(
+        {
+            "a": {"supports_vision": True},
+            "b": {"supports_vision": True},
+            "c": {"supports_vision": False},
+        }
+    )
     assert "true on 2" in cat.field("supports_vision").description
     assert "false on 1" in cat.field("supports_vision").description
 
@@ -254,10 +269,20 @@ def test_descriptor_merges_across_models():
 
 def test_descriptor_option_values_are_unioned():
     data = {
-        "a": {"model_parameters": [_descriptor(id="reasoning_effort", type="select",
-                                                options=[{"value": "low"}])]},
-        "b": {"model_parameters": [_descriptor(id="reasoning_effort", type="select",
-                                                options=[{"value": "high"}])]},
+        "a": {
+            "model_parameters": [
+                _descriptor(
+                    id="reasoning_effort", type="select", options=[{"value": "low"}]
+                )
+            ]
+        },
+        "b": {
+            "model_parameters": [
+                _descriptor(
+                    id="reasoning_effort", type="select", options=[{"value": "high"}]
+                )
+            ]
+        },
     }
     info = build_catalog(data).descriptor("reasoning_effort")
     assert info.enum_values == ("high", "low")
@@ -266,10 +291,16 @@ def test_descriptor_option_values_are_unioned():
 def test_descriptor_range_is_unioned_not_averaged():
     """The widest range any model declares is the useful bound to show."""
     data = {
-        "a": {"model_parameters": [_descriptor(id="temperature", type="number",
-                                                range={"min": 0, "max": 1})]},
-        "b": {"model_parameters": [_descriptor(id="temperature", type="number",
-                                                range={"min": 0, "max": 2})]},
+        "a": {
+            "model_parameters": [
+                _descriptor(id="temperature", type="number", range={"min": 0, "max": 1})
+            ]
+        },
+        "b": {
+            "model_parameters": [
+                _descriptor(id="temperature", type="number", range={"min": 0, "max": 2})
+            ]
+        },
     }
     info = build_catalog(data).descriptor("temperature")
     assert (info.minimum, info.maximum) == (0.0, 2.0)
@@ -281,7 +312,9 @@ def test_descriptor_type_disagreement_is_reported():
         "a": {"model_parameters": [_descriptor(type="boolean")]},
         "b": {"model_parameters": [_descriptor(type="number")]},
     }
-    assert "disagree on its type" in " ".join(build_catalog(data).descriptor("p").conflicts)
+    assert "disagree on its type" in " ".join(
+        build_catalog(data).descriptor("p").conflicts
+    )
 
 
 def test_descriptor_type_with_a_clear_majority_is_not_flagged():
@@ -321,9 +354,17 @@ def test_descriptor_default_is_kept_when_unanimous():
 
 def test_descriptor_element_bounds_are_separate_from_value_range():
     """For ``stop`` the two are "1 to 4 entries", not "values between 1 and 4"."""
-    data = {"a": {"model_parameters": [_descriptor(id="stop", type="array",
-                                                    array={"type": "text", "minElements": 1,
-                                                           "maxElements": 4})]}}
+    data = {
+        "a": {
+            "model_parameters": [
+                _descriptor(
+                    id="stop",
+                    type="array",
+                    array={"type": "text", "minElements": 1, "maxElements": 4},
+                )
+            ]
+        }
+    }
     info = build_catalog(data).descriptor("stop")
     assert (info.minimum, info.maximum) == (None, None)
     assert (info.min_elements, info.max_elements) == (1, 4)
@@ -332,19 +373,23 @@ def test_descriptor_element_bounds_are_separate_from_value_range():
 
 def test_descriptors_are_not_built_for_the_pricing_source():
     """model_parameters is not part of the pricing entry at all."""
-    catalog = build_catalog({"m": {"model_parameters": [_descriptor()]}}, source="pricing")
+    catalog = build_catalog(
+        {"m": {"model_parameters": [_descriptor()]}}, source="pricing"
+    )
     assert catalog.descriptors == {}
 
 
 def test_editor_kind_maps_playground_types():
     data = {
-        "a": {"model_parameters": [
-            _descriptor(id="b", type="boolean"),
-            _descriptor(id="n", type="number"),
-            _descriptor(id="t", type="text"),
-            _descriptor(id="s", type="select", options=[{"value": "x"}]),
-            _descriptor(id="a", type="array"),
-        ]}
+        "a": {
+            "model_parameters": [
+                _descriptor(id="b", type="boolean"),
+                _descriptor(id="n", type="number"),
+                _descriptor(id="t", type="text"),
+                _descriptor(id="s", type="select", options=[{"value": "x"}]),
+                _descriptor(id="a", type="array"),
+            ]
+        }
     }
     cat = build_catalog(data)
     assert cat.descriptor("b").editor_kind() == "bool"

@@ -166,7 +166,9 @@ class LoadWorker(QRunnable):
             # instant instead of freezing the window at the moment the user is
             # trying to read a description.
             param_catalog = build_catalog(params.data, pricing.data)
-            pricing_catalog = build_catalog(pricing.data, pricing.data, source="pricing")
+            pricing_catalog = build_catalog(
+                pricing.data, pricing.data, source="pricing"
+            )
             if self._cancelled():
                 self._abort()
                 return
@@ -278,31 +280,46 @@ class SaveWorker(QRunnable):
                 if name not in self._paths:
                     continue
                 target = self._paths[name]
-                payload = (self._result.parameters if name == PARAMETERS_FILENAME
-                           else self._result.pricing)
-                write_json_atomic(payload, target, indent=self._indent,
-                                  sort_keys=self._sort_keys)
+                payload = (
+                    self._result.parameters
+                    if name == PARAMETERS_FILENAME
+                    else self._result.pricing
+                )
+                write_json_atomic(
+                    payload, target, indent=self._indent, sort_keys=self._sort_keys
+                )
             problems: list[str] = []
             for name in OUTPUT_FILENAMES:
                 if name not in self._paths:
                     continue
                 path = self._paths[name]
-                expected = (self._result.parameters if name == PARAMETERS_FILENAME
-                            else self._result.pricing)
+                expected = (
+                    self._result.parameters
+                    if name == PARAMETERS_FILENAME
+                    else self._result.pricing
+                )
                 try:
                     actual = load_dataset(path).data
                 except Exception as exc:
                     problems.append(f"{name} could not be re-read: {exc}")
                     continue
                 if len(actual) != len(expected):
-                    problems.append(f"{name}: wrote {len(actual)} models, expected {len(expected)}")
+                    problems.append(
+                        f"{name}: wrote {len(actual)} models, expected {len(expected)}"
+                    )
             _emit(
                 self.signals.finished,
                 {
-                    "parameters": (str(self._paths[PARAMETERS_FILENAME])
-                                   if PARAMETERS_FILENAME in self._paths else None),
-                    "pricing": (str(self._paths[PRICING_FILENAME])
-                                if PRICING_FILENAME in self._paths else None),
+                    "parameters": (
+                        str(self._paths[PARAMETERS_FILENAME])
+                        if PARAMETERS_FILENAME in self._paths
+                        else None
+                    ),
+                    "pricing": (
+                        str(self._paths[PRICING_FILENAME])
+                        if PRICING_FILENAME in self._paths
+                        else None
+                    ),
                     "problems": problems,
                 },
             )
@@ -339,8 +356,12 @@ class SaveCustomWorker(QRunnable):
     @Slot()
     def run(self) -> None:
         try:
-            write_json_atomic(self._overlay, self._path, indent=self._indent,
-                              sort_keys=self._sort_keys)
+            write_json_atomic(
+                self._overlay,
+                self._path,
+                indent=self._indent,
+                sort_keys=self._sort_keys,
+            )
             _emit(
                 self.signals.finished,
                 {"custom": str(self._path), "problems": []},

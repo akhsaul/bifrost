@@ -20,9 +20,8 @@ custom_model_metadata.json      ┘                out/model_pricing.json
 ## Install
 
 ```bash
-python3 -m venv --system-site-packages .venv
-.venv/bin/pip install pytest            # tests
-.venv/bin/pip install PySide6           # only for the GUI
+uv sync --all-extras # include dev dependencies
+uv sync --extra gui # not include dev but has gui
 ```
 
 The merge engine and CLI need nothing beyond the standard library.
@@ -30,7 +29,7 @@ The merge engine and CLI need nothing beyond the standard library.
 ## CLI
 
 ```bash
-.venv/bin/python -m datasheet_editor merge \
+uv run python -m datasheet_editor merge \
   --original-parameters model_parameters.json \
   --original-pricing    model_pricing.json \
   --custom              custom_model_metadata.json \
@@ -95,7 +94,7 @@ name is already taken in `--output` (retry with `--overwrite` or `--add-number`)
 ### Importing Zed models
 
 ```bash
-.venv/bin/python -m datasheet_editor import-zed \
+uv run python -m datasheet_editor import-zed \
   --zed-models path/to/zed-models.json \
   --custom custom_model_metadata.json
 ```
@@ -123,7 +122,7 @@ overwrite checkbox → apply, then Save To… (Save Custom) as usual).
 ### Importing Opencode models
 
 ```bash
-.venv/bin/python -m datasheet_editor import-opencode \
+uv run python -m datasheet_editor import-opencode \
   --opencode-models path/to/opencode-zen-models.json \
   --custom custom_model_metadata.json
 ```
@@ -165,7 +164,7 @@ overwrite checkbox and tier-drop warnings → apply, then Save To… (Save Custo
 ### Importing Antigravity models
 
 ```bash
-.venv/bin/python -m datasheet_editor import-antigravity \
+uv run python -m datasheet_editor import-antigravity \
   --agy-models path/to/agy-models.json \
   --custom custom_model_metadata.json
 ```
@@ -373,7 +372,7 @@ picking a winner.
 ## GUI
 
 ```bash
-.venv/bin/python -m datasheet_editor gui \
+uv run python -m datasheet_editor gui \
   --original-parameters model_parameters.json \
   --original-pricing    model_pricing.json \
   --custom              custom_model_metadata.json

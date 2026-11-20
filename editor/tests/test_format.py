@@ -134,7 +134,9 @@ def test_format_value_truncates_with_an_ellipsis():
 
 
 def test_format_value_uses_readable_form_for_floats():
-    assert format_value(3e-06, "input_cost_per_token") == "0.000003 (~$3.00 per 1M tokens)"
+    assert (
+        format_value(3e-06, "input_cost_per_token") == "0.000003 (~$3.00 per 1M tokens)"
+    )
 
 
 _EDITOR = Path(__file__).resolve().parents[1]

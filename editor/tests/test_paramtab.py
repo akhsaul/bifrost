@@ -32,11 +32,20 @@ PARAMS = {
         "mode": "chat",
         "max_output_tokens": 1000000,
         "model_parameters": [
-            {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2},
-             "label": "Temperature", "default": 1,
-             "helpText": "What sampling temperature to use."},
-            {"id": "max_output_tokens", "type": "number", "default": 8192,
-             "label": "Max Tokens"},
+            {
+                "id": "temperature",
+                "type": "number",
+                "range": {"min": 0, "max": 2},
+                "label": "Temperature",
+                "default": 1,
+                "helpText": "What sampling temperature to use.",
+            },
+            {
+                "id": "max_output_tokens",
+                "type": "number",
+                "default": 8192,
+                "label": "Max Tokens",
+            },
         ],
     },
     "bare": {"mode": "chat"},
@@ -51,7 +60,9 @@ def app():
 
 @pytest.fixture
 def window(app, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
     w = MainWindow()
     w.parameters = PARAMS
     w.pricing = PRICING
@@ -76,7 +87,10 @@ def test_there_are_four_tabs(window):
 def test_the_tab_order_is_parameters_pricing_conflicts_model_parameters(window):
     titles = [window.tabs.tabText(i) for i in range(window.tabs.count())]
     assert [t.split(" (")[0] for t in titles] == [
-        "Parameters", "Pricing", "Conflicts", "model_parameters"
+        "Parameters",
+        "Pricing",
+        "Conflicts",
+        "model_parameters",
     ]
 
 
@@ -105,13 +119,20 @@ def test_the_table_starts_with_nothing_selected(window):
 
 def test_a_read_only_column_still_cannot_be_edited(window):
     row = window.param_model.row_for("temperature")
-    assert window.param_model.setData(window.param_model.index(row, 2), "boolean", Qt.EditRole) is False
+    assert (
+        window.param_model.setData(
+            window.param_model.index(row, 2), "boolean", Qt.EditRole
+        )
+        is False
+    )
 
 
 def test_the_parameters_form_does_not_show_the_descriptor_array(window):
     """model_parameters is skipped there; it has its own tab now."""
     window._rebuild_field_panes(MID)
-    names = [window.params_form.itemAt(i).widget() for i in range(window.params_form.count())]
+    names = [
+        window.params_form.itemAt(i).widget() for i in range(window.params_form.count())
+    ]
     assert not any(getattr(w, "name", None) == "model_parameters" for w in names)
 
 
@@ -138,8 +159,9 @@ def test_label_and_default_are_editable(app, column, key):
 )
 def test_the_other_columns_are_read_only(app, column, why):
     model = ParamDescriptorModel()
-    model.set_items([{"id": "p", "label": "P", "type": "number", "default": 1,
-                      "range": {"min": 0}}])
+    model.set_items(
+        [{"id": "p", "label": "P", "type": "number", "default": 1, "range": {"min": 0}}]
+    )
     assert not model.flags(model.index(0, column)) & Qt.ItemIsEditable, why
     assert model.setData(model.index(0, column), "anything", Qt.EditRole) is False
 

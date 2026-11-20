@@ -81,9 +81,13 @@ class ModelListModel(QAbstractTableModel):
         self._provider_counts = {}
         for row in rows:
             if row["provider"]:
-                self._provider_counts[row["provider"]] = self._provider_counts.get(row["provider"], 0) + 1
+                self._provider_counts[row["provider"]] = (
+                    self._provider_counts.get(row["provider"], 0) + 1
+                )
             if row["mode"]:
-                self._mode_counts[row["mode"]] = self._mode_counts.get(row["mode"], 0) + 1
+                self._mode_counts[row["mode"]] = (
+                    self._mode_counts.get(row["mode"], 0) + 1
+                )
         self.endResetModel()
 
     # -- accessors -------------------------------------------------------- #
@@ -122,7 +126,9 @@ class ModelListModel(QAbstractTableModel):
             return 0
         return COLUMN_COUNT
 
-    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole) -> Any:  # noqa: N802
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole
+    ) -> Any:  # noqa: N802
         if role == Qt.DisplayRole and orientation == Qt.Horizontal:
             return COLUMN_HEADERS[section]
         return None
@@ -261,13 +267,17 @@ class ModelFilterProxy(QSortFilterProxyModel):
 
     @property
     def active(self) -> bool:
-        return bool(self._needle or self._provider_needle or self._providers or self._modes)
+        return bool(
+            self._needle or self._provider_needle or self._providers or self._modes
+        )
 
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:  # noqa: N802
         # With nothing filtered, accept without touching the row. This is the
         # initial-load path, and every row lookup here is a Python call across the
         # Qt/C++ boundary -- 12,595 of them measurably slow the first paint.
-        if not (self._needle or self._provider_needle or self._providers or self._modes):
+        if not (
+            self._needle or self._provider_needle or self._providers or self._modes
+        ):
             return True
 
         model = self.sourceModel()
@@ -281,7 +291,10 @@ class ModelFilterProxy(QSortFilterProxyModel):
             return False
         if self._modes and row.get("mode") not in self._modes:
             return False
-        if self._provider_needle and self._provider_needle not in row.get("provider", "").casefold():
+        if (
+            self._provider_needle
+            and self._provider_needle not in row.get("provider", "").casefold()
+        ):
             return False
         if self._needle and self._needle not in row.get("search_blob", ""):
             return False
@@ -325,12 +338,12 @@ class ParamDescriptorModel(QAbstractTableModel):
     #: Column -> why it is read-only, shown as a header tooltip.
     COLUMN_NOTES = {
         COL_ID: "Read-only. This is the key descriptors are matched on; renaming one "
-                "is really a delete plus an add.",
+        "is really a delete plus an add.",
         COL_TYPE: "Read-only. Selects which control the playground renders and is only "
-                  "coherent together with the keys it implies (options, range, array), "
-                  "which this table does not edit.",
+        "coherent together with the keys it implies (options, range, array), "
+        "which this table does not edit.",
         COL_RANGE: "Read-only. A nested object; edit it through Add Parameter Field… so "
-                   "the shape is checked.",
+        "the shape is checked.",
     }
 
     def __init__(
@@ -371,7 +384,9 @@ class ParamDescriptorModel(QAbstractTableModel):
             return 0
         return len(self.HEADERS)
 
-    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole) -> Any:  # noqa: N802
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole
+    ) -> Any:  # noqa: N802
         if orientation != Qt.Horizontal:
             return None
         if role == Qt.DisplayRole:
@@ -476,7 +491,9 @@ class ChangeListModel(QAbstractTableModel):
             return 0
         return len(self.HEADERS)
 
-    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole) -> Any:  # noqa: N802
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole
+    ) -> Any:  # noqa: N802
         if role == Qt.DisplayRole and orientation == Qt.Horizontal:
             return self.HEADERS[section]
         return None
@@ -534,7 +551,12 @@ def build_rows(
         overlay_pricing = sections.get("pricing") or {}
 
         def pick(key: str) -> str:
-            for source in (overlay_params, overlay_pricing, params_entry, pricing_entry):
+            for source in (
+                overlay_params,
+                overlay_pricing,
+                params_entry,
+                pricing_entry,
+            ):
                 value = source.get(key)
                 if isinstance(value, str) and value:
                     return value

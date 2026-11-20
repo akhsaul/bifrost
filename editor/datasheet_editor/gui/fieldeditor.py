@@ -91,7 +91,9 @@ class FieldRow(QWidget):
         if classification != "unknown":
             fg, bg = _BADGE_COLORS[classification]
             badge = QLabel(classification)
-            badge.setStyleSheet(f"color:{fg};background:{bg};border-radius:3px;padding:1px 5px;font-size:10px;")
+            badge.setStyleSheet(
+                f"color:{fg};background:{bg};border-radius:3px;padding:1px 5px;font-size:10px;"
+            )
             badge.setToolTip(_badge_tooltip(name, section))
             layout.addWidget(badge)
 
@@ -226,8 +228,12 @@ class FieldRow(QWidget):
         elif isinstance(self.editor, QComboBox):
             self.editor.setCurrentText(str(self._baseline))
         elif isinstance(self.editor, QLineEdit):
-            self.editor.setText(_format_number(self._baseline) if isinstance(self._baseline, (int, float))
-                                and not isinstance(self._baseline, bool) else str(self._baseline))
+            self.editor.setText(
+                _format_number(self._baseline)
+                if isinstance(self._baseline, (int, float))
+                and not isinstance(self._baseline, bool)
+                else str(self._baseline)
+            )
         self.editor.blockSignals(False)
         self._on_revert(self.name)
 
@@ -290,7 +296,11 @@ def _parse_number(text: str, kind: str) -> int | float | None:
         if kind == "int":
             return int(text)
         value = float(text)
-        return int(value) if value.is_integer() and "." not in text and "e" not in text.lower() else value
+        return (
+            int(value)
+            if value.is_integer() and "." not in text and "e" not in text.lower()
+            else value
+        )
     except ValueError:
         return None
 
@@ -301,9 +311,13 @@ def _badge_tooltip(name: str, section: str) -> str:
     if name == PARAMS_ARRAY_FIELD:
         return "Parameter-form descriptors; merged into model_parameters.json by id"
     if is_pricing_read(name):
-        return "Bifrost reads this field off datasheet.Entry (cost or capability lookup)"
-    return ("Bifrost's datasheet.Entry does not declare this field, so Go drops it on load. "
-            "It is preserved in the merged file but has no effect until a Go field is added.")
+        return (
+            "Bifrost reads this field off datasheet.Entry (cost or capability lookup)"
+        )
+    return (
+        "Bifrost's datasheet.Entry does not declare this field, so Go drops it on load. "
+        "It is preserved in the merged file but has no effect until a Go field is added."
+    )
 
 
 from PySide6.QtGui import QDoubleValidator, QIntValidator, QValidator  # noqa: E402
@@ -329,7 +343,11 @@ class _NumberValidator(QValidator):
 
     def validate(self, text: str, pos: int):  # noqa: ANN001, ANN201
         state = self._delegate.validate(text, pos)
-        return (QValidator.Intermediate, text, pos) if state[0] == QValidator.Intermediate else state
+        return (
+            (QValidator.Intermediate, text, pos)
+            if state[0] == QValidator.Intermediate
+            else state
+        )
 
     def fixup(self, text: str) -> str:  # noqa: ANN201
         return self._delegate.fixup(text)

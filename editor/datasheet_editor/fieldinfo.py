@@ -73,7 +73,9 @@ def _snapshot() -> dict[str, Any]:
             "regenerate with tools/gen_param_fields.py"
         ) from exc
     except json.JSONDecodeError as exc:  # pragma: no cover - packaging error
-        raise ParamFieldSetUnavailable(f"parameters read-set snapshot is not valid JSON: {exc}") from exc
+        raise ParamFieldSetUnavailable(
+            f"parameters read-set snapshot is not valid JSON: {exc}"
+        ) from exc
 
 
 @lru_cache(maxsize=1)
@@ -464,7 +466,9 @@ def _observed_doc(
         false_count = bools.get(False, 0)
         if false_count:
             return f"A true/false flag. true on {true_count:,} models, false on {false_count:,}."
-        return f"A true/false flag. true on every model that carries it ({true_count:,})."
+        return (
+            f"A true/false flag. true on every model that carries it ({true_count:,})."
+        )
     if bounds:
         return f"A number. Observed from {_bound(bounds[0])} to {_bound(bounds[1])}."
     if strings:
@@ -481,7 +485,9 @@ def _observed_doc(
     return "No description is recorded for this field."
 
 
-def _build_descriptors(observed: dict[str, dict[str, Any]]) -> dict[str, DescriptorInfo]:
+def _build_descriptors(
+    observed: dict[str, dict[str, Any]],
+) -> dict[str, DescriptorInfo]:
     """Merge every model's ``model_parameters`` descriptors into one view per id.
 
     Models describe the same parameter differently -- the same id can be a
@@ -513,9 +519,14 @@ def _build_descriptors(observed: dict[str, dict[str, Any]]) -> dict[str, Descrip
             slot = variants.get(param_id)
             if slot is None:
                 slot = variants[param_id] = {
-                    "types": Counter(), "labels": Counter(), "help": Counter(),
-                    "options": Counter(), "arrays": Counter(),
-                    "mins": [], "maxs": [], "element_specs": [],
+                    "types": Counter(),
+                    "labels": Counter(),
+                    "help": Counter(),
+                    "options": Counter(),
+                    "arrays": Counter(),
+                    "mins": [],
+                    "maxs": [],
+                    "element_specs": [],
                     # Kept as the raw first value plus a "did anything differ"
                     # flag rather than a Counter keyed by json.dumps: encoding
                     # 47,000 defaults to find out there are only 92 of them was
@@ -536,7 +547,9 @@ def _build_descriptors(observed: dict[str, dict[str, Any]]) -> dict[str, Descrip
             options = item.get("options")
             if isinstance(options, list):
                 for option in options:
-                    if isinstance(option, dict) and isinstance(option.get("value"), str):
+                    if isinstance(option, dict) and isinstance(
+                        option.get("value"), str
+                    ):
                         slot["options"][option["value"]] += 1
             if "default" in item:
                 value = item["default"]
@@ -563,17 +576,25 @@ def _build_descriptors(observed: dict[str, dict[str, Any]]) -> dict[str, Descrip
 
         kind, kind_conflict = _majority(slot["types"], "type")
         if kind_conflict:
-            conflicts.append(f"models disagree on its type ({', '.join(sorted(slot['types']))})")
+            conflicts.append(
+                f"models disagree on its type ({', '.join(sorted(slot['types']))})"
+            )
 
         options = tuple(sorted(slot["options"]))
         if not options and kind == "select":
             conflicts.append("select type but no options recorded on any model")
 
-        default = None if slot["default_differs"] else (
-            None if slot["default"] is _MISSING else slot["default"]
+        default = (
+            None
+            if slot["default_differs"]
+            else (None if slot["default"] is _MISSING else slot["default"])
         )
         array_kind = _majority(slot["arrays"], "array element type")[0] or ""
-        if array_kind and kind == "array" and slot["arrays"][array_kind] * 2 <= sum(slot["arrays"].values()):
+        if (
+            array_kind
+            and kind == "array"
+            and slot["arrays"][array_kind] * 2 <= sum(slot["arrays"].values())
+        ):
             conflicts.append("models disagree on its array element type")
 
         out[param_id] = DescriptorInfo(
@@ -599,12 +620,20 @@ def _build_descriptors(observed: dict[str, dict[str, Any]]) -> dict[str, Descrip
 
 
 def _smallest_int(specs: list[Any], key: str) -> int | None:
-    values = [v for v in (_as_int(s.get(key)) for s in specs if isinstance(s, dict)) if v is not None]
+    values = [
+        v
+        for v in (_as_int(s.get(key)) for s in specs if isinstance(s, dict))
+        if v is not None
+    ]
     return min(values) if values else None
 
 
 def _largest_int(specs: list[Any], key: str) -> int | None:
-    values = [v for v in (_as_int(s.get(key)) for s in specs if isinstance(s, dict)) if v is not None]
+    values = [
+        v
+        for v in (_as_int(s.get(key)) for s in specs if isinstance(s, dict))
+        if v is not None
+    ]
     return max(values) if values else None
 
 

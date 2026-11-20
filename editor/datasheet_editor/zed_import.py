@@ -109,7 +109,7 @@ def parse_zed_models(data: Any) -> list[dict[str, Any]]:
     """
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise ZedImportError(
-            "expected a Zed /models object shaped like {\"models\": [...]}, "
+            'expected a Zed /models object shaped like {"models": [...]}, '
             f"got {type(data).__name__}"
         )
     models: list[dict[str, Any]] = data["models"]
@@ -117,7 +117,9 @@ def parse_zed_models(data: Any) -> list[dict[str, Any]]:
     for i, model in enumerate(models):
         where = f"models[{i}]"
         if not isinstance(model, dict):
-            raise ZedImportError(f"{where}: expected an object, got {type(model).__name__}")
+            raise ZedImportError(
+                f"{where}: expected an object, got {type(model).__name__}"
+            )
         for name in ("provider", "id", "max_token_count", "max_output_tokens"):
             if model.get(name) in (None, ""):
                 raise ZedImportError(f"{where}: missing required field {name!r}")
@@ -172,7 +174,9 @@ def zed_model_to_entry(model: dict[str, Any]) -> dict[str, Any]:
         (
             e["value"]
             for e in model.get("supported_effort_levels") or []
-            if isinstance(e, dict) and e.get("is_default") and isinstance(e.get("value"), str)
+            if isinstance(e, dict)
+            and e.get("is_default")
+            and isinstance(e.get("value"), str)
         ),
         None,
     )
@@ -190,7 +194,9 @@ def zed_model_to_entry(model: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": model["max_token_count"] + model["max_output_tokens"],
         "supports_function_calling": tools,
         "supports_tool_choice": tools,
-        "supports_parallel_function_calling": bool(model.get("supports_parallel_tool_calls")),
+        "supports_parallel_function_calling": bool(
+            model.get("supports_parallel_tool_calls")
+        ),
         "supports_vision": bool(model.get("supports_images")),
         "supports_reasoning": bool(thinking or has_effort),
         "supports_reasoning_effort": has_effort,

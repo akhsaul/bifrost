@@ -145,7 +145,15 @@ _TIER_VALUE_KEYS: tuple[str, ...] = ("input", "output", "cache_read", "cache_wri
 #: Top-level ``cost`` keys. ``context_over_200k`` is accepted but ignored: it
 #: mirrors the size-200000 ``tiers`` entry, which is what gets mapped.
 _KNOWN_COST_KEYS = frozenset(
-    {"input", "output", "cache_read", "cache_write", "tiers", "context_over_200k", "input_audio"}
+    {
+        "input",
+        "output",
+        "cache_read",
+        "cache_write",
+        "tiers",
+        "context_over_200k",
+        "input_audio",
+    }
 )
 
 #: ``reasoning_options[]`` types with a datasheet counterpart.
@@ -247,8 +255,7 @@ def parse_opencode_models(data: Any) -> list[tuple[str, dict[str, Any], Any]]:
                 value = limit.get(name)
                 if isinstance(value, bool) or not isinstance(value, int):
                     raise OpencodeImportError(
-                        f"{where}: limit {name!r} must be an integer, "
-                        f"got {value!r}"
+                        f"{where}: limit {name!r} must be an integer, got {value!r}"
                     )
             out.append((provider, model, slice_npm))
     if not found:
@@ -321,8 +328,7 @@ def _apply_tier(
     unknown = set(tier) - set(_TIER_VALUE_KEYS) - {"tier"}
     if unknown:
         raise OpencodeImportError(
-            f"{where}: unknown tiers[] field(s) {sorted(unknown)}; "
-            "refusing to guess"
+            f"{where}: unknown tiers[] field(s) {sorted(unknown)}; refusing to guess"
         )
     for src, dst in zip(_TIER_VALUE_KEYS, fields):
         if src in tier:
@@ -357,15 +363,15 @@ def _pricing_costs(
     return out
 
 
-def _reasoning_parts(model: dict[str, Any], where: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _reasoning_parts(
+    model: dict[str, Any], where: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Split ``reasoning``/``reasoning_options`` into params fields + descriptors."""
     raw_options = model.get("reasoning_options")
     if raw_options is None:
         raw_options = []
     if not isinstance(raw_options, list):
-        raise OpencodeImportError(
-            f"{where}: 'reasoning_options' must be a list"
-        )
+        raise OpencodeImportError(f"{where}: 'reasoning_options' must be a list")
     options = [o for o in raw_options if isinstance(o, dict)]
     if len(options) != len(raw_options):
         raise OpencodeImportError(
@@ -393,7 +399,11 @@ def _reasoning_parts(model: dict[str, Any], where: str) -> tuple[dict[str, Any],
             for bound in ("min", "max"):
                 if bound in opt:
                     value = opt[bound]
-                    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0
+                    ):
                         raise OpencodeImportError(
                             f"{where}: reasoning budget {bound!r} must be a "
                             f"non-negative integer, got {value!r}"

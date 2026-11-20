@@ -88,19 +88,24 @@ def busy(monkeypatch):
 
     fake_start = staticmethod(fake_start)
 
-    monkeypatch.setattr("datasheet_editor.gui.main_window.QThreadPool.start", fake_start)
+    monkeypatch.setattr(
+        "datasheet_editor.gui.main_window.QThreadPool.start", fake_start
+    )
     return started
 
 
 @pytest.fixture
 def window(app, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
     w = MainWindow()
     w.parameters = {MID: {"mode": "chat", "max_output_tokens": 1000000}}
     w.pricing = {MID: {"provider": "xai", "input_cost_per_token": 3e-06}}
     w.overlay = {}
     w.merge_result = type(
-        "R", (),
+        "R",
+        (),
         {
             "parameters": {MID: {"mode": "chat", "max_output_tokens": 32768}},
             "pricing": {MID: {"provider": "xai", "input_cost_per_token": 3e-06}},
@@ -114,6 +119,7 @@ def window(app, monkeypatch):
 
 def _answer_save_to(monkeypatch, values, action=SAVE_ACTION_OUTPUT):
     """Script the Save To dialog: no exec, just these values and this button."""
+
     def fake_open(self):
         self._save_values = values
         self._save_action = action
@@ -140,7 +146,9 @@ def test_save_to_prefills_the_dash_names_into_the_workdir(app, window):
         parameters_path=str(window.output_dir / DEFAULT_PARAMETERS_OUTPUT),
         pricing_path=str(window.output_dir / DEFAULT_PRICING_OUTPUT),
         custom_path=str(window.output_dir / DEFAULT_CUSTOM_OUTPUT),
-        parameters_count=1, pricing_count=1, custom_count=0,
+        parameters_count=1,
+        pricing_count=1,
+        custom_count=0,
     )
     assert dialog.params_edit.text().endswith(DEFAULT_PARAMETERS_OUTPUT)
     assert DEFAULT_PARAMETERS_OUTPUT == "model-parameters.json"
@@ -150,9 +158,12 @@ def test_save_to_prefills_the_dash_names_into_the_workdir(app, window):
 
 def test_save_to_shows_the_model_counts(app):
     dialog = SaveToDialog(
-        parameters_path="/tmp/a.json", pricing_path="/tmp/b.json",
+        parameters_path="/tmp/a.json",
+        pricing_path="/tmp/b.json",
         custom_path="/tmp/c.json",
-        parameters_count=12595, pricing_count=4763, custom_count=38,
+        parameters_count=12595,
+        pricing_count=4763,
+        custom_count=38,
     )
     assert "12,595" in dialog.params_row.count_label.text()
     assert "4,763" in dialog.pricing_row.count_label.text()
@@ -168,20 +179,26 @@ def test_save_to_with_everything_empty_disables_both_saves(app):
 
 
 def test_save_to_with_only_parameters_enables_output_not_custom(app):
-    dialog = SaveToDialog(parameters_path="/tmp/a.json", pricing_path="", custom_path="")
+    dialog = SaveToDialog(
+        parameters_path="/tmp/a.json", pricing_path="", custom_path=""
+    )
     assert dialog.btn_save_output.isEnabled() is True
     assert dialog.btn_save_custom.isEnabled() is False
 
 
 def test_save_to_with_only_custom_enables_custom_not_output(app):
-    dialog = SaveToDialog(parameters_path="", pricing_path="", custom_path="/tmp/c.json")
+    dialog = SaveToDialog(
+        parameters_path="", pricing_path="", custom_path="/tmp/c.json"
+    )
     assert dialog.btn_save_output.isEnabled() is False
     assert dialog.btn_save_custom.isEnabled() is True
 
 
 def test_save_to_rejects_a_non_json_extension(app):
     dialog = SaveToDialog(
-        parameters_path="/tmp/a.txt", pricing_path="", custom_path="",
+        parameters_path="/tmp/a.txt",
+        pricing_path="",
+        custom_path="",
     )
     assert dialog.btn_save_output.isEnabled() is False
     assert dialog.btn_save_custom.isEnabled() is False
@@ -189,7 +206,9 @@ def test_save_to_rejects_a_non_json_extension(app):
 
 
 def test_save_to_values_returns_none_for_empty_paths(app):
-    dialog = SaveToDialog(parameters_path="", pricing_path="", custom_path="/tmp/c.json")
+    dialog = SaveToDialog(
+        parameters_path="", pricing_path="", custom_path="/tmp/c.json"
+    )
     values = dialog.values()
     assert values["parameters"] is None
     assert values["pricing"] is None
@@ -225,7 +244,9 @@ def test_a_non_json_old_file_reports_no_count(app, out):
 
 def test_first_free_path_numbers_per_file(app, out):
     (out / "model-parameters.json").write_text("{}")
-    assert first_free_path(out / "model-parameters.json").name == "model-parameters_1.json"
+    assert (
+        first_free_path(out / "model-parameters.json").name == "model-parameters_1.json"
+    )
     # A name with nothing in the way is returned unchanged.
     assert first_free_path(out / "model-pricing.json") == out / "model-pricing.json"
 
@@ -245,7 +266,9 @@ def _detail_text(dialog):
 
 def test_conflict_dialog_shows_new_and_old_counts(app, out):
     (out / "old.json").write_text(json.dumps({"a": {"x": 1}}))
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 10)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 10)]
+    )
     detail = _detail_text(dialog)
     assert "New:" in detail and "10" in detail
     assert "Old:" in detail and "1" in detail
@@ -261,28 +284,36 @@ def test_conflict_dialog_marks_a_non_datasheet_old_file(app, out):
 
 def test_conflict_dialog_offers_three_answers(app, out):
     (out / "old.json").write_text("{}")
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 1)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 1)]
+    )
     assert dialog.btn_overwrite is not None
     assert dialog.btn_add_number is not None
 
 
 def test_conflict_overwrite_yields_overwrite(app, out):
     (out / "old.json").write_text("{}")
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 1)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 1)]
+    )
     dialog.accept_overwrite()
     assert dialog.policy() == OVERWRITE
 
 
 def test_conflict_add_number_yields_add_number(app, out):
     (out / "old.json").write_text("{}")
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 1)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 1)]
+    )
     dialog.accept_add_number()
     assert dialog.policy() == ADD_NUMBER
 
 
 def test_conflict_backing_out_means_no_policy(app, out):
     (out / "old.json").write_text("{}")
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 1)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 1)]
+    )
     dialog.reject()
     assert dialog.policy() is None
 
@@ -290,7 +321,9 @@ def test_conflict_backing_out_means_no_policy(app, out):
 def test_conflict_cancel_is_the_default_button(app, out):
     """A stray Return must not destroy a file the user never agreed to lose."""
     (out / "old.json").write_text("{}")
-    dialog = SaveConflictDialog([build_conflict_item("parameters", out / "old.json", 1)])
+    dialog = SaveConflictDialog(
+        [build_conflict_item("parameters", out / "old.json", 1)]
+    )
     cancel = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel)
     assert cancel.isDefault() is True
     assert dialog.btn_overwrite.isDefault() is False
@@ -304,10 +337,14 @@ def test_conflict_cancel_is_the_default_button(app, out):
 
 def test_save_output_writes_only_the_filled_file(window, out, monkeypatch, busy):
     """Save Output may write just one of the two merged files."""
-    _answer_save_to(monkeypatch, {
-        "parameters": out / "model-parameters.json",
-        "pricing": None, "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": out / "model-parameters.json",
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
     assert busy[0]["paths"].keys() == {"model_parameters.json"}
     written = json.loads((out / "model-parameters.json").read_text())
@@ -315,10 +352,14 @@ def test_save_output_writes_only_the_filled_file(window, out, monkeypatch, busy)
 
 
 def test_save_output_writes_sorted_and_beautified(window, out, monkeypatch, busy):
-    _answer_save_to(monkeypatch, {
-        "parameters": out / "model-parameters.json",
-        "pricing": None, "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": out / "model-parameters.json",
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
     raw = (out / "model-parameters.json").read_text()
     assert "\n" in raw  # beautified, not compact
@@ -328,29 +369,45 @@ def test_save_output_writes_sorted_and_beautified(window, out, monkeypatch, busy
 def test_save_output_overwrite_replaces_the_file(window, out, monkeypatch, busy):
     (out / "model-parameters.json").write_text('{"old": 1}', encoding="utf-8")
     monkeypatch.setattr(
-        SaveConflictDialog, "exec",
-        lambda self: (self.accept_overwrite() or QDialog.Accepted),
+        SaveConflictDialog,
+        "exec",
+        lambda self: self.accept_overwrite() or QDialog.Accepted,
     )
-    _answer_save_to(monkeypatch, {
-        "parameters": out / "model-parameters.json",
-        "pricing": None, "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": out / "model-parameters.json",
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
-    assert json.loads((out / "model-parameters.json").read_text())[MID]["max_output_tokens"] == 32768
+    assert (
+        json.loads((out / "model-parameters.json").read_text())[MID][
+            "max_output_tokens"
+        ]
+        == 32768
+    )
 
 
-def test_save_output_add_number_writes_beside_the_conflict(window, out, monkeypatch, busy):
+def test_save_output_add_number_writes_beside_the_conflict(
+    window, out, monkeypatch, busy
+):
     """Numbering is per file: the non-conflicting sibling keeps its name."""
     (out / "model-parameters.json").write_text('{"keep": 1}', encoding="utf-8")
     monkeypatch.setattr(
-        SaveConflictDialog, "exec",
-        lambda self: (self.accept_add_number() or QDialog.Accepted),
+        SaveConflictDialog,
+        "exec",
+        lambda self: self.accept_add_number() or QDialog.Accepted,
     )
-    _answer_save_to(monkeypatch, {
-        "parameters": out / "model-parameters.json",
-        "pricing": out / "model-pricing.json",
-        "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": out / "model-parameters.json",
+            "pricing": out / "model-pricing.json",
+            "custom": None,
+        },
+    )
     window._on_save_to()
     # The worker got the resolved (numbered) name, not the conflicting one.
     assert busy[0]["paths"]["model_parameters.json"].name == "model-parameters_1.json"
@@ -359,14 +416,20 @@ def test_save_output_add_number_writes_beside_the_conflict(window, out, monkeypa
     assert (out / "model-pricing.json").exists()
 
 
-def test_save_output_cancelling_the_conflict_writes_nothing(window, out, monkeypatch, busy):
+def test_save_output_cancelling_the_conflict_writes_nothing(
+    window, out, monkeypatch, busy
+):
     existing = out / "model-parameters.json"
     existing.write_text('{"keep": 1}', encoding="utf-8")
     monkeypatch.setattr(SaveConflictDialog, "exec", lambda self: QDialog.Rejected)
-    _answer_save_to(monkeypatch, {
-        "parameters": out / "model-parameters.json",
-        "pricing": None, "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": out / "model-parameters.json",
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
     assert busy == []
     assert json.loads(existing.read_text()) == {"keep": 1}
@@ -374,7 +437,10 @@ def test_save_output_cancelling_the_conflict_writes_nothing(window, out, monkeyp
 
 
 def test_save_custom_writes_the_overlay_sorted(window, out, monkeypatch, busy):
-    window.overlay = {"z": {"pricing": {"b": 1, "a": 2}}, "a": {"parameters": {"mode": "chat"}}}
+    window.overlay = {
+        "z": {"pricing": {"b": 1, "a": 2}},
+        "a": {"parameters": {"mode": "chat"}},
+    }
     _answer_save_to(
         monkeypatch,
         {"parameters": None, "pricing": None, "custom": out / "custom-metadata.json"},
@@ -409,7 +475,9 @@ def test_save_custom_cancelling_writes_nothing(window, out, monkeypatch, busy):
 # --------------------------------------------------------------------------- #
 
 
-def test_the_gui_refuses_to_write_over_the_file_it_loaded(window, out, monkeypatch, busy):
+def test_the_gui_refuses_to_write_over_the_file_it_loaded(
+    window, out, monkeypatch, busy
+):
     """The CLI already refuses this; the GUI accepting it would be a data-loss
     path the two front-ends disagree about -- and the merge read that file at the
     start of the run, so a mistake is not repeatable."""
@@ -421,15 +489,22 @@ def test_the_gui_refuses_to_write_over_the_file_it_loaded(window, out, monkeypat
     monkeypatch.setattr(
         QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok)
     )
-    _answer_save_to(monkeypatch, {
-        "parameters": source, "pricing": None, "custom": None,
-    })
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": source,
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
     assert busy == []
     assert json.loads(source.read_text()) == {"original": True}
 
 
-def test_the_input_refusal_does_not_show_the_collision_dialog(window, out, monkeypatch, busy):
+def test_the_input_refusal_does_not_show_the_collision_dialog(
+    window, out, monkeypatch, busy
+):
     """Asking a question whose every answer is refused is a dead end."""
     from pathlib import Path
 
@@ -441,10 +516,17 @@ def test_the_input_refusal_does_not_show_the_collision_dialog(window, out, monke
         raise AssertionError("the collision dialog was shown for an input target")
 
     monkeypatch.setattr(SaveConflictDialog, "exec", explode)
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok))
-    _answer_save_to(monkeypatch, {
-        "parameters": source, "pricing": None, "custom": None,
-    })
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": source,
+            "pricing": None,
+            "custom": None,
+        },
+    )
     window._on_save_to()
 
 
@@ -454,23 +536,33 @@ def test_the_refusal_explains_itself(window, out, monkeypatch, busy):
     source = out / "model_pricing.json"
     source.write_text("{}", encoding="utf-8")
     window.pricing_path = Path(source)
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok))
-    _answer_save_to(monkeypatch, {
-        "parameters": None, "pricing": source, "custom": None,
-    })
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
+    _answer_save_to(
+        monkeypatch,
+        {
+            "parameters": None,
+            "pricing": source,
+            "custom": None,
+        },
+    )
     window._on_save_to()
     assert "model_pricing.json" in window.status_label.text()
 
 
-def test_saving_custom_back_to_its_loaded_path_is_allowed(window, out, monkeypatch, busy):
+def test_saving_custom_back_to_its_loaded_path_is_allowed(
+    window, out, monkeypatch, busy
+):
     """The loaded custom overlay is exempt: round-tripping it is the normal flow."""
     source = out / "custom.json"
     source.write_text("{}", encoding="utf-8")
     window.custom_path = source
     window.overlay = {"m": {"pricing": {"x": 1}}}
     monkeypatch.setattr(
-        SaveConflictDialog, "exec",
-        lambda self: (self.accept_overwrite() or QDialog.Accepted),
+        SaveConflictDialog,
+        "exec",
+        lambda self: self.accept_overwrite() or QDialog.Accepted,
     )
     _answer_save_to(
         monkeypatch,
@@ -536,6 +628,7 @@ def test_cancel_is_the_default_button(app, out):
 
 def test_a_clear_folder_resolves_without_a_dialog(app, out, monkeypatch):
     """The normal save must not build a dialog it would only discard."""
+
     def explode(*a, **k):
         raise AssertionError("a dialog was constructed with nothing in the way")
 
@@ -545,13 +638,22 @@ def test_a_clear_folder_resolves_without_a_dialog(app, out, monkeypatch):
     assert paths["model_parameters.json"].name == "model_parameters.json"
 
 
-@pytest.mark.parametrize("choice, expected", [(OVERWRITE, OVERWRITE), (ADD_NUMBER, ADD_NUMBER)])
+@pytest.mark.parametrize(
+    "choice, expected", [(OVERWRITE, OVERWRITE), (ADD_NUMBER, ADD_NUMBER)]
+)
 def test_the_answer_is_honoured(app, out, monkeypatch, choice, expected):
     (out / "model_parameters.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(
-        OutputConflictDialog, "exec", lambda self: (
-            self.accept_overwrite() if choice == OVERWRITE else self.accept_add_number()
-        ) or QDialog.Accepted
+        OutputConflictDialog,
+        "exec",
+        lambda self: (
+            (
+                self.accept_overwrite()
+                if choice == OVERWRITE
+                else self.accept_add_number()
+            )
+            or QDialog.Accepted
+        ),
     )
     policy, paths = ask_output_policy(out)
     assert policy == expected
@@ -576,15 +678,16 @@ def test_cancelling_resolves_to_nothing_at_all(app, out, monkeypatch):
 def test_the_worker_uses_the_paths_it_is_given(app, tmp_path):
     other = tmp_path / "elsewhere"
     other.mkdir()
-    worker = SaveWorker(None, paths={
-        name: other / name for name in OUTPUT_FILENAMES
-    })
+    worker = SaveWorker(None, paths={name: other / name for name in OUTPUT_FILENAMES})
     assert worker._paths["model_parameters.json"] == other / "model_parameters.json"
 
 
 def test_the_worker_still_accepts_a_bare_directory(app, out):
     """Existing callers pass a directory; that must keep working."""
-    assert SaveWorker(None, out)._paths["model_parameters.json"] == out / "model_parameters.json"
+    assert (
+        SaveWorker(None, out)._paths["model_parameters.json"]
+        == out / "model_parameters.json"
+    )
 
 
 def test_the_worker_refuses_to_guess_with_nothing(app):
@@ -596,7 +699,8 @@ def test_the_worker_refuses_to_guess_with_nothing(app):
 def test_the_worker_writes_a_single_file(app, out):
     """Save To may fill only one merged path; the other is simply absent."""
     result = type(
-        "R", (),
+        "R",
+        (),
         {
             "parameters": {MID: {"mode": "chat"}},
             "pricing": {MID: {"provider": "xai"}},
@@ -610,7 +714,8 @@ def test_the_worker_writes_a_single_file(app, out):
 
 def test_the_worker_writes_sorted_and_beautified_by_default(app, out):
     result = type(
-        "R", (),
+        "R",
+        (),
         {
             "parameters": {"z": {"b": 1, "a": 2}},
             "pricing": {},

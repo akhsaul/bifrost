@@ -58,9 +58,13 @@ def app():
 
 @pytest.fixture
 def window(app, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
     # Both answers accepted by default; individual tests override to test refusal.
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes)
+    )
     w = MainWindow()
     w.parameters = PARAMS
     w.pricing = PRICING
@@ -177,9 +181,10 @@ def test_the_merge_result_no_longer_carries_the_deleted_descriptor(added):
     """The overlay is only a means; this is the effect that matters."""
     added._select_descriptor("top_k")
     added._on_delete_param()
-    merged = merge_param_array(PARAMS[MID][PARAMS_FIELD], added.overlay.get(MID, {}).get(
-        "parameters", {}
-    ).get(PARAMS_FIELD, []))
+    merged = merge_param_array(
+        PARAMS[MID][PARAMS_FIELD],
+        added.overlay.get(MID, {}).get("parameters", {}).get(PARAMS_FIELD, []),
+    )
     assert [m["id"] for m in merged] == ["temperature"]
 
 
@@ -247,7 +252,9 @@ def test_a_deleted_descriptor_can_be_added_again(added):
     added._on_delete_param()
     added._on_param_cell_edited("top_k", "default", 20)
     assert "top_k" in _ids(added)
-    assert added.overlay[MID]["parameters"][PARAMS_FIELD] == [{"id": "top_k", "default": 20}]
+    assert added.overlay[MID]["parameters"][PARAMS_FIELD] == [
+        {"id": "top_k", "default": 20}
+    ]
 
 
 def test_deleting_leaves_the_button_disabled_for_the_next_original_row(added):

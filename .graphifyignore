@@ -1,0 +1,5 @@
+# File ini merupakan test fixture Bifrost berisi string base64 dari gambar PNG singa (ukuran ~1.16 MB / 1.162.344 karakter).
+# Karena ekstensinya .txt, Graphify mengklasifikasikannya sebagai dokumen teks (DOC_EXTENSIONS mencakup .txt).
+core/internal/llmtests/scenarios/media/
+# contains large json files
+editor/

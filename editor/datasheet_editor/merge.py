@@ -133,12 +133,18 @@ def merge(
     # The observed field vocabulary of each target dataset. Used by the section
     # validators so a real field like `tiered_pricing` -- which is neither in
     # the Go read-set nor named like a cost -- is not mistaken for a mistake.
-    known_param_fields = {name for entry in original_parameters.values() for name in entry}
-    known_pricing_fields = {name for entry in original_pricing.values() for name in entry}
+    known_param_fields = {
+        name for entry in original_parameters.values() for name in entry
+    }
+    known_pricing_fields = {
+        name for entry in original_pricing.values() for name in entry
+    }
 
     for model, sections in overlay.items():
         if not isinstance(sections, dict):
-            raise MergeError(f"overlay entry {model!r} must be an object with 'parameters'/'pricing' keys")
+            raise MergeError(
+                f"overlay entry {model!r} must be an object with 'parameters'/'pricing' keys"
+            )
 
         unknown = set(sections) - {"parameters", "pricing"}
         if unknown:
@@ -151,7 +157,11 @@ def merge(
         pricing_section = sections.get("pricing")
 
         if isinstance(params_section, dict) or isinstance(pricing_section, dict):
-            if model not in params and model not in pricing and (params_section or pricing_section):
+            if (
+                model not in params
+                and model not in pricing
+                and (params_section or pricing_section)
+            ):
                 result.new_models.append(model)
 
         if isinstance(params_section, dict):
@@ -187,7 +197,9 @@ def merge(
         for model, entry in pricing.items():
             kept = {k: v for k, v in entry.items() if k in allowed}
             for name in entry.keys() - kept.keys():
-                result.dropped_pricing_fields[name] = result.dropped_pricing_fields.get(name, 0) + 1
+                result.dropped_pricing_fields[name] = (
+                    result.dropped_pricing_fields.get(name, 0) + 1
+                )
             result.pricing[model] = kept
     else:
         result.pricing = pricing
@@ -207,6 +219,7 @@ def _diff_param_array(
     Descriptors are matched on their ``id`` so a one-field override reads as one
     change line rather than a whole-array diff.
     """
+
     def index_by_id(items: list[Any]) -> tuple[dict[str, dict[str, Any]], list[Any]]:
         by_id: dict[str, dict[str, Any]] = {}
         loose: list[Any] = []
@@ -258,7 +271,11 @@ def _merge_entry(
         # The parameter array is nested and large; report the individual
         # descriptor edits rather than dumping thousands of characters of
         # before/after JSON.
-        if name == PARAMS_FIELD and isinstance(new_value, list) and isinstance(base.get(name), list):
+        if (
+            name == PARAMS_FIELD
+            and isinstance(new_value, list)
+            and isinstance(base.get(name), list)
+        ):
             before = base[name]
             merged = _merge_param_array(before, new_value, param_array_mode)
             if merged != before:
@@ -296,7 +313,9 @@ def _merge_entry(
 
     if original_entry is None and overlay_entry:
         changes.append(
-            Change(model=model, section=section, path="*", kind="model_added", after=base)
+            Change(
+                model=model, section=section, path="*", kind="model_added", after=base
+            )
         )
     return base
 
@@ -381,14 +400,21 @@ def _deep_merge(base: Any, overlay: Any) -> Any:
     return deepcopy(overlay)
 
 
-def check_field_placement(model: str, section: str, name: str, known: set[str]) -> str | None:
+def check_field_placement(
+    model: str, section: str, name: str, known: set[str]
+) -> str | None:
     """Return an error message if ``name`` cannot go in ``section``, else ``None``.
 
     The single source of truth for which fields belong in which section, shared by
     the merge-time validators and the GUI's "Add Field" dialog so the editor
     cannot offer a placement the merge would then reject.
     """
-    from .fields import is_capability_field, is_cost_field, is_pricing_read, looks_like_cost
+    from .fields import (
+        is_capability_field,
+        is_cost_field,
+        is_pricing_read,
+        looks_like_cost,
+    )
 
     if section == "parameters":
         if name == PARAMS_FIELD:
@@ -398,7 +424,11 @@ def check_field_placement(model: str, section: str, name: str, known: set[str]) 
                 f"{name} is a cost field (read by Bifrost's pricing entry) -- "
                 "put it in the 'pricing' section instead"
             )
-        if looks_like_cost(name) and not is_capability_field(name) and name not in known:
+        if (
+            looks_like_cost(name)
+            and not is_capability_field(name)
+            and name not in known
+        ):
             return (
                 f"{name} looks like a cost field and does not appear in the parameters "
                 "dataset -- move it to the 'pricing' section"

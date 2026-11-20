@@ -41,7 +41,12 @@ PARAMS = {
         "max_output_tokens": 1000000,
         "model_parameters": [
             {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}},
-            {"id": "max_output_tokens", "type": "number", "default": 8192, "label": "Max Tokens"},
+            {
+                "id": "max_output_tokens",
+                "type": "number",
+                "default": 8192,
+                "label": "Max Tokens",
+            },
         ],
     }
 }
@@ -56,7 +61,9 @@ def app():
 @pytest.fixture
 def window(app, monkeypatch):
     """A window on a model that has never been overridden."""
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(
+        QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok)
+    )
     from datasheet_editor.gui.models import build_rows
 
     w = MainWindow()
@@ -75,11 +82,15 @@ def _type_default(window, text):
     """What Qt does when a user edits the ``default`` cell."""
     row = window.param_model.row_for("max_output_tokens")
     assert row >= 0, "descriptor row missing from the table"
-    return window.param_model.setData(window.param_model.index(row, 3), text, Qt.EditRole)
+    return window.param_model.setData(
+        window.param_model.index(row, 3), text, Qt.EditRole
+    )
 
 
 def _shown(window):
-    return window.param_model.item_at(window.param_model.row_for("max_output_tokens")).get("default")
+    return window.param_model.item_at(
+        window.param_model.row_for("max_output_tokens")
+    ).get("default")
 
 
 # --------------------------------------------------------------------------- #
@@ -104,7 +115,9 @@ def test_the_edit_reaches_the_merged_output(window):
     _type_default(window, "32768")
     result = merge(PARAMS, PRICING, window.overlay)
     added = next(
-        d for d in result.parameters[MID][PARAMS_FIELD] if d["id"] == "max_output_tokens"
+        d
+        for d in result.parameters[MID][PARAMS_FIELD]
+        if d["id"] == "max_output_tokens"
     )
     assert added["default"] == 32768
 
@@ -133,8 +146,9 @@ def test_editing_does_not_vanish_when_an_override_already_existed(window):
     the row lost its value -- and for a descriptor whose only override was that one
     key, it lost the whole row.
     """
-    window.overlay[MID] = {"parameters": {PARAMS_FIELD: [
-        {"id": "max_output_tokens", "default": 8192}]}}
+    window.overlay[MID] = {
+        "parameters": {PARAMS_FIELD: [{"id": "max_output_tokens", "default": 8192}]}
+    }
     window._rebuild_field_panes(MID)
     assert _shown(window) == 8192
     assert _type_default(window, "32768") is True
@@ -151,16 +165,16 @@ def test_editing_does_not_vanish_when_an_override_already_existed(window):
 
 def test_the_loaded_dataset_is_not_mutated(window):
     _type_default(window, "32768")
-    entry = next(
-        d for d in PARAMS[MID][PARAMS_FIELD] if d["id"] == "max_output_tokens"
-    )
+    entry = next(d for d in PARAMS[MID][PARAMS_FIELD] if d["id"] == "max_output_tokens")
     assert entry["default"] == 8192, "editing the table rewrote the original in memory"
 
 
 def test_the_table_rows_are_copies(window):
     """Aliasing the originals is what made the baseline equal to the edit."""
     row = window.param_model.row_for("max_output_tokens")
-    original = next(d for d in PARAMS[MID][PARAMS_FIELD] if d["id"] == "max_output_tokens")
+    original = next(
+        d for d in PARAMS[MID][PARAMS_FIELD] if d["id"] == "max_output_tokens"
+    )
     assert window.param_model.item_at(row) is not original
 
 
@@ -188,7 +202,9 @@ def test_reverting_drops_a_hollow_descriptor(window):
 
 def test_adding_a_key_the_original_lacks_is_an_override_not_a_revert(window):
     row = window.param_model.row_for("temperature")
-    ok = window.param_model.setData(window.param_model.index(row, 3), "0.7", Qt.EditRole)
+    ok = window.param_model.setData(
+        window.param_model.index(row, 3), "0.7", Qt.EditRole
+    )
     assert ok is True
     assert window.overlay[MID]["parameters"][PARAMS_FIELD] == [
         {"id": "temperature", "default": 0.7}
@@ -201,7 +217,11 @@ def test_other_descriptors_are_untouched_by_an_edit(window):
     temperature = next(
         d for d in result.parameters[MID][PARAMS_FIELD] if d["id"] == "temperature"
     )
-    assert temperature == {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}}
+    assert temperature == {
+        "id": "temperature",
+        "type": "number",
+        "range": {"min": 0, "max": 2},
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -244,7 +264,9 @@ def test_the_range_column_is_not_editable(app):
 
 def test_editing_is_routed_out_to_the_callback(app):
     seen = []
-    model = ParamDescriptorModel(on_edit=lambda pid, key, value: seen.append((pid, key, value)))
+    model = ParamDescriptorModel(
+        on_edit=lambda pid, key, value: seen.append((pid, key, value))
+    )
     model.set_items([{"id": "temperature", "default": 1}])
     assert model.setData(model.index(0, 3), "0.4", Qt.EditRole) is True
     assert seen == [("temperature", "default", 0.4)]
@@ -278,16 +300,20 @@ def test_the_original_role_is_ignored(app):
 
 
 def test_the_table_shows_the_merged_view(window):
-    window.overlay[MID] = {"parameters": {PARAMS_FIELD: [
-        {"id": "temperature", "default": 0.9}]}}
+    window.overlay[MID] = {
+        "parameters": {PARAMS_FIELD: [{"id": "temperature", "default": 0.9}]}
+    }
     window._rebuild_field_panes(MID)
     row = window.param_model.row_for("temperature")
     assert window.param_model.item_at(row)["default"] == 0.9
 
 
 def test_the_table_shows_a_descriptors_the_user_added(window):
-    window.overlay[MID] = {"parameters": {PARAMS_FIELD: [
-        {"id": "brand_new", "type": "boolean", "default": True}]}}
+    window.overlay[MID] = {
+        "parameters": {
+            PARAMS_FIELD: [{"id": "brand_new", "type": "boolean", "default": True}]
+        }
+    }
     window._rebuild_field_panes(MID)
     assert window.param_model.row_for("brand_new") >= 0
 

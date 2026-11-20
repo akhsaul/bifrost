@@ -49,11 +49,19 @@ class Dataset:
 
     def providers(self) -> list[str]:
         """Distinct ``provider`` values, sorted, for the GUI filter."""
-        return sorted({v["provider"] for v in self.data.values() if isinstance(v.get("provider"), str)})
+        return sorted(
+            {
+                v["provider"]
+                for v in self.data.values()
+                if isinstance(v.get("provider"), str)
+            }
+        )
 
     def modes(self) -> list[str]:
         """Distinct ``mode`` values, sorted, for the GUI filter."""
-        return sorted({v["mode"] for v in self.data.values() if isinstance(v.get("mode"), str)})
+        return sorted(
+            {v["mode"] for v in self.data.values() if isinstance(v.get("mode"), str)}
+        )
 
 
 class DataSetError(ValueError):
@@ -78,7 +86,9 @@ def load_dataset(path: str | Path, kind: DatasetKind | None = None) -> Dataset:
         raise DataSetError(f"{p} is not valid JSON: {exc}") from exc
 
     if not isinstance(raw, dict):
-        raise DataSetError(f"{p}: expected a JSON object keyed by model ID, got {type(raw).__name__}")
+        raise DataSetError(
+            f"{p}: expected a JSON object keyed by model ID, got {type(raw).__name__}"
+        )
 
     resolved = kind or _infer_kind(p)
 
@@ -113,7 +123,9 @@ def save_dataset(
     return write_json_atomic(data, path, indent=indent, sort_keys=sort_keys)
 
 
-def write_json_atomic(data: Any, path: str | Path, *, indent: int | None = None, sort_keys: bool = False) -> Path:
+def write_json_atomic(
+    data: Any, path: str | Path, *, indent: int | None = None, sort_keys: bool = False
+) -> Path:
     """Write JSON via a temp file + rename, so a crash never truncates the output.
 
     ``mkstemp`` creates the file 0600; these are data files meant to be read by
@@ -125,15 +137,25 @@ def write_json_atomic(data: Any, path: str | Path, *, indent: int | None = None,
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(out.parent), prefix=f".{out.name}.", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(out.parent), prefix=f".{out.name}.", suffix=".tmp"
+    )
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             if indent:
-                json.dump(data, fh, indent=indent, sort_keys=sort_keys, ensure_ascii=False)
+                json.dump(
+                    data, fh, indent=indent, sort_keys=sort_keys, ensure_ascii=False
+                )
                 fh.write("\n")
             else:
-                json.dump(data, fh, separators=_COMPACT, sort_keys=sort_keys, ensure_ascii=False)
+                json.dump(
+                    data,
+                    fh,
+                    separators=_COMPACT,
+                    sort_keys=sort_keys,
+                    ensure_ascii=False,
+                )
             fh.flush()
             os.fsync(fh.fileno())
         umask = os.umask(0)

@@ -31,6 +31,7 @@ from pathlib import Path
 # capability/identity fields; ``Options`` carries every cost field.
 READ_SET_STRUCTS = ("Entry", "Options")
 
+
 def repo_root(start: Path | None = None) -> Path:
     """Locate the repository root by walking up to the ``go.work`` file.
 
@@ -158,9 +159,17 @@ def build(source: Path) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE, help="path to types.go")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="snapshot output path")
-    parser.add_argument("--check", action="store_true", help="verify the snapshot is current; do not write")
+    parser.add_argument(
+        "--source", type=Path, default=DEFAULT_SOURCE, help="path to types.go"
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_OUT, help="snapshot output path"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify the snapshot is current; do not write",
+    )
     args = parser.parse_args(argv)
 
     if not args.source.exists():
@@ -188,7 +197,11 @@ def main(argv: list[str] | None = None) -> int:
     kinds: dict[str, int] = {}
     for meta in payload["fields"].values():  # type: ignore[union-attr]
         kinds[meta["kind"]] = kinds.get(meta["kind"], 0) + 1
-    print(f"wrote {args.out} ({payload['count']} fields: " + ", ".join(f"{k}={v}" for k, v in sorted(kinds.items())) + ")")
+    print(
+        f"wrote {args.out} ({payload['count']} fields: "
+        + ", ".join(f"{k}={v}" for k, v in sorted(kinds.items()))
+        + ")"
+    )
     return 0
 
 

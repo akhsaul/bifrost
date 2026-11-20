@@ -157,7 +157,13 @@ def test_anthropic_maps_thinking_and_effort():
     assert params["max_tokens"] == 1000000 + 128000
     assert params["supports_reasoning"] is True
     assert params["supports_reasoning_effort"] is True
-    assert params["reasoning_effort_levels"] == ["low", "medium", "high", "xhigh", "max"]
+    assert params["reasoning_effort_levels"] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
     assert params["default_reasoning_effort"] == "high"
     assert params["supports_reasoning_disable"] is False
     assert params["supports_compaction"] is True
@@ -168,8 +174,16 @@ def test_anthropic_maps_thinking_and_effort():
     assert params["supports_vision"] is True
     ids = [d["id"] for d in params["model_parameters"]]
     assert ids == ["reasoning_effort", "thinking"]
-    effort = next(d for d in params["model_parameters"] if d["id"] == "reasoning_effort")
-    assert [o["value"] for o in effort["options"]] == ["low", "medium", "high", "xhigh", "max"]
+    effort = next(
+        d for d in params["model_parameters"] if d["id"] == "reasoning_effort"
+    )
+    assert [o["value"] for o in effort["options"]] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
     assert effort["default"] == "high"
 
 
@@ -188,7 +202,10 @@ def test_gemini_keeps_uppercase_levels_verbatim():
     entry = zed_model_to_entry(ZED_GEMINI)
     assert entry["parameters"]["provider"] == "zed"
     assert entry["parameters"]["reasoning_effort_levels"] == [
-        "MINIMAL", "LOW", "MEDIUM", "HIGH",
+        "MINIMAL",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
     ]
     assert entry["parameters"]["default_reasoning_effort"] == "MEDIUM"
     assert entry["parameters"]["supports_parallel_function_calling"] is False
@@ -237,7 +254,9 @@ def test_model_without_default_gets_no_default_key():
     entry = zed_model_to_entry(model)
     assert "default_reasoning_effort" not in entry["parameters"]
     effort = next(
-        d for d in entry["parameters"]["model_parameters"] if d["id"] == "reasoning_effort"
+        d
+        for d in entry["parameters"]["model_parameters"]
+        if d["id"] == "reasoning_effort"
     )
     assert "default" not in effort
 
@@ -309,9 +328,15 @@ def test_cli_import_creates_custom_file(tmp_path):
     zed = tmp_path / "zed-models.json"
     custom = tmp_path / "custom.json"
     _write(zed, zed_payload(ZED_NANO))
-    code = cli.main([
-        "import-zed", "--zed-models", str(zed), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-zed",
+            "--zed-models",
+            str(zed),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["zed/gpt-5-nano"]["parameters"]["supports_reasoning"] is False
@@ -322,9 +347,15 @@ def test_cli_import_skips_existing_without_flag(tmp_path, capsys):
     custom = tmp_path / "custom.json"
     _write(zed, zed_payload(ZED_NANO))
     _write(custom, {"zed/gpt-5-nano": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-zed", "--zed-models", str(zed), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-zed",
+            "--zed-models",
+            str(zed),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["zed/gpt-5-nano"] == {"parameters": {"mode": "chat"}}
@@ -336,10 +367,16 @@ def test_cli_import_overwrites_with_flag(tmp_path):
     custom = tmp_path / "custom.json"
     _write(zed, zed_payload(ZED_NANO))
     _write(custom, {"zed/gpt-5-nano": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-zed", "--zed-models", str(zed), "--custom", str(custom),
-        "--overwrite-existing",
-    ])
+    code = cli.main(
+        [
+            "import-zed",
+            "--zed-models",
+            str(zed),
+            "--custom",
+            str(custom),
+            "--overwrite-existing",
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["zed/gpt-5-nano"]["parameters"]["supports_reasoning"] is False
@@ -349,9 +386,16 @@ def test_cli_import_dry_run_writes_nothing(tmp_path, capsys):
     zed = tmp_path / "zed-models.json"
     custom = tmp_path / "custom.json"
     _write(zed, zed_payload(ZED_NANO))
-    code = cli.main([
-        "import-zed", "--zed-models", str(zed), "--custom", str(custom), "--dry-run",
-    ])
+    code = cli.main(
+        [
+            "import-zed",
+            "--zed-models",
+            str(zed),
+            "--custom",
+            str(custom),
+            "--dry-run",
+        ]
+    )
     assert code == cli.EXIT_OK
     assert not custom.exists()
     assert "zed/gpt-5-nano" in capsys.readouterr().out
@@ -361,9 +405,15 @@ def test_cli_import_rejects_non_zed_file(tmp_path):
     zed = tmp_path / "zed-models.json"
     custom = tmp_path / "custom.json"
     _write(zed, {"hello": "world"})
-    code = cli.main([
-        "import-zed", "--zed-models", str(zed), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-zed",
+            "--zed-models",
+            str(zed),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_VALIDATION
     assert not custom.exists()
 
@@ -416,11 +466,14 @@ def test_window_import_applies_to_overlay(gui_app, monkeypatch, tmp_path):
     zed.write_text(_json.dumps(zed_payload(ZED_NANO)), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(zed), "JSON files (*.json)")),
     )
     monkeypatch.setattr(
-        ZedImportDialog, "exec", lambda self: QDialog.Accepted,
+        ZedImportDialog,
+        "exec",
+        lambda self: QDialog.Accepted,
     )
 
     window = MainWindow()
@@ -443,7 +496,8 @@ def test_window_import_cancel_leaves_overlay_untouched(gui_app, monkeypatch, tmp
     zed.write_text(_json.dumps(zed_payload(ZED_NANO)), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(zed), "JSON files (*.json)")),
     )
     monkeypatch.setattr(ZedImportDialog, "exec", lambda self: QDialog.Rejected)
@@ -465,12 +519,14 @@ def test_window_import_bad_file_shows_error_and_writes_nothing(
     bad = tmp_path / "bad.json"
     bad.write_text('{"nope": true}', encoding="utf-8")
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(bad), "JSON files (*.json)")),
     )
     seen: dict = {}
     monkeypatch.setattr(
-        QMessageBox, "critical",
+        QMessageBox,
+        "critical",
         staticmethod(lambda *a, **k: seen.setdefault("shown", True)),
     )
 

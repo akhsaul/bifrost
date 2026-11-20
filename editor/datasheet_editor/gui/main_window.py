@@ -257,7 +257,9 @@ class MainWindow(QMainWindow):
             with open(chosen, encoding="utf-8") as fh:
                 zed_data = json.load(fh)
         except (OSError, json.JSONDecodeError) as exc:
-            QMessageBox.critical(self, "Import failed", f"Could not read {chosen}:\n{exc}")
+            QMessageBox.critical(
+                self, "Import failed", f"Could not read {chosen}:\n{exc}"
+            )
             return
         try:
             from ..zed_import import ZedImportError
@@ -267,7 +269,9 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Import failed", str(exc))
             return
         if not preview.added and not preview.skipped:
-            QMessageBox.information(self, "Import Zed models", "The file holds no models.")
+            QMessageBox.information(
+                self, "Import Zed models", "The file holds no models."
+            )
             return
         dialog = ZedImportDialog(
             Path(chosen).name, preview.added, preview.skipped, self
@@ -278,11 +282,13 @@ class MainWindow(QMainWindow):
             self.status_label.setText("zed import cancelled — overlay left as it was")
             return
         result = import_zed_models(
-            zed_data, self.overlay,
+            zed_data,
+            self.overlay,
             overwrite_existing=dialog.overwrite_existing(),
         )
         apply_import(
-            self.overlay, result,
+            self.overlay,
+            result,
             overwrite_existing=dialog.overwrite_existing(),
         )
         self._mark_overlay_dirty()
@@ -317,7 +323,9 @@ class MainWindow(QMainWindow):
             with open(chosen, encoding="utf-8") as fh:
                 opencode_data = json.load(fh)
         except (OSError, json.JSONDecodeError) as exc:
-            QMessageBox.critical(self, "Import failed", f"Could not read {chosen}:\n{exc}")
+            QMessageBox.critical(
+                self, "Import failed", f"Could not read {chosen}:\n{exc}"
+            )
             return
         try:
             from ..opencode_import import OpencodeImportError
@@ -327,7 +335,9 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Import failed", str(exc))
             return
         if not preview.added and not preview.skipped:
-            QMessageBox.information(self, "Import Opencode models", "The file holds no models.")
+            QMessageBox.information(
+                self, "Import Opencode models", "The file holds no models."
+            )
             return
         dialog = OpencodeImportDialog(
             Path(chosen).name, preview.added, preview.skipped, preview.warnings, self
@@ -335,14 +345,18 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
 
         if dialog.exec() != QDialog.Accepted:
-            self.status_label.setText("opencode import cancelled — overlay left as it was")
+            self.status_label.setText(
+                "opencode import cancelled — overlay left as it was"
+            )
             return
         result = import_opencode_models(
-            opencode_data, self.overlay,
+            opencode_data,
+            self.overlay,
             overwrite_existing=dialog.overwrite_existing(),
         )
         apply_opencode_import(
-            self.overlay, result,
+            self.overlay,
+            result,
             overwrite_existing=dialog.overwrite_existing(),
         )
         self._mark_overlay_dirty()
@@ -379,7 +393,9 @@ class MainWindow(QMainWindow):
             with open(chosen, encoding="utf-8") as fh:
                 agy_data = json.load(fh)
         except (OSError, json.JSONDecodeError) as exc:
-            QMessageBox.critical(self, "Import failed", f"Could not read {chosen}:\n{exc}")
+            QMessageBox.critical(
+                self, "Import failed", f"Could not read {chosen}:\n{exc}"
+            )
             return
         try:
             from ..antigravity_import import AntigravityImportError
@@ -389,7 +405,9 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Import failed", str(exc))
             return
         if not preview.added and not preview.skipped and not preview.warnings:
-            QMessageBox.information(self, "Import Antigravity models", "The file holds no models.")
+            QMessageBox.information(
+                self, "Import Antigravity models", "The file holds no models."
+            )
             return
         dialog = AntigravityImportDialog(
             Path(chosen).name, preview.added, preview.skipped, preview.warnings, self
@@ -397,14 +415,18 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
 
         if dialog.exec() != QDialog.Accepted:
-            self.status_label.setText("antigravity import cancelled — overlay left as it was")
+            self.status_label.setText(
+                "antigravity import cancelled — overlay left as it was"
+            )
             return
         result = import_antigravity_models(
-            agy_data, self.overlay,
+            agy_data,
+            self.overlay,
             overwrite_existing=dialog.overwrite_existing(),
         )
         apply_antigravity_import(
-            self.overlay, result,
+            self.overlay,
+            result,
             overwrite_existing=dialog.overwrite_existing(),
         )
         self._mark_overlay_dirty()
@@ -426,7 +448,9 @@ class MainWindow(QMainWindow):
         bar.setSpacing(8)
 
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Search models… (contains, case-insensitive)")
+        self.search_edit.setPlaceholderText(
+            "Search models… (contains, case-insensitive)"
+        )
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(lambda _: self.search_timer.start())
         bar.addWidget(self.search_edit, 2)
@@ -448,11 +472,9 @@ class MainWindow(QMainWindow):
         self.provider_search.setClearButtonEnabled(True)
         self.provider_search.setMinimumWidth(170)
         self.provider_search.setToolTip(
-            "Substring match on the provider only, e.g. \"bed\" finds bedrock"
+            'Substring match on the provider only, e.g. "bed" finds bedrock'
         )
-        self.provider_search.textChanged.connect(
-            lambda _: self.provider_timer.start()
-        )
+        self.provider_search.textChanged.connect(lambda _: self.provider_timer.start())
         bar.addWidget(self.provider_search)
 
         self.mode_combo = QComboBox()
@@ -467,7 +489,9 @@ class MainWindow(QMainWindow):
 
         focus_search = QAction("Focus search", self)
         focus_search.setShortcut(QKeySequence("Ctrl+F"))
-        focus_search.triggered.connect(lambda: (self.search_edit.setFocus(), self.search_edit.selectAll()))
+        focus_search.triggered.connect(
+            lambda: (self.search_edit.setFocus(), self.search_edit.selectAll())
+        )
         self.addAction(focus_search)
 
         clear_search = QAction("Clear search", self)
@@ -510,7 +534,9 @@ class MainWindow(QMainWindow):
         # Above the form, not below: an entry can have 48 fields, and a button
         # pinned to the bottom of the scroll area is effectively invisible.
         self.btn_add_param_field = QPushButton("Add Parameter Field…")
-        self.btn_add_param_field.clicked.connect(lambda: self._on_add_field("parameters"))
+        self.btn_add_param_field.clicked.connect(
+            lambda: self._on_add_field("parameters")
+        )
         params_box_layout.addWidget(self.btn_add_param_field, 0, Qt.AlignLeft)
         self.params_form = QFormLayout()
         self.params_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -534,7 +560,9 @@ class MainWindow(QMainWindow):
         self.pricing_fields_box = QGroupBox("Pricing fields")
         pricing_box_layout = QVBoxLayout(self.pricing_fields_box)
         self.btn_add_pricing_field = QPushButton("Add Pricing Field…")
-        self.btn_add_pricing_field.clicked.connect(lambda: self._on_add_field("pricing"))
+        self.btn_add_pricing_field.clicked.connect(
+            lambda: self._on_add_field("pricing")
+        )
         pricing_box_layout.addWidget(self.btn_add_pricing_field, 0, Qt.AlignLeft)
         self.pricing_form = QFormLayout()
         self.pricing_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -570,7 +598,9 @@ class MainWindow(QMainWindow):
         self.param_table = QTableView()
         self.param_table.setModel(self.param_model)
         self.param_table.verticalHeader().setVisible(False)
-        self.param_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.param_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.Interactive
+        )
         self.param_table.horizontalHeader().setStretchLastSection(True)
         self.param_table.setColumnWidth(0, 170)
         self.param_table.setColumnWidth(1, 230)
@@ -654,7 +684,9 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ loading -- #
 
-    def load_paths(self, params: str | Path, pricing: str | Path, custom: str | Path | None) -> None:
+    def load_paths(
+        self, params: str | Path, pricing: str | Path, custom: str | Path | None
+    ) -> None:
         """Load all three at once. Only used for explicit CLI arguments."""
         self.parameters_path = Path(params)
         self.pricing_path = Path(pricing)
@@ -800,7 +832,9 @@ class MainWindow(QMainWindow):
         self._on_load_progress("Done", TOTAL_STEPS, TOTAL_STEPS)
         if self.conflicts:
             self.conflict_text.setPlainText(self._conflict_summary())
-            self.tabs.setTabText(self._conflicts_tab, f"Conflicts ({len(self.conflicts):,})")
+            self.tabs.setTabText(
+                self._conflicts_tab, f"Conflicts ({len(self.conflicts):,})"
+            )
         else:
             self.tabs.setTabText(self._conflicts_tab, "Conflicts")
         self.btn_merge.setEnabled(True)
@@ -846,9 +880,13 @@ class MainWindow(QMainWindow):
             if path is not None:
                 parts.append(f"<b>{title}</b>: {path.name}")
             elif required:
-                parts.append(f"<b>{title}</b>: <span style='color:#b91c1c'>not chosen</span>")
+                parts.append(
+                    f"<b>{title}</b>: <span style='color:#b91c1c'>not chosen</span>"
+                )
             else:
-                parts.append(f"<b>{title}</b>: <span style='color:#64748b'>optional, not chosen</span>")
+                parts.append(
+                    f"<b>{title}</b>: <span style='color:#64748b'>optional, not chosen</span>"
+                )
         self.path_label.setText("   ".join(parts))
 
     def _set_busy(self, busy: bool, message: str = "") -> None:
@@ -908,13 +946,23 @@ class MainWindow(QMainWindow):
         self._update_filter_state()
 
     def _clear_filters(self) -> None:
-        for widget in (self.search_edit, self.provider_search, self.provider_combo, self.mode_combo):
+        for widget in (
+            self.search_edit,
+            self.provider_search,
+            self.provider_combo,
+            self.mode_combo,
+        ):
             widget.blockSignals(True)
         self.search_edit.clear()
         self.provider_search.clear()
         self.provider_combo.setCurrentIndex(0)
         self.mode_combo.setCurrentIndex(0)
-        for widget in (self.search_edit, self.provider_search, self.provider_combo, self.mode_combo):
+        for widget in (
+            self.search_edit,
+            self.provider_search,
+            self.provider_combo,
+            self.mode_combo,
+        ):
             widget.blockSignals(False)
         # One coalesced call: setting the filters separately re-maps all 12,595
         # rows once per condition.
@@ -1004,9 +1052,13 @@ class MainWindow(QMainWindow):
                 names.sort(key=lambda n: (not is_cost_field(n), n))
 
             if not names:
-                label = QLabel(f"no {section} fields for this model" if base_entry else
-                               f"new {section} entry — add fields below" if section == "parameters"
-                               else "no pricing entry (add one via Save To… (Save Custom), or use CLI)")
+                label = QLabel(
+                    f"no {section} fields for this model"
+                    if base_entry
+                    else f"new {section} entry — add fields below"
+                    if section == "parameters"
+                    else "no pricing entry (add one via Save To… (Save Custom), or use CLI)"
+                )
                 label.setStyleSheet("color:#64748b;font-style:italic;")
                 form.addRow(label)
                 continue
@@ -1030,8 +1082,12 @@ class MainWindow(QMainWindow):
                         value,
                         section=section,
                         origin=origin,
-                        on_edit=lambda n, v, s=section: self._on_field_edit(model_id, s, n, v),
-                        on_revert=lambda n, s=section: self._on_field_revert(model_id, s, n),
+                        on_edit=lambda n, v, s=section: self._on_field_edit(
+                            model_id, s, n, v
+                        ),
+                        on_revert=lambda n, s=section: self._on_field_revert(
+                            model_id, s, n
+                        ),
                     )
                 )
 
@@ -1056,7 +1112,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Nothing loaded yet",
-            "Load both datasheets first — press \"Load Data…\".",
+            'Load both datasheets first — press "Load Data…".',
         )
         return False
 
@@ -1065,7 +1121,8 @@ class MainWindow(QMainWindow):
             return
         existing = set(self.parameters) | set(self.pricing) | set(self.overlay)
         dialog = AddModelDialog(
-            providers=self.model_list.providers and [p for p, _ in self.model_list.providers],
+            providers=self.model_list.providers
+            and [p for p, _ in self.model_list.providers],
             modes=[m for m, _ in self.model_list.modes],
             existing_ids=existing,
             parent=self,
@@ -1100,15 +1157,20 @@ class MainWindow(QMainWindow):
         existing = set(base) | set(overlay_section)
         known = sorted({name for entry in dataset.values() for name in entry})
 
-        catalog = self.param_catalog if section == "parameters" else self.pricing_catalog
+        catalog = (
+            self.param_catalog if section == "parameters" else self.pricing_catalog
+        )
         dialog = AddFieldDialog(
             section=section,
             model_id=model_id,
             known_fields=known,
             existing=existing,
             catalog=catalog,
-            descriptor_names=catalog.descriptor_names() if section == "parameters" else None,
-            descriptors_present=_descriptor_ids(base) | _descriptor_ids(overlay_section),
+            descriptor_names=catalog.descriptor_names()
+            if section == "parameters"
+            else None,
+            descriptors_present=_descriptor_ids(base)
+            | _descriptor_ids(overlay_section),
             parent=self,
         )
         if dialog.exec() != QDialog.Accepted:
@@ -1131,7 +1193,9 @@ class MainWindow(QMainWindow):
         self._mark_overlay_dirty()
         self._mark_row(model_id)
         self._rebuild_field_panes(model_id)
-        self.status_label.setText(f"Added {described}. Save To… (Save Custom) to keep it.")
+        self.status_label.setText(
+            f"Added {described}. Save To… (Save Custom) to keep it."
+        )
 
     def _populate_rows(self, rows: list[dict[str, Any]]) -> None:
         """Replace the model list, facets and filters in one pass.
@@ -1147,7 +1211,9 @@ class MainWindow(QMainWindow):
         self._clear_filters()
 
     def _refresh_rows(self) -> None:
-        self._populate_rows(build_rows(self.parameters, self.pricing, self.overlay, self.conflicts))
+        self._populate_rows(
+            build_rows(self.parameters, self.pricing, self.overlay, self.conflicts)
+        )
 
     def _select_model(self, model_id: str) -> None:
         for i in range(self.proxy.rowCount()):
@@ -1157,7 +1223,9 @@ class MainWindow(QMainWindow):
                 self.table.selectRow(i)
                 return
 
-    def _on_field_edit(self, model_id: str, section: str, name: str, value: Any) -> None:
+    def _on_field_edit(
+        self, model_id: str, section: str, name: str, value: Any
+    ) -> None:
         entry = self.overlay.setdefault(model_id, {})
         entry.setdefault(section, {})[name] = value
         self._mark_overlay_dirty()
@@ -1248,7 +1316,9 @@ class MainWindow(QMainWindow):
             return
 
         original_ids = _descriptor_ids(self.parameters.get(model_id) or {})
-        overlay_ids = _descriptor_ids({"model_parameters": _param_overlay(self, model_id)})
+        overlay_ids = _descriptor_ids(
+            {"model_parameters": _param_overlay(self, model_id)}
+        )
         if param_id in original_ids:
             self.btn_delete_param.setEnabled(False)
             self.btn_delete_param.setToolTip(
@@ -1314,11 +1384,17 @@ class MainWindow(QMainWindow):
             return
         self._param_focus_id = param_id
         _set_param_field(self, model_id, param_id, key, value)
-        kept = bool((self.overlay.get(model_id) or {}).get("parameters", {}).get(PARAMS_FIELD))
+        kept = bool(
+            (self.overlay.get(model_id) or {}).get("parameters", {}).get(PARAMS_FIELD)
+        )
         self.status_label.setText(
             f"{model_id}.parameters.{PARAMS_FIELD}[id={param_id}].{key} = "
             f"{_short_json(value)}"
-            + (". Save To… (Save Custom) to keep it." if kept else " (matches the original, nothing to keep).")
+            + (
+                ". Save To… (Save Custom) to keep it."
+                if kept
+                else " (matches the original, nothing to keep)."
+            )
         )
 
     # ------------------------------------------------------------- actions -- #
@@ -1336,9 +1412,13 @@ class MainWindow(QMainWindow):
             return
 
         self._set_busy(True, "merging…")
-        worker = MergeWorker(self.parameters, self.pricing, self.overlay,
-                             param_array_mode=ParamArrayMode.MERGE,
-                             pricing_fields=PricingFieldPolicy.PRESERVE)
+        worker = MergeWorker(
+            self.parameters,
+            self.pricing,
+            self.overlay,
+            param_array_mode=ParamArrayMode.MERGE,
+            pricing_fields=PricingFieldPolicy.PRESERVE,
+        )
         worker.signals.finished.connect(self._on_merged)
         worker.signals.failed.connect(lambda msg: self._on_failed("merge", msg))
         self.pool.start(worker)
@@ -1390,9 +1470,13 @@ class MainWindow(QMainWindow):
                 return
             self._open_save_after_merge = True
             self._set_busy(True, "merging…")
-            worker = MergeWorker(self.parameters, self.pricing, self.overlay,
-                                 param_array_mode=ParamArrayMode.MERGE,
-                                 pricing_fields=PricingFieldPolicy.PRESERVE)
+            worker = MergeWorker(
+                self.parameters,
+                self.pricing,
+                self.overlay,
+                param_array_mode=ParamArrayMode.MERGE,
+                pricing_fields=PricingFieldPolicy.PRESERVE,
+            )
             worker.signals.finished.connect(self._on_merged)
             worker.signals.failed.connect(lambda msg: self._on_failed("merge", msg))
             self.pool.start(worker)
@@ -1418,7 +1502,11 @@ class MainWindow(QMainWindow):
         targets = dialog.values()
         if action == SAVE_ACTION_OUTPUT:
             self._save_merged_output(
-                {k: v for k, v in targets.items() if k in ("parameters", "pricing") and v is not None}
+                {
+                    k: v
+                    for k, v in targets.items()
+                    if k in ("parameters", "pricing") and v is not None
+                }
             )
         elif action == SAVE_ACTION_CUSTOM:
             custom = targets.get("custom")
@@ -1443,11 +1531,16 @@ class MainWindow(QMainWindow):
             return
         conflicts = [
             build_conflict_item(
-                role, path,
-                len(self.merge_result.parameters if role == "parameters"
-                    else self.merge_result.pricing),
+                role,
+                path,
+                len(
+                    self.merge_result.parameters
+                    if role == "parameters"
+                    else self.merge_result.pricing
+                ),
             )
-            for role, path in targets.items() if path.exists()
+            for role, path in targets.items()
+            if path.exists()
         ]
         if conflicts:
             # Asked before the write starts, not after: a collision has to be
@@ -1457,7 +1550,9 @@ class MainWindow(QMainWindow):
 
             dialog = SaveConflictDialog(conflicts, self)
             if dialog.exec() != QDialog.Accepted:
-                self.status_label.setText("save cancelled — output files left as they were")
+                self.status_label.setText(
+                    "save cancelled — output files left as they were"
+                )
                 return
             if dialog.policy() == ADD_NUMBER:
                 targets = {
@@ -1495,7 +1590,9 @@ class MainWindow(QMainWindow):
                 [build_conflict_item("custom", path, len(self.overlay))], self
             )
             if dialog.exec() != QDialog.Accepted:
-                self.status_label.setText("save cancelled — output files left as they were")
+                self.status_label.setText(
+                    "save cancelled — output files left as they were"
+                )
                 return
             if dialog.policy() == ADD_NUMBER:
                 path = first_free_path(path)
@@ -1604,7 +1701,9 @@ def _param_overlay(window: "MainWindow", model_id: str) -> list[Any]:
     return array if isinstance(array, list) else []
 
 
-def _set_param_field(window: "MainWindow", model_id: str, param_id: str, key: str, value: Any) -> None:
+def _set_param_field(
+    window: "MainWindow", model_id: str, param_id: str, key: str, value: Any
+) -> None:
     """Record (or clear) one key of one descriptor in the overlay."""
     section = window.overlay.setdefault(model_id, {}).setdefault("parameters", {})
     array = section.get(PARAMS_FIELD)
@@ -1613,7 +1712,12 @@ def _set_param_field(window: "MainWindow", model_id: str, param_id: str, key: st
         section[PARAMS_FIELD] = array
 
     entry = next(
-        (i for i in array if isinstance(i, dict) and i.get(PARAMS_ID_FIELD) == param_id), None
+        (
+            i
+            for i in array
+            if isinstance(i, dict) and i.get(PARAMS_ID_FIELD) == param_id
+        ),
+        None,
     )
 
     original_item = next(
@@ -1666,7 +1770,9 @@ def _is_deletable(window: "MainWindow", model_id: str, param_id: str) -> bool:
     """
     if param_id in _descriptor_ids(window.parameters.get(model_id) or {}):
         return False
-    return param_id in _descriptor_ids({"model_parameters": _param_overlay(window, model_id)})
+    return param_id in _descriptor_ids(
+        {"model_parameters": _param_overlay(window, model_id)}
+    )
 
 
 def _delete_param(window: "MainWindow", model_id: str, param_id: str) -> None:
@@ -1683,7 +1789,8 @@ def _delete_param(window: "MainWindow", model_id: str, param_id: str) -> None:
     if not isinstance(array, list):
         return
     remaining = [
-        item for item in array
+        item
+        for item in array
         if not (isinstance(item, dict) and item.get(PARAMS_ID_FIELD) == param_id)
     ]
     if len(remaining) == len(array):
@@ -1730,4 +1837,3 @@ def _descriptor_ids(entry: dict[str, Any]) -> set[str]:
         for item in raw
         if isinstance(item, dict) and isinstance(item.get(PARAMS_ID_FIELD), str)
     }
-

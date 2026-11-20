@@ -186,28 +186,42 @@ def _agent_model_ids(sorts: Any) -> list[str]:
     for i, sort in enumerate(sorts):
         where = f"agentModelSorts[{i}]"
         if not isinstance(sort, dict):
-            raise AntigravityImportError(f"{where}: expected an object, got {type(sort).__name__}")
+            raise AntigravityImportError(
+                f"{where}: expected an object, got {type(sort).__name__}"
+            )
         groups = sort.get("groups")
         if not isinstance(groups, list):
-            raise AntigravityImportError(f"{where}: missing required field 'groups' (list)")
+            raise AntigravityImportError(
+                f"{where}: missing required field 'groups' (list)"
+            )
         for j, group in enumerate(groups):
             gwhere = f"{where}.groups[{j}]"
-            if not isinstance(group, dict) or not isinstance(group.get("modelIds"), list):
-                raise AntigravityImportError(f"{gwhere}: expected an object with 'modelIds' (list)")
+            if not isinstance(group, dict) or not isinstance(
+                group.get("modelIds"), list
+            ):
+                raise AntigravityImportError(
+                    f"{gwhere}: expected an object with 'modelIds' (list)"
+                )
             for mid in group["modelIds"]:
                 if not isinstance(mid, str) or not mid:
-                    raise AntigravityImportError(f"{gwhere}: 'modelIds' entries must be non-empty strings")
+                    raise AntigravityImportError(
+                        f"{gwhere}: 'modelIds' entries must be non-empty strings"
+                    )
                 out.append(mid)
     return out
 
 
 def _flat_ids(value: Any, name: str) -> list[str]:
     if not isinstance(value, list):
-        raise AntigravityImportError(f"{name!r}: expected a list, got {type(value).__name__}")
+        raise AntigravityImportError(
+            f"{name!r}: expected a list, got {type(value).__name__}"
+        )
     out: list[str] = []
     for mid in value:
         if not isinstance(mid, str) or not mid:
-            raise AntigravityImportError(f"{name!r}: entries must be non-empty strings, got {mid!r}")
+            raise AntigravityImportError(
+                f"{name!r}: entries must be non-empty strings, got {mid!r}"
+            )
         out.append(mid)
     return out
 
@@ -263,20 +277,37 @@ def parse_agy_models(data: Any) -> list[tuple[str, dict[str, Any], str]]:
     out: list[tuple[str, dict[str, Any], str]] = []
     for mid in ordered:
         if mid not in models:
-            raise AntigravityImportError(f"selected model {mid!r} missing from 'models'")
+            raise AntigravityImportError(
+                f"selected model {mid!r} missing from 'models'"
+            )
         model = models[mid]
         where = f"models[{mid!r}]"
         if not isinstance(model, dict):
-            raise AntigravityImportError(f"{where}: expected an object, got {type(model).__name__}")
-        for name in ("maxTokens", "maxOutputTokens", "minThinkingBudget", "thinkingBudget"):
+            raise AntigravityImportError(
+                f"{where}: expected an object, got {type(model).__name__}"
+            )
+        for name in (
+            "maxTokens",
+            "maxOutputTokens",
+            "minThinkingBudget",
+            "thinkingBudget",
+        ):
             value = model.get(name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
-                raise AntigravityImportError(f"{where}: {name!r} must be an integer, got {value!r}")
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int)
+            ):
+                raise AntigravityImportError(
+                    f"{where}: {name!r} must be an integer, got {value!r}"
+                )
             if isinstance(value, int) and value < 0 and name != "thinkingBudget":
-                raise AntigravityImportError(f"{where}: {name!r} must not be negative, got {value!r}")
+                raise AntigravityImportError(
+                    f"{where}: {name!r} must not be negative, got {value!r}"
+                )
         ib = model.get("isInternal")
         if ib is not None and not isinstance(ib, bool):
-            raise AntigravityImportError(f"{where}: 'isInternal' must be a boolean, got {ib!r}")
+            raise AntigravityImportError(
+                f"{where}: 'isInternal' must be a boolean, got {ib!r}"
+            )
         out.append((mid, model, mode_by_id[mid]))
     return out
 
@@ -309,7 +340,9 @@ def antigravity_model_to_entry(model: dict[str, Any], mode: str) -> dict[str, An
     if "supportsThinking" in model:
         parameters["supports_reasoning"] = bool(model["supportsThinking"])
     if "supportsAdaptiveThinking" in model:
-        parameters["supports_adaptive_thinking"] = bool(model["supportsAdaptiveThinking"])
+        parameters["supports_adaptive_thinking"] = bool(
+            model["supportsAdaptiveThinking"]
+        )
 
     budget: dict[str, int] = {}
     if model.get("minThinkingBudget") is not None:
@@ -360,7 +393,9 @@ def import_antigravity_models(
     for model_id, model, mode in parse_agy_models(agy_data):
         key = AGY_KEY_PREFIX + model_id
         if model.get("isInternal") is True:
-            result.warnings.append(f"antigravity/{model_id}: excluded (isInternal: true)")
+            result.warnings.append(
+                f"antigravity/{model_id}: excluded (isInternal: true)"
+            )
             continue
         result.entries[key] = antigravity_model_to_entry(model, mode)
         if key in existing:

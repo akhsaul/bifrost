@@ -63,7 +63,10 @@ DATASET = {
                 "type": "select",
                 "label": "Reasoning Effort",
                 "helpText": "How much reasoning to do before answering.",
-                "options": [{"label": "Low", "value": "low"}, {"label": "High", "value": "high"}],
+                "options": [
+                    {"label": "Low", "value": "low"},
+                    {"label": "High", "value": "high"},
+                ],
                 "default": "low",
             },
         ],
@@ -83,7 +86,12 @@ def params_dialog(app, catalog):
     return AddFieldDialog(
         section="parameters",
         model_id="m",
-        known_fields=["mode", "max_input_tokens", "supports_vision", "reasoning_effort_levels"],
+        known_fields=[
+            "mode",
+            "max_input_tokens",
+            "supports_vision",
+            "reasoning_effort_levels",
+        ],
         existing=set(),
         catalog=catalog,
         descriptor_names=catalog.descriptor_names(),
@@ -130,11 +138,17 @@ def test_closed_vocabulary_gets_a_dropdown(app):
     """A select for a field with a small controlled set, so the value cannot be mistyped."""
     catalog = build_catalog({"m": {"mode": "chat", "reasoning_effort_levels": ["low"]}})
     dialog = AddFieldDialog(
-        section="parameters", model_id="m", known_fields=["mode"], existing=set(), catalog=catalog
+        section="parameters",
+        model_id="m",
+        known_fields=["mode"],
+        existing=set(),
+        catalog=catalog,
     )
     _select(dialog, "mode")
     assert isinstance(dialog._editor, QComboBox)
-    assert dialog._combo.isEditable(), "a value the datasheet has not caught up with must stay typeable"
+    assert dialog._combo.isEditable(), (
+        "a value the datasheet has not caught up with must stay typeable"
+    )
 
 
 def test_known_string_array_gets_a_tick_list(params_dialog):
@@ -184,10 +198,16 @@ def test_unknown_field_falls_back_to_a_json_text_area(params_dialog):
 
 
 def test_pricing_dialog_offers_a_checkbox_for_a_flag(app):
-    catalog = build_catalog({"m": {"is_deprecated": True}}, {"m": {"is_deprecated": True}},
-                            source="pricing")
-    dialog = AddFieldDialog(section="pricing", model_id="m", known_fields=["is_deprecated"],
-                            existing=set(), catalog=catalog)
+    catalog = build_catalog(
+        {"m": {"is_deprecated": True}}, {"m": {"is_deprecated": True}}, source="pricing"
+    )
+    dialog = AddFieldDialog(
+        section="pricing",
+        model_id="m",
+        known_fields=["is_deprecated"],
+        existing=set(),
+        catalog=catalog,
+    )
     _select(dialog, "is_deprecated")
     assert isinstance(dialog._editor, QCheckBox)
 
@@ -224,8 +244,13 @@ def test_the_value_control_is_actually_shown(params_dialog, app):
 
 def test_the_value_row_survives_rebuilding(params_dialog):
     """Repeated swaps must not accumulate controls or lose the row."""
-    for name in ("supports_vision", "reasoning_effort_levels", "max_input_tokens",
-                 "supports_vision", "reasoning_effort_levels"):
+    for name in (
+        "supports_vision",
+        "reasoning_effort_levels",
+        "max_input_tokens",
+        "supports_vision",
+        "reasoning_effort_levels",
+    ):
         _select(params_dialog, name)
     assert params_dialog.value_layout.count() == 1
 
@@ -248,7 +273,10 @@ def test_description_quotes_the_go_doc_comment(params_dialog):
 
 def test_description_says_which_file_bifrost_reads_the_field(params_dialog):
     _select(params_dialog, "reasoning_effort_levels")
-    assert "Read by Bifrost from model_parameters.json" in params_dialog.description.read_note.text()
+    assert (
+        "Read by Bifrost from model_parameters.json"
+        in params_dialog.description.read_note.text()
+    )
 
 
 def test_description_warns_when_the_field_is_read_from_the_other_file(params_dialog):
@@ -293,8 +321,10 @@ def test_descriptor_target_is_not_offered_for_pricing(pricing_dialog):
 def test_switching_target_swaps_the_name_list(params_dialog):
     _select(params_dialog, "supports_vision")
     _select(params_dialog, "reasoning_effort", target=TARGET_DESCRIPTOR)
-    listed = [params_dialog.name_combo.itemText(i)
-              for i in range(params_dialog.name_combo.count())]
+    listed = [
+        params_dialog.name_combo.itemText(i)
+        for i in range(params_dialog.name_combo.count())
+    ]
     assert "reasoning_effort" in listed
     assert "supports_vision" not in listed
 
@@ -315,17 +345,34 @@ def test_descriptor_description_explains_what_go_reads(params_dialog):
 def test_select_descriptor_gets_a_dropdown_of_its_options(params_dialog):
     _select(params_dialog, "reasoning_effort", target=TARGET_DESCRIPTOR)
     assert isinstance(params_dialog._editor, QComboBox)
-    listed = [params_dialog._combo.itemText(i) for i in range(params_dialog._combo.count())]
+    listed = [
+        params_dialog._combo.itemText(i) for i in range(params_dialog._combo.count())
+    ]
     assert {"low", "high"} <= set(listed)
 
 
 def test_boolean_descriptor_gets_a_checkbox(app, catalog):
-    data = {"m": {"model_parameters": [{"id": "logprobs", "type": "boolean",
-                                        "helpText": "Return log probabilities."}]}}
+    data = {
+        "m": {
+            "model_parameters": [
+                {
+                    "id": "logprobs",
+                    "type": "boolean",
+                    "helpText": "Return log probabilities.",
+                }
+            ]
+        }
+    }
     cat = build_catalog(data)
-    dialog = AddFieldDialog(section="parameters", model_id="m", known_fields=[],
-                            existing=set(), catalog=cat,
-                            descriptor_names=cat.descriptor_names(), descriptors_present=set())
+    dialog = AddFieldDialog(
+        section="parameters",
+        model_id="m",
+        known_fields=[],
+        existing=set(),
+        catalog=cat,
+        descriptor_names=cat.descriptor_names(),
+        descriptors_present=set(),
+    )
     _select(dialog, "logprobs", target=TARGET_DESCRIPTOR)
     assert isinstance(dialog._editor, QCheckBox)
 
@@ -340,9 +387,15 @@ def test_descriptor_the_model_already_has_is_refused(params_dialog):
 def test_unknown_descriptor_is_still_addable(app):
     """A parameter no other model publishes has no type, but adding the id is
     exactly what makes Bifrost accept it."""
-    dialog = AddFieldDialog(section="parameters", model_id="m", known_fields=[],
-                            existing=set(), catalog=None,
-                            descriptor_names=["brand_new_param"], descriptors_present=set())
+    dialog = AddFieldDialog(
+        section="parameters",
+        model_id="m",
+        known_fields=[],
+        existing=set(),
+        catalog=None,
+        descriptor_names=["brand_new_param"],
+        descriptors_present=set(),
+    )
     _select(dialog, "brand_new_param", target=TARGET_DESCRIPTOR)
     assert dialog.error_label.text() == ""
     assert dialog.values() == ("brand_new_param", {"id": "brand_new_param"})
@@ -365,12 +418,23 @@ def test_adding_a_descriptor_produces_a_complete_element(params_dialog):
 
 
 def test_number_descriptor_carries_its_range(app):
-    data = {"m": {"model_parameters": [{"id": "temperature", "type": "number",
-                                        "range": {"min": 0, "max": 2}}]}}
+    data = {
+        "m": {
+            "model_parameters": [
+                {"id": "temperature", "type": "number", "range": {"min": 0, "max": 2}}
+            ]
+        }
+    }
     cat = build_catalog(data)
-    dialog = AddFieldDialog(section="parameters", model_id="m", known_fields=[],
-                            existing=set(), catalog=cat,
-                            descriptor_names=cat.descriptor_names(), descriptors_present=set())
+    dialog = AddFieldDialog(
+        section="parameters",
+        model_id="m",
+        known_fields=[],
+        existing=set(),
+        catalog=cat,
+        descriptor_names=cat.descriptor_names(),
+        descriptors_present=set(),
+    )
     _select(dialog, "temperature", target=TARGET_DESCRIPTOR)
     assert dialog.set_value_text("0.7")
     descriptor = dialog.values()[1]
@@ -403,7 +467,9 @@ def test_existing_descriptor_is_updated_in_place():
     out = merge_param_array(original, [{"id": "temperature", "default": 0.4}])
     assert len(out) == 1
     assert out[0]["default"] == 0.4
-    assert out[0]["label"] == "Temperature", "an override must not drop the rest of the entry"
+    assert out[0]["label"] == "Temperature", (
+        "an override must not drop the rest of the entry"
+    )
 
 
 def test_overlay_only_needs_the_descriptors_that_were_touched():
@@ -430,8 +496,11 @@ def test_merging_the_view_never_aliases_the_original():
 
 def test_descriptor_merge_reports_one_change_line():
     """A one-descriptor addition should not read as replacing the whole array."""
-    result = merge(DATASET, PRICING, {"m": {"parameters": {PARAMS_FIELD: [
-        {"id": "thinking", "type": "boolean"}]}}})
+    result = merge(
+        DATASET,
+        PRICING,
+        {"m": {"parameters": {PARAMS_FIELD: [{"id": "thinking", "type": "boolean"}]}}},
+    )
     lines = [c.describe() for c in result.changes]
     assert len(lines) == 1
     assert "model_parameters[id=thinking]" in lines[0]

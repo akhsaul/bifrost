@@ -62,7 +62,13 @@ from PySide6.QtWidgets import (
 from ..fields import KNOWN_MODES
 from ..fieldinfo import DescriptorInfo, FieldInfo, ParameterCatalog
 from ..merge import PARAMS_FIELD, check_field_placement
-from ..output import ADD_NUMBER, MAX_NUMBERED_SUFFIX, OVERWRITE, OutputConflict, numbered_name
+from ..output import (
+    ADD_NUMBER,
+    MAX_NUMBERED_SUFFIX,
+    OVERWRITE,
+    OutputConflict,
+    numbered_name,
+)
 
 #: Which kind of thing the field dialog is writing.
 TARGET_FIELD = "field"
@@ -119,9 +125,10 @@ class OutputConflictDialog(QDialog):
             listing_layout.addWidget(row)
         numbered = conflict.numbered
         if numbered:
-            keep = QLabel("  keeping them writes:  " + ",  ".join(
-                sorted(p.name for p in numbered.values())
-            ))
+            keep = QLabel(
+                "  keeping them writes:  "
+                + ",  ".join(sorted(p.name for p in numbered.values()))
+            )
             keep.setStyleSheet("color:#475569; font-family: monospace;")
             listing_layout.addWidget(keep)
         layout.addWidget(listing)
@@ -136,9 +143,13 @@ class OutputConflictDialog(QDialog):
 
         buttons = QDialogButtonBox()
         self.btn_overwrite = QPushButton("&Overwrite")
-        self.btn_overwrite.setToolTip("Replace the existing file(s) with the merged result")
+        self.btn_overwrite.setToolTip(
+            "Replace the existing file(s) with the merged result"
+        )
         self.btn_add_number = QPushButton("Add &Number")
-        self.btn_add_number.setToolTip("Keep the existing file(s) and write numbered ones beside them")
+        self.btn_add_number.setToolTip(
+            "Keep the existing file(s) and write numbered ones beside them"
+        )
         cancel = buttons.addButton(QDialogButtonBox.Cancel)
         # AcceptRole, not ActionRole: both close the dialog, and the policy is
         # carried in _policy rather than inferred from which button was pressed.
@@ -237,7 +248,9 @@ class ZedImportDialog(QDialog):
             ok.setEnabled(True)
 
     def _accept(self) -> None:
-        self._overwrite = self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        self._overwrite = (
+            self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        )
         super().accept()
 
     def overwrite_existing(self) -> bool:
@@ -324,7 +337,9 @@ class OpencodeImportDialog(QDialog):
             ok.setEnabled(True)
 
     def _accept(self) -> None:
-        self._overwrite = self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        self._overwrite = (
+            self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        )
         super().accept()
 
     def overwrite_existing(self) -> bool:
@@ -411,7 +426,9 @@ class AntigravityImportDialog(QDialog):
             ok.setEnabled(True)
 
     def _accept(self) -> None:
-        self._overwrite = self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        self._overwrite = (
+            self.overwrite_box.isChecked() and self.overwrite_box.isEnabled()
+        )
         super().accept()
 
     def overwrite_existing(self) -> bool:
@@ -425,7 +442,11 @@ def _describe_file(path: Any) -> str:
         stat = path.stat()
     except OSError:
         return "size unknown"
-    size = f"{stat.st_size / (1024 * 1024):.1f} MB" if stat.st_size >= 1024 * 1024 else f"{stat.st_size:,} B"
+    size = (
+        f"{stat.st_size / (1024 * 1024):.1f} MB"
+        if stat.st_size >= 1024 * 1024
+        else f"{stat.st_size:,} B"
+    )
     from datetime import datetime
 
     return f"{size}, modified {datetime.fromtimestamp(stat.st_mtime):%Y-%m-%d %H:%M}"
@@ -537,7 +558,9 @@ class ConflictItem:
     mtime: float | None
 
 
-def build_conflict_item(role: str, path: str | Path, new_count: int | None) -> ConflictItem:
+def build_conflict_item(
+    role: str, path: str | Path, new_count: int | None
+) -> ConflictItem:
     """Describe an existing *path* next to the *new_count* about to replace it."""
     target = Path(path)
     size: int | None = None
@@ -562,8 +585,7 @@ def build_conflict_item(role: str, path: str | Path, new_count: int | None) -> C
 def _conflict_line(item: ConflictItem) -> str:
     """Two-line new-vs-old summary for one conflicting file."""
     new_part = (
-        f"{item.new_count:,} model(s)" if item.new_count is not None
-        else "unknown size"
+        f"{item.new_count:,} model(s)" if item.new_count is not None else "unknown size"
     )
     if item.old_is_datasheet:
         old_part = f"{item.old_count:,} model(s)"
@@ -671,15 +693,21 @@ class LoadDataDialog(QDialog):
         layout.addWidget(intro)
 
         self.params_row = _PathRow(
-            "Parameters file (required)", parameters, "Select model_parameters file",
+            "Parameters file (required)",
+            parameters,
+            "Select model_parameters file",
             "Capability metadata and the model_parameters form descriptors.",
         )
         self.pricing_row = _PathRow(
-            "Pricing file (required)", pricing, "Select model_pricing file",
+            "Pricing file (required)",
+            pricing,
+            "Select model_pricing file",
             "Cost fields, also read by Bifrost's capability lookup.",
         )
         self.custom_row = _PathRow(
-            "Custom metadata (optional)", custom, "Select custom metadata file",
+            "Custom metadata (optional)",
+            custom,
+            "Select custom metadata file",
             "Your overlay of edits. Leave empty to start from a clean slate.",
         )
         for row in (self.params_row, self.pricing_row, self.custom_row):
@@ -688,12 +716,11 @@ class LoadDataDialog(QDialog):
             for button in row.findChildren(QPushButton):
                 if button.text() == "Browse…":
                     button.clicked.disconnect()
-                    button.clicked.connect(
-                        lambda _=False, r=row: self._browse_open(r)
-                    )
+                    button.clicked.connect(lambda _=False, r=row: self._browse_open(r))
             layout.addWidget(row)
         self.custom_row.set_extra_button(
-            "Clear", "Leave the custom overlay empty",
+            "Clear",
+            "Leave the custom overlay empty",
             lambda: self.custom_edit.setText(""),
         )
 
@@ -805,17 +832,20 @@ class SaveToDialog(QDialog):
         layout.addWidget(intro)
 
         self.params_row = _PathRow(
-            "Parameters output (optional)", parameters_path,
+            "Parameters output (optional)",
+            parameters_path,
             "Save merged parameters as",
             f"{parameters_count:,} models will be written",
         )
         self.pricing_row = _PathRow(
-            "Pricing output (optional)", pricing_path,
+            "Pricing output (optional)",
+            pricing_path,
             "Save merged pricing as",
             f"{pricing_count:,} models will be written",
         )
         self.custom_row = _PathRow(
-            "Custom overlay output (optional)", custom_path,
+            "Custom overlay output (optional)",
+            custom_path,
             "Save custom overlay as",
             f"{custom_count:,} custom entries will be written",
         )
@@ -830,9 +860,13 @@ class SaveToDialog(QDialog):
 
         buttons = QDialogButtonBox()
         self.btn_save_output = QPushButton("Save &Output")
-        self.btn_save_output.setToolTip("Write the filled merged file(s), sorted and beautified")
+        self.btn_save_output.setToolTip(
+            "Write the filled merged file(s), sorted and beautified"
+        )
         self.btn_save_custom = QPushButton("Save &Custom")
-        self.btn_save_custom.setToolTip("Write the custom overlay only, sorted and beautified")
+        self.btn_save_custom.setToolTip(
+            "Write the custom overlay only, sorted and beautified"
+        )
         cancel = buttons.addButton(QDialogButtonBox.Cancel)
         buttons.addButton(self.btn_save_output, QDialogButtonBox.AcceptRole)
         buttons.addButton(self.btn_save_custom, QDialogButtonBox.AcceptRole)
@@ -877,9 +911,7 @@ class SaveToDialog(QDialog):
             error = "Fill at least one output path, or Cancel."
         self.error_label.setText(error)
         has_error = bool(error)
-        self.btn_save_output.setEnabled(
-            not has_error and bool(params or pricing)
-        )
+        self.btn_save_output.setEnabled(not has_error and bool(params or pricing))
         self.btn_save_custom.setEnabled(not has_error and bool(custom))
 
     def _accept_output(self) -> None:
@@ -929,7 +961,9 @@ class SaveConflictDialog(QDialog):
     nothing. Cancel is the default.
     """
 
-    def __init__(self, items: list[ConflictItem], parent: QWidget | None = None) -> None:
+    def __init__(
+        self, items: list[ConflictItem], parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Files already exist")
         self.setModal(True)
@@ -958,9 +992,7 @@ class SaveConflictDialog(QDialog):
         detail.setStyleSheet("font-family: monospace;")
         listing_layout.addWidget(detail)
         try:
-            numbered = ", ".join(
-                first_free_path(item.path).name for item in items
-            )
+            numbered = ", ".join(first_free_path(item.path).name for item in items)
             keep = QLabel(f"  keeping them writes:  {numbered}")
             keep.setStyleSheet("color:#475569; font-family: monospace;")
             keep.setWordWrap(True)
@@ -979,9 +1011,13 @@ class SaveConflictDialog(QDialog):
 
         buttons = QDialogButtonBox()
         self.btn_overwrite = QPushButton("&Overwrite")
-        self.btn_overwrite.setToolTip("Replace the existing file(s) with what would be written")
+        self.btn_overwrite.setToolTip(
+            "Replace the existing file(s) with what would be written"
+        )
         self.btn_add_number = QPushButton("Add &Number")
-        self.btn_add_number.setToolTip("Keep the existing file(s) and write numbered ones beside them")
+        self.btn_add_number.setToolTip(
+            "Keep the existing file(s) and write numbered ones beside them"
+        )
         cancel = buttons.addButton(QDialogButtonBox.Cancel)
         buttons.addButton(self.btn_overwrite, QDialogButtonBox.AcceptRole)
         buttons.addButton(self.btn_add_number, QDialogButtonBox.AcceptRole)
@@ -1011,8 +1047,10 @@ class SaveConflictDialog(QDialog):
         """
         if self._policy != ADD_NUMBER:
             return dict(targets)
-        conflicted = {item.path.resolve() if item.path.exists() else item.path
-                      for item in self._items}
+        conflicted = {
+            item.path.resolve() if item.path.exists() else item.path
+            for item in self._items
+        }
         resolved: dict[str, Path] = {}
         for role, target in targets.items():
             try:
@@ -1275,12 +1313,16 @@ class FieldDescription(QGroupBox):
         lines.append(info.summary())
         self.body.setText("<br><br>".join(lines))
 
-        colors = {"parameters": ("#15803d", "#dcfce7"),
-                  "pricing": ("#b45309", "#fef3c7"),
-                  "none": ("#b91c1c", "#fee2e2")}
+        colors = {
+            "parameters": ("#15803d", "#dcfce7"),
+            "pricing": ("#b45309", "#fef3c7"),
+            "none": ("#b91c1c", "#fee2e2"),
+        }
         fg, bg = colors[info.read_from]
         self.read_note.setText(info.read_sentence())
-        self.read_note.setStyleSheet(f"color:{fg};background:{bg};border-radius:3px;padding:4px 7px;")
+        self.read_note.setStyleSheet(
+            f"color:{fg};background:{bg};border-radius:3px;padding:4px 7px;"
+        )
 
     def show_descriptor(self, info: DescriptorInfo) -> None:
         self.heading.setText(f"{info.param_id} — {info.type_sentence()}")
@@ -1368,7 +1410,9 @@ class AddFieldDialog(QDialog):
         # the pricing section is rejected by the merge, so the choice is only
         # offered where it is legal.
         self._descriptor_names = list(descriptor_names or ())
-        self._can_target_descriptor = section == "parameters" and bool(self._descriptor_names)
+        self._can_target_descriptor = section == "parameters" and bool(
+            self._descriptor_names
+        )
 
         layout = QVBoxLayout(self)
         intro = QLabel(f"New field for {model_id} → {section}")
@@ -1378,9 +1422,12 @@ class AddFieldDialog(QDialog):
 
         self.target_combo = QComboBox()
         if self._can_target_descriptor:
-            self.target_combo.addItem("Top-level field (a column of the entry)", TARGET_FIELD)
             self.target_combo.addItem(
-                f"Parameter descriptor (an entry of {PARAMS_FIELD}[])", TARGET_DESCRIPTOR
+                "Top-level field (a column of the entry)", TARGET_FIELD
+            )
+            self.target_combo.addItem(
+                f"Parameter descriptor (an entry of {PARAMS_FIELD}[])",
+                TARGET_DESCRIPTOR,
             )
             self.target_combo.currentIndexChanged.connect(self._on_target_changed)
             form.addRow("Add to", self.target_combo)
@@ -1526,7 +1573,9 @@ class AddFieldDialog(QDialog):
             self._install_text_area(hint)
 
     def _install_descriptor_editor(self, param_id: str) -> None:
-        info = self._catalog.descriptor(param_id) if (self._catalog and param_id) else None
+        info = (
+            self._catalog.descriptor(param_id) if (self._catalog and param_id) else None
+        )
         if info is None:
             self.description.clear(
                 "No other model publishes this parameter, so its type is unknown. "
@@ -1590,7 +1639,9 @@ class AddFieldDialog(QDialog):
             return
 
         if name in self._existing:
-            self._set_error(f"{name} is already present on this model. Edit its value instead.")
+            self._set_error(
+                f"{name} is already present on this model. Edit its value instead."
+            )
             return
         problem = check_field_placement("(new)", self._section, name, self._known)
         self._set_error(problem or "")
@@ -1681,7 +1732,9 @@ class AddFieldDialog(QDialog):
                 value["helpText"] = info.description
             if info.enum_values:
                 value["options"] = [{"label": v, "value": v} for v in info.enum_values]
-            if info.kind == "number" and (info.minimum is not None or info.maximum is not None):
+            if info.kind == "number" and (
+                info.minimum is not None or info.maximum is not None
+            ):
                 bounds: dict[str, Any] = {}
                 if info.minimum is not None:
                     bounds["min"] = info.minimum
@@ -1696,7 +1749,9 @@ class AddFieldDialog(QDialog):
 
 
 def _free_text_hint() -> str:
-    return 'JSON is parsed when valid: 0.0000025, true, "chat", ["us-east-1"], {"min": 0}'
+    return (
+        'JSON is parsed when valid: 0.0000025, true, "chat", ["us-east-1"], {"min": 0}'
+    )
 
 
 def _field_hint(info: FieldInfo) -> str:
@@ -1708,7 +1763,7 @@ def _field_hint(info: FieldInfo) -> str:
             )
         return "Plain number, no quotes"
     if info.kind == "array":
-        return f'JSON list, e.g. {json.dumps(["value"])}'
+        return f"JSON list, e.g. {json.dumps(['value'])}"
     if info.kind == "object":
         return 'JSON object, e.g. {"min": 0, "max": 10}'
     if info.kind == "string":
@@ -1725,7 +1780,7 @@ def _descriptor_hint(info: DescriptorInfo) -> str:
         if info.min_elements is not None or info.max_elements is not None:
             low = info.min_elements if info.min_elements is not None else 0
             high = info.max_elements if info.max_elements is not None else "any"
-            return f"JSON list of {low} to {high} entries, e.g. [\"value\"]"
+            return f'JSON list of {low} to {high} entries, e.g. ["value"]'
         return 'JSON list, e.g. ["value"]'
     if info.kind == "object":
         return "JSON object"

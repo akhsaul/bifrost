@@ -184,9 +184,17 @@ def test_non_integer_limits_are_rejected():
 def test_duplicate_id_within_a_slice_is_rejected():
     dup = dict(CHAT_MODEL)
     data = opencode_payload(
-        ("opencode", {"id": "opencode", "npm": "@ai-sdk/openai", "models": {
-            "a": dup, "b": dict(dup),
-        }})
+        (
+            "opencode",
+            {
+                "id": "opencode",
+                "npm": "@ai-sdk/openai",
+                "models": {
+                    "a": dup,
+                    "b": dict(dup),
+                },
+            },
+        )
     )
     with pytest.raises(OpencodeImportError, match="duplicate"):
         parse_opencode_models(data)
@@ -196,8 +204,14 @@ def test_same_id_across_slices_is_kept_not_an_error():
     rows = parse_opencode_models(
         opencode_payload(
             ("opencode", opencode_slice(CHAT_MODEL)),
-            ("opencode-go", {"id": "opencode-go", "npm": "@ai-sdk/openai",
-                             "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)}}),
+            (
+                "opencode-go",
+                {
+                    "id": "opencode-go",
+                    "npm": "@ai-sdk/openai",
+                    "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)},
+                },
+            ),
         )
     )
     assert [provider for provider, _, _ in rows] == ["opencode-zen", "opencode-go"]
@@ -205,8 +219,14 @@ def test_same_id_across_slices_is_kept_not_an_error():
 
 def test_slices_convert_in_fixed_order_regardless_of_file_order():
     data = opencode_payload(
-        ("opencode-go", {"id": "opencode-go", "npm": "@ai-sdk/openai",
-                         "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)}}),
+        (
+            "opencode-go",
+            {
+                "id": "opencode-go",
+                "npm": "@ai-sdk/openai",
+                "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)},
+            },
+        ),
         ("opencode", opencode_slice(CHAT_MODEL)),
     )
     rows = parse_opencode_models(data)
@@ -229,39 +249,45 @@ def test_other_slices_are_discarded():
 
 
 def test_anthropic_npm_resolves_to_messages():
-    entry = opencode_model_to_entry(ANTHROPIC_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/messages"]
 
 
 def test_google_npm_resolves_to_per_model_path():
-    entry = opencode_model_to_entry(GEMINI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        GEMINI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/models/gemini-3-flash"]
 
 
 def test_openai_npm_resolves_to_responses():
-    entry = opencode_model_to_entry(OPENAI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        OPENAI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/responses"]
 
 
 def test_openai_compatible_beats_openai_substring():
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/chat/completions"]
 
 
 def test_slice_npm_is_the_fallback_when_model_has_none():
     assert "provider" not in CHAT_MODEL
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/chat/completions"]
 
 
 def test_model_npm_beats_slice_npm():
-    entry = opencode_model_to_entry(ANTHROPIC_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supported_endpoints"] == ["/v1/messages"]
 
 
@@ -282,8 +308,9 @@ def test_missing_npm_everywhere_is_rejected_not_guessed():
 
 
 def test_anthropic_maps_costs_per_token_with_cache_and_deprecated():
-    entry = opencode_model_to_entry(ANTHROPIC_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     params = entry["parameters"]
     assert params["provider"] == "opencode-zen"
     assert params["mode"] == "chat"
@@ -312,20 +339,29 @@ def test_anthropic_maps_costs_per_token_with_cache_and_deprecated():
 
 
 def test_effort_default_is_the_smallest_level_and_kept_verbatim():
-    entry = opencode_model_to_entry(GEMINI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        GEMINI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     params = entry["parameters"]
     assert params["reasoning_effort_levels"] == ["minimal", "low", "medium", "high"]
     assert params["default_reasoning_effort"] == "minimal"
-    effort = next(d for d in params["model_parameters"] if d["id"] == "reasoning_effort")
-    assert [o["value"] for o in effort["options"]] == ["minimal", "low", "medium", "high"]
+    effort = next(
+        d for d in params["model_parameters"] if d["id"] == "reasoning_effort"
+    )
+    assert [o["value"] for o in effort["options"]] == [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+    ]
     assert effort["default"] == "minimal"
 
 
 def test_effort_empty_model_gets_explicit_empty_and_no_descriptor():
     """The big-pickle case: no ladder, no descriptor, no invented default."""
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     params = entry["parameters"]
     assert params["supports_reasoning"] is True
     assert params["supports_reasoning_effort"] is False
@@ -337,19 +373,23 @@ def test_effort_empty_model_gets_explicit_empty_and_no_descriptor():
 def test_none_effort_level_sets_none_flag_not_default():
     model = dict(CHAT_MODEL)
     model["reasoning_options"] = [{"type": "effort", "values": ["none", "high"]}]
-    entry = opencode_model_to_entry(model, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        model, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     params = entry["parameters"]
     assert params["reasoning_effort_levels"] == ["none", "high"]
     assert "default_reasoning_effort" not in params
     assert params["supports_none_reasoning_effort"] is True
-    effort = next(d for d in params["model_parameters"] if d["id"] == "reasoning_effort")
+    effort = next(
+        d for d in params["model_parameters"] if d["id"] == "reasoning_effort"
+    )
     assert "default" not in effort
 
 
 def test_toggle_maps_to_disable_flag_and_thinking_descriptor():
-    entry = opencode_model_to_entry(AUDIO_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        AUDIO_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     params = entry["parameters"]
     assert params["supports_reasoning_disable"] is True
     assert [d["id"] for d in params["model_parameters"]] == ["thinking"]
@@ -358,8 +398,9 @@ def test_toggle_maps_to_disable_flag_and_thinking_descriptor():
 def test_budget_bounds_map_to_reasoning_budget():
     model = dict(CHAT_MODEL)
     model["reasoning_options"] = [{"type": "budget_tokens", "max": 81920}]
-    entry = opencode_model_to_entry(model, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        model, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["reasoning_budget"] == {"max": 81920}
 
 
@@ -378,33 +419,38 @@ def test_unknown_reasoning_option_type_is_rejected():
 
 
 def test_temperature_false_maps_to_no_sampling_params():
-    entry = opencode_model_to_entry(OPENAI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        OPENAI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supports_sampling_params"] is False
 
 
 def test_temperature_true_leaves_sampling_params_unset():
-    entry = opencode_model_to_entry(ANTHROPIC_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert "supports_sampling_params" not in entry["parameters"]
 
 
 def test_structured_output_maps_explicitly_both_ways():
     on_model = dict(CHAT_MODEL, structured_output=True)
-    on = opencode_model_to_entry(on_model, "opencode-zen",
-                                 "@ai-sdk/openai-compatible", [])
+    on = opencode_model_to_entry(
+        on_model, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert on["parameters"]["supports_response_schema"] is True
     off_model = dict(CHAT_MODEL)
     off_model.pop("structured_output", None)
-    off = opencode_model_to_entry(off_model, "opencode-zen",
-                                  "@ai-sdk/openai-compatible", [])
+    off = opencode_model_to_entry(
+        off_model, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert "supports_response_schema" not in off["parameters"]
 
 
 def test_tier_200k_maps_to_above_200k_fields():
     warnings: list[str] = []
-    entry = opencode_model_to_entry(TIERED_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", warnings)
+    entry = opencode_model_to_entry(
+        TIERED_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", warnings
+    )
     pricing = entry["pricing"]
     assert pricing["input_cost_per_token_above_200k_tokens"] == 6e-06
     assert pricing["output_cost_per_token_above_200k_tokens"] == 2.25e-05
@@ -420,11 +466,13 @@ def test_tier_without_counterpart_warns_and_drops():
     model["cost"] = {
         "input": 0.12,
         "output": 0.48,
-        "tiers": [{"input": 0.24, "output": 0.96,
-                   "tier": {"size": 256000, "type": "context"}}],
+        "tiers": [
+            {"input": 0.24, "output": 0.96, "tier": {"size": 256000, "type": "context"}}
+        ],
     }
-    entry = opencode_model_to_entry(model, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", warnings)
+    entry = opencode_model_to_entry(
+        model, "opencode-zen", "@ai-sdk/openai-compatible", warnings
+    )
     assert entry["pricing"]["input_cost_per_token"] == 1.2e-07
     assert "input_cost_per_token_above_200k_tokens" not in entry["pricing"]
     assert len(warnings) == 1 and "256000" in warnings[0]
@@ -438,29 +486,35 @@ def test_unknown_cost_field_is_rejected():
 
 
 def test_audio_cost_maps_to_audio_token_field():
-    entry = opencode_model_to_entry(AUDIO_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        AUDIO_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["pricing"]["input_cost_per_audio_token"] == 1.5e-06
 
 
 def test_free_tier_zero_is_written_not_omitted():
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["pricing"]["input_cost_per_token"] == 0
     assert entry["pricing"]["output_cost_per_token"] == 0
 
 
 def test_float_division_noise_is_rounded_off():
     # 0.8/1e6 is 8.000000000000001e-07 unrounded; the file must say 8e-07.
-    assert opencode_model_to_entry(
-        ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
-    )["pricing"]["input_cost_per_token"] == 8e-07
+    assert (
+        opencode_model_to_entry(
+            ANTHROPIC_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+        )["pricing"]["input_cost_per_token"]
+        == 8e-07
+    )
 
 
 def test_no_base_model_and_no_omitted_fields():
     """The key is the identity; dead fields Go would drop are not persisted."""
-    entry = opencode_model_to_entry(OPENAI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        OPENAI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     for section in ("parameters", "pricing"):
         for dead in (
             "base_model",
@@ -483,17 +537,25 @@ def test_no_base_model_and_no_omitted_fields():
 
 
 def test_pricing_carries_no_capability_flags_or_descriptors():
-    entry = opencode_model_to_entry(GEMINI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        GEMINI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     pricing = entry["pricing"]
     assert "model_parameters" not in pricing
     assert "supported_endpoints" not in pricing
     assert "supports_reasoning" not in pricing
     assert set(pricing) <= {
-        "mode", "provider", "max_input_tokens", "max_output_tokens", "max_tokens",
+        "mode",
+        "provider",
+        "max_input_tokens",
+        "max_output_tokens",
+        "max_tokens",
         "context_length",
-        "is_deprecated", "input_cost_per_token", "output_cost_per_token",
-        "cache_read_input_token_cost", "cache_creation_input_token_cost",
+        "is_deprecated",
+        "input_cost_per_token",
+        "output_cost_per_token",
+        "cache_read_input_token_cost",
+        "cache_creation_input_token_cost",
         "input_cost_per_audio_token",
         "input_cost_per_token_above_200k_tokens",
         "output_cost_per_token_above_200k_tokens",
@@ -507,21 +569,24 @@ def test_pricing_carries_no_capability_flags_or_descriptors():
 
 
 def test_non_deprecated_model_carries_no_deprecated_flag():
-    entry = opencode_model_to_entry(GEMINI_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        GEMINI_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert "is_deprecated" not in entry["pricing"]
     assert "is_deprecated" not in entry["parameters"]
 
 
 def test_modalities_without_image_reports_vision_false():
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["supports_vision"] is False
 
 
 def test_limit_input_has_no_counterpart_and_is_omitted():
-    entry = opencode_model_to_entry(CHAT_MODEL, "opencode-zen",
-                                    "@ai-sdk/openai-compatible", [])
+    entry = opencode_model_to_entry(
+        CHAT_MODEL, "opencode-zen", "@ai-sdk/openai-compatible", []
+    )
     assert entry["parameters"]["max_input_tokens"] == 200000
     assert "input" not in entry["parameters"]
 
@@ -538,7 +603,8 @@ def _catalog(*models, npm="@ai-sdk/openai-compatible"):
 def test_import_keys_carry_slice_provider_prefix():
     result = import_opencode_models(_catalog(ANTHROPIC_MODEL, CHAT_MODEL), {})
     assert set(result.entries) == {
-        "opencode-zen/claude-3-5-haiku", "opencode-zen/big-pickle",
+        "opencode-zen/claude-3-5-haiku",
+        "opencode-zen/big-pickle",
     }
     assert result.added == ["opencode-zen/claude-3-5-haiku", "opencode-zen/big-pickle"]
     assert result.skipped == [] and result.overwritten == []
@@ -546,12 +612,20 @@ def test_import_keys_carry_slice_provider_prefix():
 
 def test_opencode_go_slice_maps_to_opencode_go_provider():
     result = import_opencode_models(
-        {"opencode-go": {"id": "opencode-go", "npm": "@ai-sdk/openai",
-                        "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)}}},
+        {
+            "opencode-go": {
+                "id": "opencode-go",
+                "npm": "@ai-sdk/openai",
+                "models": {CHAT_MODEL["id"]: dict(CHAT_MODEL)},
+            }
+        },
         {},
     )
     assert set(result.entries) == {"opencode-go/big-pickle"}
-    assert result.entries["opencode-go/big-pickle"]["parameters"]["provider"] == "opencode-go"
+    assert (
+        result.entries["opencode-go/big-pickle"]["parameters"]["provider"]
+        == "opencode-go"
+    )
 
 
 def test_existing_entry_is_skipped_by_default():
@@ -565,7 +639,9 @@ def test_existing_entry_is_skipped_by_default():
 
 def test_existing_entry_is_replaced_with_overwrite():
     overlay = {"opencode-zen/big-pickle": {"parameters": {"mode": "chat"}}}
-    result = import_opencode_models(_catalog(CHAT_MODEL), overlay, overwrite_existing=True)
+    result = import_opencode_models(
+        _catalog(CHAT_MODEL), overlay, overwrite_existing=True
+    )
     assert result.overwritten == ["opencode-zen/big-pickle"]
     merged = apply_opencode_import(dict(overlay), result, overwrite_existing=True)
     assert merged["opencode-zen/big-pickle"]["parameters"]["supports_reasoning"] is True
@@ -576,8 +652,9 @@ def test_warnings_belong_to_imported_entries_only():
     model["cost"] = {
         "input": 0.12,
         "output": 0.48,
-        "tiers": [{"input": 0.24, "output": 0.96,
-                   "tier": {"size": 256000, "type": "context"}}],
+        "tiers": [
+            {"input": 0.24, "output": 0.96, "tier": {"size": 256000, "type": "context"}}
+        ],
     }
     warned_key = "opencode-zen/" + model["id"]
     overlay = {warned_key: {"parameters": {"mode": "chat"}}}
@@ -611,9 +688,15 @@ def test_cli_import_creates_custom_file(tmp_path):
     src = tmp_path / "opencode-models.json"
     custom = tmp_path / "custom.json"
     _write(src, _catalog(CHAT_MODEL))
-    code = cli.main([
-        "import-opencode", "--opencode-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-opencode",
+            "--opencode-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["opencode-zen/big-pickle"]["parameters"]["supports_reasoning"] is True
@@ -624,9 +707,15 @@ def test_cli_import_skips_existing_without_flag(tmp_path, capsys):
     custom = tmp_path / "custom.json"
     _write(src, _catalog(CHAT_MODEL))
     _write(custom, {"opencode-zen/big-pickle": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-opencode", "--opencode-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-opencode",
+            "--opencode-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["opencode-zen/big-pickle"] == {"parameters": {"mode": "chat"}}
@@ -638,10 +727,16 @@ def test_cli_import_overwrites_with_flag(tmp_path):
     custom = tmp_path / "custom.json"
     _write(src, _catalog(CHAT_MODEL))
     _write(custom, {"opencode-zen/big-pickle": {"parameters": {"mode": "chat"}}})
-    code = cli.main([
-        "import-opencode", "--opencode-models", str(src), "--custom", str(custom),
-        "--overwrite-existing",
-    ])
+    code = cli.main(
+        [
+            "import-opencode",
+            "--opencode-models",
+            str(src),
+            "--custom",
+            str(custom),
+            "--overwrite-existing",
+        ]
+    )
     assert code == cli.EXIT_OK
     saved = json.loads(custom.read_text(encoding="utf-8"))
     assert saved["opencode-zen/big-pickle"]["parameters"]["supports_reasoning"] is True
@@ -651,9 +746,16 @@ def test_cli_import_dry_run_writes_nothing(tmp_path, capsys):
     src = tmp_path / "opencode-models.json"
     custom = tmp_path / "custom.json"
     _write(src, _catalog(CHAT_MODEL))
-    code = cli.main([
-        "import-opencode", "--opencode-models", str(src), "--custom", str(custom), "--dry-run",
-    ])
+    code = cli.main(
+        [
+            "import-opencode",
+            "--opencode-models",
+            str(src),
+            "--custom",
+            str(custom),
+            "--dry-run",
+        ]
+    )
     assert code == cli.EXIT_OK
     assert not custom.exists()
     assert "opencode-zen/big-pickle" in capsys.readouterr().out
@@ -663,9 +765,15 @@ def test_cli_import_rejects_non_opencode_file(tmp_path):
     src = tmp_path / "opencode-models.json"
     custom = tmp_path / "custom.json"
     _write(src, {"hello": "world"})
-    code = cli.main([
-        "import-opencode", "--opencode-models", str(src), "--custom", str(custom),
-    ])
+    code = cli.main(
+        [
+            "import-opencode",
+            "--opencode-models",
+            str(src),
+            "--custom",
+            str(custom),
+        ]
+    )
     assert code == cli.EXIT_VALIDATION
     assert not custom.exists()
 
@@ -687,7 +795,9 @@ def gui_app():
 
 
 def test_opencode_import_dialog_reports_counts(gui_app):
-    dialog = OpencodeImportDialog("opencode-models.json", ["opencode-zen/a"], ["opencode-go/b"])
+    dialog = OpencodeImportDialog(
+        "opencode-models.json", ["opencode-zen/a"], ["opencode-go/b"]
+    )
     text = dialog._list_text.toPlainText()
     assert "+ opencode-zen/a" in text
     assert "= opencode-go/b (already present)" in text
@@ -697,7 +807,9 @@ def test_opencode_import_dialog_reports_counts(gui_app):
 
 def test_opencode_import_dialog_shows_warnings(gui_app):
     dialog = OpencodeImportDialog(
-        "opencode-models.json", ["opencode-zen/a"], [],
+        "opencode-models.json",
+        ["opencode-zen/a"],
+        [],
         ["opencode-zen/a: dropped tier with context size 256000"],
     )
     assert "256000" in dialog._list_text.toPlainText()
@@ -726,18 +838,24 @@ def test_window_import_applies_to_overlay(gui_app, monkeypatch, tmp_path):
     src.write_text(_json.dumps(_catalog(CHAT_MODEL)), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(src), "JSON files (*.json)")),
     )
     monkeypatch.setattr(
-        OpencodeImportDialog, "exec", lambda self: QDialog.Accepted,
+        OpencodeImportDialog,
+        "exec",
+        lambda self: QDialog.Accepted,
     )
 
     window = MainWindow()
     window.overlay = {}
     window._on_import_opencode()
     assert "opencode-zen/big-pickle" in window.overlay
-    assert window.overlay["opencode-zen/big-pickle"]["parameters"]["supports_reasoning"] is True
+    assert (
+        window.overlay["opencode-zen/big-pickle"]["parameters"]["supports_reasoning"]
+        is True
+    )
     assert window.dirty is True
     assert "Save To" in window.status_label.text()
 
@@ -753,7 +871,8 @@ def test_window_import_cancel_leaves_overlay_untouched(gui_app, monkeypatch, tmp
     src.write_text(_json.dumps(_catalog(CHAT_MODEL)), encoding="utf-8")
 
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(src), "JSON files (*.json)")),
     )
     monkeypatch.setattr(OpencodeImportDialog, "exec", lambda self: QDialog.Rejected)
@@ -775,12 +894,14 @@ def test_window_import_bad_file_shows_error_and_writes_nothing(
     bad = tmp_path / "bad.json"
     bad.write_text('{"nope": true}', encoding="utf-8")
     monkeypatch.setattr(
-        QFileDialog, "getOpenFileName",
+        QFileDialog,
+        "getOpenFileName",
         staticmethod(lambda *a, **k: (str(bad), "JSON files (*.json)")),
     )
     seen: dict = {}
     monkeypatch.setattr(
-        QMessageBox, "critical",
+        QMessageBox,
+        "critical",
         staticmethod(lambda *a, **k: seen.setdefault("shown", True)),
     )
 
