@@ -266,3 +266,7 @@ tests/e2e/clis/reports
 
 # graphify files
 graphify-out/
+
+# debug files
+*.mitm
+*.har
