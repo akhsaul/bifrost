@@ -32,12 +32,13 @@ func TestGetModelParameters_ResolvesQualifiedAndBareIDs(t *testing.T) {
 		{Model: "openrouter/moonshotai/kimi-k2.5", Data: `{"model_parameters":[{"id":"temperature"}]}`},
 		{Model: "claude-haiku-4-5", Data: `{"provider":"anthropic","model_parameters":[{"id":"temperature"},{"id":"top_p"}]}`},
 		{Model: "zed/claude-haiku-4-5", Data: `{"provider":"zed","model_parameters":[{"id":"thinking"}]}`},
+		{Model: "opencode-zen/deepseek-v4.1-flash-free", Data: `{"provider":"opencode-zen","default_reasoning_effort":"low","model_parameters":[{"id":"reasoning_effort"}]}`},
 	}))
 
 	ds := datasheet.New(store, &mockLogger{}, datasheet.Config{})
 	rows, err := ds.LoadModelParamsFromDB(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 4, rows)
+	require.Equal(t, 5, rows)
 
 	h := &ProviderHandler{
 		dbStore: store,
@@ -115,6 +116,20 @@ func TestGetModelParameters_ResolvesQualifiedAndBareIDs(t *testing.T) {
 			provider:   "openai",
 			wantStatus: fasthttp.StatusNotFound,
 		},
+		{
+			name:       "bare model with -free provider hint resolves to base provider row",
+			model:      "deepseek-v4.1-flash-free",
+			provider:   "opencode-zen-free",
+			wantStatus: fasthttp.StatusOK,
+			wantBody:   `{"provider":"opencode-zen","default_reasoning_effort":"low","model_parameters":[{"id":"reasoning_effort"}]}`,
+		},
+		{
+			name:       "qualified model with -free provider hint resolves to base provider row",
+			model:      "opencode-zen/deepseek-v4.1-flash-free",
+			provider:   "opencode-zen-free",
+			wantStatus: fasthttp.StatusOK,
+			wantBody:   `{"provider":"opencode-zen","default_reasoning_effort":"low","model_parameters":[{"id":"reasoning_effort"}]}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -149,5 +164,16 @@ func TestGetModelParameters_ResolvesQualifiedAndBareIDs(t *testing.T) {
 
 		require.Equal(t, fasthttp.StatusOK, reqCtx.Response.StatusCode())
 		require.Equal(t, `{"model_parameters":[{"id":"reasoning_effort"}]}`, string(reqCtx.Response.Body()))
+
+		// Also test -free folding on DB fallback
+		var reqFree fasthttp.Request
+		reqFree.SetRequestURI("/api/models/parameters?model=deepseek-v4.1-flash-free&provider=opencode-zen-free")
+		reqFreeCtx := &fasthttp.RequestCtx{}
+		reqFreeCtx.Init(&reqFree, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 12345}, nil)
+
+		bare.getModelParameters(reqFreeCtx)
+
+		require.Equal(t, fasthttp.StatusOK, reqFreeCtx.Response.StatusCode())
+		require.Equal(t, `{"provider":"opencode-zen","default_reasoning_effort":"low","model_parameters":[{"id":"reasoning_effort"}]}`, string(reqFreeCtx.Response.Body()))
 	})
 }

@@ -48,8 +48,10 @@ func CapabilitiesFor(provider ModelProvider, model string) *ModelCapabilities {
 // "meta-llama/Llama-3.1-8B" and cross-provider forms like "openai/gpt-5.1" on
 // provider "openrouter" survive untouched.
 func normalizeCapabilityModel(provider ModelProvider, model string) string {
-	if p, bare := ParseModelString(model, ""); p == provider && bare != "" {
-		return bare
+	if p, bare := ParseModelString(model, ""); bare != "" {
+		if p == provider || (strings.HasSuffix(string(provider), "-free") && strings.TrimSuffix(string(provider), "-free") == string(p)) {
+			return bare
+		}
 	}
 	return model
 }

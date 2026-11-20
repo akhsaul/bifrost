@@ -347,7 +347,24 @@ func (s *Store) LoadModelCapabilities(ctx context.Context, provider schemas.Mode
 		caps, _ := s.patchedCapabilities(nil, string(provider), model)
 		return caps, nil
 	}
-	candidates := s.modelParameterCandidates(model)
+	_, bareOfModel := schemas.ParseModelString(model, "")
+	if bareOfModel == "" {
+		bareOfModel = model
+	}
+	rawCandidates := s.modelParameterCandidates(model)
+	candidates := make([]string, 0, len(rawCandidates)+2)
+	addCandidate := func(c string) {
+		if c != "" && !slices.Contains(candidates, c) {
+			candidates = append(candidates, c)
+		}
+	}
+	addCandidate(string(provider) + "/" + bareOfModel)
+	if folded := foldFreeTierProvider(provider); folded != string(provider) {
+		addCandidate(folded + "/" + bareOfModel)
+	}
+	for _, c := range rawCandidates {
+		addCandidate(c)
+	}
 	for _, candidate := range candidates {
 		row, err := s.configStore.GetModelParametersByModel(ctx, candidate)
 		if err != nil {
@@ -443,14 +460,23 @@ func (s *Store) ResolveModelParametersForProvider(ctx context.Context, model str
 	if s.configStore == nil {
 		return nil, nil
 	}
-	modelProvider, _ := schemas.ParseModelString(model, "")
-	if modelProvider != "" && strings.TrimSpace(string(provider)) != "" && modelProvider != provider {
+	modelProvider, bareOfModel := schemas.ParseModelString(model, "")
+	if modelProvider != "" && strings.TrimSpace(string(provider)) != "" && modelProvider != provider &&
+		normalizeProvider(string(modelProvider)) != foldFreeTierProvider(provider) {
 		return nil, configstore.ErrNotFound
+	}
+	if bareOfModel == "" {
+		bareOfModel = model
 	}
 	// 1. The model's own qualified form under the hinted provider wins when
 	// the row exists ("claude-haiku-4-5" + zed → "zed/claude-haiku-4-5").
-	if _, bareOfModel := schemas.ParseModelString(model, ""); bareOfModel == model {
-		if params, err := s.configStore.GetModelParametersByModel(ctx, string(provider)+"/"+model); err == nil {
+	if params, err := s.configStore.GetModelParametersByModel(ctx, string(provider)+"/"+bareOfModel); err == nil {
+		return s.patchParamsRow(params, model), nil
+	} else if !errors.Is(err, configstore.ErrNotFound) {
+		return nil, err
+	}
+	if folded := foldFreeTierProvider(provider); folded != string(provider) {
+		if params, err := s.configStore.GetModelParametersByModel(ctx, folded+"/"+bareOfModel); err == nil {
 			return s.patchParamsRow(params, model), nil
 		} else if !errors.Is(err, configstore.ErrNotFound) {
 			return nil, err
@@ -458,7 +484,8 @@ func (s *Store) ResolveModelParametersForProvider(ctx context.Context, model str
 	}
 	for _, candidate := range s.modelParameterCandidates(model) {
 		candidateProvider, _ := schemas.ParseModelString(candidate, "")
-		if candidateProvider != "" && candidateProvider != provider {
+		if candidateProvider != "" && candidateProvider != provider &&
+			normalizeProvider(string(candidateProvider)) != foldFreeTierProvider(provider) {
 			continue
 		}
 		params, err := s.configStore.GetModelParametersByModel(ctx, candidate)
@@ -471,12 +498,10 @@ func (s *Store) ResolveModelParametersForProvider(ctx context.Context, model str
 		if params == nil {
 			continue
 		}
-		if candidateProvider == "" {
-			rowProvider := gjson.Get(params.Data, "provider").String()
-			if rowProvider != "" &&
-				(rowProvider != string(provider) && normalizeProvider(rowProvider) != foldFreeTierProvider(provider)) {
-				continue
-			}
+		rowProvider := gjson.Get(params.Data, "provider").String()
+		if rowProvider != "" &&
+			(rowProvider != string(provider) && normalizeProvider(rowProvider) != foldFreeTierProvider(provider)) {
+			continue
 		}
 		return s.patchParamsRow(params, model), nil
 	}

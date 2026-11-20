@@ -245,6 +245,48 @@ func TestLoadModelCapabilities_MatchesFreeProviderBaseRows(t *testing.T) {
 	}
 }
 
+func TestResolveModelParametersForProvider_FoldsFreeTierProvider(t *testing.T) {
+	const model = "deepseek-v4.1-flash-free"
+	rows := map[string]string{
+		"opencode-zen/" + model: `{"provider":"opencode-zen","mode":"chat","default_reasoning_effort":"low","supported_endpoints":["/v1/chat/completions"]}`,
+	}
+	s := NewTestStore(nil)
+	s.configStore = paramsOnlyConfigStore{rows: rows}
+
+	// 1. Bare model with -free provider should resolve the base provider's row.
+	row, err := s.ResolveModelParametersForProvider(context.Background(), model, schemas.OpencodeZenFree)
+	if err != nil {
+		t.Fatalf("ResolveModelParametersForProvider(bare, opencode-zen-free) failed: %v", err)
+	}
+	if row == nil || row.Model != "opencode-zen/"+model {
+		t.Fatalf("got row %v, want opencode-zen/%s", row, model)
+	}
+
+	// 2. Qualified model with -free provider should also resolve without mismatch error.
+	qualRow, err := s.ResolveModelParametersForProvider(context.Background(), "opencode-zen/"+model, schemas.OpencodeZenFree)
+	if err != nil {
+		t.Fatalf("ResolveModelParametersForProvider(qualified, opencode-zen-free) failed: %v", err)
+	}
+	if qualRow == nil || qualRow.Model != "opencode-zen/"+model {
+		t.Fatalf("got row %v, want opencode-zen/%s", qualRow, model)
+	}
+
+	// 3. LoadModelCapabilities for -free provider should discover the row directly without needing modelParameterKeys.
+	caps, err := s.LoadModelCapabilities(context.Background(), schemas.OpencodeZenFree, model)
+	if err != nil {
+		t.Fatalf("LoadModelCapabilities(opencode-zen-free, bare) failed: %v", err)
+	}
+	if caps == nil {
+		t.Fatal("expected capabilities, got nil")
+	}
+	if caps.DefaultReasoningEffort == nil || *caps.DefaultReasoningEffort != "low" {
+		t.Errorf("DefaultReasoningEffort = %v, want %q", caps.DefaultReasoningEffort, "low")
+	}
+	if !slices.Contains(caps.SupportedEndpoints, "/v1/chat/completions") {
+		t.Errorf("SupportedEndpoints does not contain /v1/chat/completions: %v", caps.SupportedEndpoints)
+	}
+}
+
 // Folding a "-free" provider must not fold the other normalizeProvider aliases
 // in the same breath: doing so would let a bedrock_mantle request answer with a
 // plain bedrock row, which is exactly what TestLoadModelCapabilities_MatchesBedrockMantleRows guards.

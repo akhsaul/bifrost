@@ -105,6 +105,19 @@ func (mc *ModelCatalog) IsTextCompletionSupported(model string, provider schemas
 	return mc.datasheet.IsTextCompletionSupported(model, provider)
 }
 
+// NormalizeProvider folds equivalent provider identifiers onto the canonical
+// provider name used by the pricing catalog.
+func NormalizeProvider(p string) string {
+	return datasheet.NormalizeProvider(p)
+}
+
+// FoldFreeTierProvider resolves a runtime provider onto the base provider the
+// datasheet files its free-tier models under ("openrouter-free" -> "openrouter",
+// "opencode-zen-free" -> "opencode-zen").
+func FoldFreeTierProvider(p schemas.ModelProvider) string {
+	return datasheet.FoldFreeTierProvider(p)
+}
+
 // GetPricingEntryForModel returns any pricing entry for the model across
 // known modes. Used by the inference handler to enrich list-models responses.
 func (mc *ModelCatalog) GetPricingEntryForModel(model string, provider schemas.ModelProvider) *PricingEntry {

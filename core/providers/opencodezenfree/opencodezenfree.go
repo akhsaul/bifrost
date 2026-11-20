@@ -6,6 +6,7 @@ package opencodezenfree
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -285,14 +286,18 @@ func ensureOpencodeZenFreeDefaults(request *schemas.BifrostResponsesRequest, ses
 	if request.Params.StreamOptions != nil && request.Params.StreamOptions.IncludeObfuscation == nil {
 		request.Params.StreamOptions = nil
 	}
+	caps := schemas.ResolveModelCaps(schemas.OpencodeZenFree, request.Model)
+	defaultEffort := caps.DefaultReasoningEffort(DefaultReasoningEffort)
+	levels := caps.ReasoningEffortLevels(nil)
 	if request.Params.Reasoning == nil {
 		request.Params.Reasoning = &schemas.ResponsesParametersReasoning{
-			Effort:  schemas.Ptr(DefaultReasoningEffort),
+			Effort:  schemas.Ptr(defaultEffort),
 			Summary: schemas.Ptr(DefaultReasoningSummary),
 		}
 	} else {
-		if request.Params.Reasoning.Effort == nil || *request.Params.Reasoning.Effort == "" {
-			request.Params.Reasoning.Effort = schemas.Ptr(DefaultReasoningEffort)
+		if request.Params.Reasoning.Effort == nil || *request.Params.Reasoning.Effort == "" ||
+			(*request.Params.Reasoning.Effort == "auto" && len(levels) > 0 && !slices.Contains(levels, "auto")) {
+			request.Params.Reasoning.Effort = schemas.Ptr(defaultEffort)
 		}
 		if request.Params.Reasoning.Summary == nil || *request.Params.Reasoning.Summary == "" {
 			request.Params.Reasoning.Summary = schemas.Ptr(DefaultReasoningSummary)

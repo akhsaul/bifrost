@@ -1645,7 +1645,8 @@ func (h *ProviderHandler) getModelParameters(ctx *fasthttp.RequestCtx) {
 // key is tried first, then the bare model only if its embedded provider JSON
 // field matches. Strict: any other provider's row stays untouched.
 func (h *ProviderHandler) resolveModelParametersStrictDB(ctx *fasthttp.RequestCtx, model string, provider schemas.ModelProvider) (*tables.TableModelParameters, error) {
-	if modelProvider, _ := schemas.ParseModelString(model, ""); modelProvider != "" && modelProvider != provider {
+	if modelProvider, _ := schemas.ParseModelString(model, ""); modelProvider != "" && modelProvider != provider &&
+		modelcatalog.NormalizeProvider(string(modelProvider)) != modelcatalog.FoldFreeTierProvider(provider) {
 		return nil, configstore.ErrNotFound
 	}
 	qualified := string(provider) + "/" + model
@@ -1654,6 +1655,13 @@ func (h *ProviderHandler) resolveModelParametersStrictDB(ctx *fasthttp.RequestCt
 			return params, nil
 		} else if !errors.Is(err, configstore.ErrNotFound) {
 			return nil, err
+		}
+		if folded := modelcatalog.FoldFreeTierProvider(provider); folded != string(provider) {
+			if params, err := h.dbStore.GetModelParametersByModel(ctx, folded+"/"+model); err == nil {
+				return params, nil
+			} else if !errors.Is(err, configstore.ErrNotFound) {
+				return nil, err
+			}
 		}
 	}
 	params, err := h.dbStore.GetModelParametersByModel(ctx, model)
@@ -1664,7 +1672,8 @@ func (h *ProviderHandler) resolveModelParametersStrictDB(ctx *fasthttp.RequestCt
 		return nil, configstore.ErrNotFound
 	}
 	rowProvider := gjson.Get(params.Data, "provider").String()
-	if rowProvider != "" && rowProvider != string(provider) {
+	if rowProvider != "" && rowProvider != string(provider) &&
+		modelcatalog.NormalizeProvider(rowProvider) != modelcatalog.FoldFreeTierProvider(provider) {
 		return nil, configstore.ErrNotFound
 	}
 	return params, nil

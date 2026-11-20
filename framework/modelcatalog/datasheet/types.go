@@ -541,6 +541,19 @@ func foldFreeTierProvider(p schemas.ModelProvider) string {
 	return normalizeProvider(base)
 }
 
+// NormalizeProvider folds equivalent provider identifiers onto the canonical
+// provider name used by the pricing catalog.
+func NormalizeProvider(p string) string {
+	return normalizeProvider(p)
+}
+
+// FoldFreeTierProvider resolves a runtime provider onto the base provider the
+// datasheet files its free-tier models under ("openrouter-free" → "openrouter",
+// "opencode-zen-free" → "opencode-zen").
+func FoldFreeTierProvider(p schemas.ModelProvider) string {
+	return foldFreeTierProvider(p)
+}
+
 // isFreeTierModel reports whether a catalog model name identifies a free-tier
 // model. The two live providers disagree on spelling — opencode suffixes the
 // model ("muse-spark-1.3-contributor-free") while openrouter appends a variant

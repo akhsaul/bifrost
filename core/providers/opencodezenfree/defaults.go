@@ -1,6 +1,7 @@
 package opencodezenfree
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/maximhq/bifrost/core/schemas"
@@ -201,6 +202,18 @@ func ensureOpencodeZenFreeChatDefaults(request *schemas.BifrostChatRequest) {
 	}
 	if request.Params.Store == nil {
 		request.Params.Store = schemas.Ptr(false)
+	}
+	caps := schemas.ResolveModelCaps(schemas.OpencodeZenFree, request.Model)
+	if defaultEffort := caps.DefaultReasoningEffort(""); defaultEffort != "" {
+		levels := caps.ReasoningEffortLevels(nil)
+		if request.Params.Reasoning == nil {
+			request.Params.Reasoning = &schemas.ChatReasoning{
+				Effort: schemas.Ptr(defaultEffort),
+			}
+		} else if request.Params.Reasoning.Effort == nil || *request.Params.Reasoning.Effort == "" ||
+			(*request.Params.Reasoning.Effort == "auto" && len(levels) > 0 && !slices.Contains(levels, "auto")) {
+			request.Params.Reasoning.Effort = schemas.Ptr(defaultEffort)
+		}
 	}
 	if isTitleGenerationChatRequest(request.Input) {
 		return
