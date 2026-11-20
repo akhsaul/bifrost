@@ -26,9 +26,42 @@ import {
 	SearchRoutingStrategy,
 	SearchRoutingTarget,
 } from "@/lib/types/search";
+import { validateRoutingRules } from "@/lib/utils/celConverterRouting";
+import { isValidRuleGroupType, normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
 import { Plus, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { RuleGroupType } from "react-querybuilder";
 import { toast } from "sonner";
+
+const defaultQuery: RuleGroupType = {
+	combinator: "and",
+	rules: [],
+};
+
+type ConditionMode = "builder" | "cel";
+
+function initialConditionMode(rule?: SearchRoutingRule | null): ConditionMode {
+	if (!rule) {
+		return "builder";
+	}
+	const hasQuery = isValidRuleGroupType(rule.query) && (rule.query.rules?.length ?? 0) > 0;
+	if (hasQuery) {
+		return "builder";
+	}
+	return rule.cel_expression?.trim() ? "cel" : "builder";
+}
+
+// Lazy-load CEL builder (heavy dependency tree).
+const CELRuleBuilderLazy = lazy(() =>
+	import("@/app/workspace/search/routing-rules/components/celBuilder/celRuleBuilder").then((mod) => ({
+		default: mod.CELRuleBuilder,
+	})),
+);
+const CELRuleBuilder = (props: React.ComponentProps<typeof CELRuleBuilderLazy>) => (
+	<Suspense fallback={<div className="text-sm text-gray-500">Loading CEL builder...</div>}>
+		<CELRuleBuilderLazy {...props} />
+	</Suspense>
+);
 
 interface SearchRoutingRuleSheetProps {
 	open: boolean;
@@ -53,6 +86,10 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 	const [scopeId, setScopeId] = useState<string>("");
 	const [priority, setPriority] = useState<number>(0);
 	const [celExpression, setCelExpression] = useState<string>("");
+	const [query, setQuery] = useState<RuleGroupType>(defaultQuery);
+	const [conditionMode, setConditionMode] = useState<ConditionMode>("builder");
+	const [builderKey, setBuilderKey] = useState(0);
+	const [celError, setCelError] = useState<string | null>(null);
 	const [strategy, setStrategy] = useState<SearchRoutingStrategy>("priority");
 	const [targets, setTargets] = useState<SearchRoutingTarget[]>([{ provider: "", model: "", key_id: "", weight: 1, priority: 1 }]);
 	const [fallbacks, setFallbacks] = useState<SearchRoutingFallback[]>([]);
@@ -65,6 +102,27 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 		return map;
 	}, [searchProviders]);
 
+	const availableProviders = useMemo(() => {
+		const names = new Set<string>(searchProviders.map((p) => p.name));
+		for (const t of targets) {
+			if (t.provider?.trim()) names.add(t.provider.trim());
+		}
+		for (const fb of fallbacks) {
+			if (fb.provider?.trim()) names.add(fb.provider.trim());
+		}
+		return Array.from(names);
+	}, [searchProviders, targets, fallbacks]);
+
+	const availableModels = useMemo(() => {
+		const models = new Set<string>();
+		for (const p of searchProviders) {
+			for (const m of p.models || []) {
+				if (m.trim()) models.add(m.trim());
+			}
+		}
+		return Array.from(models);
+	}, [searchProviders]);
+
 	useEffect(() => {
 		if (!open) return;
 		if (editingRule) {
@@ -75,6 +133,10 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			setScopeId(editingRule.scope_id || "");
 			setPriority(editingRule.priority ?? 0);
 			setCelExpression(editingRule.cel_expression || "");
+			setQuery(normalizeRoutingRuleGroupQuery(editingRule.query));
+			setConditionMode(initialConditionMode(editingRule));
+			setBuilderKey((prev) => prev + 1);
+			setCelError(null);
 			setStrategy(editingRule.strategy || "priority");
 			setTargets(
 				editingRule.targets && editingRule.targets.length > 0
@@ -96,11 +158,26 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			setScopeId("");
 			setPriority(0);
 			setCelExpression("");
+			setQuery(defaultQuery);
+			setConditionMode("builder");
+			setBuilderKey((prev) => prev + 1);
+			setCelError(null);
 			setStrategy("priority");
 			setTargets([{ provider: "", model: "", key_id: "", weight: 1, priority: 1 }]);
 			setFallbacks([]);
 		}
 	}, [editingRule, open]);
+
+	const handleQueryChange = useCallback((expression: string, newQuery: RuleGroupType) => {
+		setCelExpression(expression);
+		setQuery(newQuery);
+		setCelError(null);
+	}, []);
+
+	const handleModeChange = useCallback((mode: ConditionMode) => {
+		setConditionMode(mode);
+		setCelError(null);
+	}, []);
 
 	const addTarget = () => {
 		if (strategy === "priority") {
@@ -139,6 +216,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
+		setCelError(null);
 		if (!name.trim()) {
 			toast.error("Rule name is required");
 			return;
@@ -156,6 +234,14 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			return;
 		}
 
+		if (conditionMode === "builder") {
+			const regexErrors = validateRoutingRules(query);
+			if (regexErrors.length > 0) {
+				toast.error(`Invalid regex pattern:\n${regexErrors.join("\n")}`);
+				return;
+			}
+		}
+
 		const validFallbacks = fallbacks
 			.filter((fb) => fb.provider.trim().length > 0)
 			.map((fb) => ({
@@ -169,6 +255,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			description: description.trim() || undefined,
 			enabled,
 			cel_expression: celExpression.trim(),
+			query: conditionMode === "builder" ? query : undefined,
 			strategy,
 			scope,
 			scope_id: scope === "global" ? undefined : scopeId.trim() || undefined,
@@ -193,7 +280,12 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			}
 			onOpenChange(false);
 		} catch (err) {
-			toast.error(getErrorMessage(err));
+			const message = getErrorMessage(err);
+			if (conditionMode === "cel" && /cel expression/i.test(message)) {
+				setCelError(message);
+				return;
+			}
+			toast.error(message);
 		}
 	};
 
@@ -309,19 +401,24 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 
 						<Separator />
 
-						{/* Condition / CEL Expression */}
-						<div className="space-y-2">
-							<Label htmlFor="search-rule-cel">Condition Expression (CEL, optional)</Label>
-							<p className="text-muted-foreground text-xs">
-								Leave empty to match all search requests, or filter by <code>topic == "news"</code>, <code>search_depth == "advanced"</code>
-								, <code>query.contains("...")</code>, or <code>headers["x-env"] == "prod"</code>.
+						{/* CEL Rule Builder */}
+						<div className="space-y-3">
+							<Label>Rule Builder</Label>
+							<p className="text-muted-foreground text-sm">
+								Build conditions to determine when this search rule should apply. Leave empty to apply this rule to all search requests.
 							</p>
-							<Input
-								id="search-rule-cel"
-								placeholder='e.g., topic == "news" || search_depth == "advanced" (leave empty for all requests)'
-								value={celExpression}
-								onChange={(e) => setCelExpression(e.target.value)}
-								className="font-mono text-xs"
+							<CELRuleBuilder
+								key={builderKey}
+								initialQuery={query}
+								onChange={handleQueryChange}
+								providers={availableProviders}
+								models={availableModels}
+								allowCustomModels={true}
+								allowCelMode={true}
+								initialMode={conditionMode}
+								initialCel={editingRule?.cel_expression ?? ""}
+								onModeChange={handleModeChange}
+								celError={celError}
 							/>
 						</div>
 

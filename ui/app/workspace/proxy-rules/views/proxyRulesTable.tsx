@@ -192,12 +192,7 @@ export function ProxyRulesTable({
 			<div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 				<div className="relative w-full max-w-sm">
 					<Search className="text-muted-foreground absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2" />
-					<Input
-						placeholder="Search proxy rules..."
-						value={search}
-						onChange={(e) => onSearchChange(e.target.value)}
-						className="pl-8"
-					/>
+					<Input placeholder="Search proxy rules..." value={search} onChange={(e) => onSearchChange(e.target.value)} className="pl-8" />
 				</div>
 				{actions && <div className="flex items-center gap-2">{actions}</div>}
 			</div>
@@ -225,44 +220,27 @@ export function ProxyRulesTable({
 							filteredRules.map((rule) => (
 								<TableRow
 									key={rule.id}
-									className="group cursor-pointer hover:bg-muted/50"
+									className="group hover:bg-muted/50 cursor-pointer"
 									onClick={() => (onRowClick ? onRowClick(rule) : onEdit(rule))}
 								>
 									<TableCell>
-										<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>
-											{rule.priority}
-										</div>
+										<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>{rule.priority}</div>
 									</TableCell>
 									<TableCell>
 										<div className="flex flex-col">
-											<span className="font-medium text-sm">{rule.name}</span>
-											{rule.description && (
-												<span className="text-muted-foreground line-clamp-1 text-xs">{rule.description}</span>
-											)}
+											<span className="text-sm font-medium">{rule.name}</span>
+											{rule.description && <span className="text-muted-foreground line-clamp-1 text-xs">{rule.description}</span>}
 										</div>
 									</TableCell>
 									<TableCell>
 										<div className="flex items-center gap-2">
-											<RenderProviderIcon
-												provider={rule.target_provider as ProviderIconType}
-												size="sm"
-												className="h-4 w-4 shrink-0"
-											/>
-											<span className="text-sm font-medium">
-												{getProviderLabel(rule.target_provider)}
-											</span>
-											{rule.target_model && (
-												<span className="text-muted-foreground text-xs font-mono">
-													/ {rule.target_model}
-												</span>
-											)}
+											<RenderProviderIcon provider={rule.target_provider as ProviderIconType} size="sm" className="h-4 w-4 shrink-0" />
+											<span className="text-sm font-medium">{getProviderLabel(rule.target_provider)}</span>
+											{rule.target_model && <span className="text-muted-foreground font-mono text-xs">/ {rule.target_model}</span>}
 										</div>
 									</TableCell>
 									<TableCell>
-										<span
-											className="text-muted-foreground block max-w-xs truncate font-mono text-xs"
-											title={rule.cel_expression}
-										>
+										<span className="text-muted-foreground block max-w-xs truncate font-mono text-xs" title={rule.cel_expression}>
 											{truncateCELExpression(rule.cel_expression)}
 										</span>
 									</TableCell>
@@ -320,11 +298,7 @@ export function ProxyRulesTable({
 					</AlertDialogHeader>
 					<AlertDialogFooter>
 						<AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
-						<AlertDialogAction
-							onClick={handleDelete}
-							disabled={isDeleting}
-							className="bg-destructive hover:bg-destructive/90"
-						>
+						<AlertDialogAction onClick={handleDelete} disabled={isDeleting} className="bg-destructive hover:bg-destructive/90">
 							{isDeleting ? "Deleting..." : "Delete"}
 						</AlertDialogAction>
 					</AlertDialogFooter>

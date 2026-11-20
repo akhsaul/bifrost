@@ -158,3 +158,43 @@ func TestSearchRouter_TavilyRateLimitFallsBackToExaThenLLM(t *testing.T) {
 	assert.Equal(t, schemas.Gemini, llm.lastProvider)
 	assert.Equal(t, "gemini-3.8-flash", llm.lastModel)
 }
+
+func TestEvaluateSearchCEL_VisualBuilderExpressions(t *testing.T) {
+	ec := searchEvalContext{
+		query:       "Latest AI Gateway Benchmarks",
+		provider:    "tavily-main",
+		model:       "gemini-3.8-flash",
+		searchDepth: "advanced",
+		topic:       "news",
+		timeRange:   "week",
+		country:     "US",
+		headers: map[string]string{
+			"x-env":    "prod",
+			"x-tenant": "acme-corp",
+		},
+		params: map[string]string{
+			"tier": "enterprise",
+		},
+	}
+
+	assert.True(t, evaluateSearchCEL("", ec))
+	assert.True(t, evaluateSearchCEL(`topic == "news"`, ec))
+	assert.False(t, evaluateSearchCEL(`topic == "general"`, ec))
+	assert.True(t, evaluateSearchCEL(`topic != "general"`, ec))
+	assert.True(t, evaluateSearchCEL(`topic in ["news", "general"]`, ec))
+	assert.False(t, evaluateSearchCEL(`!(topic in ["news", "general"])`, ec))
+	assert.True(t, evaluateSearchCEL(`!(country in ["ID", "SG"])`, ec))
+	assert.True(t, evaluateSearchCEL(`query.contains("gateway")`, ec))
+	assert.True(t, evaluateSearchCEL(`query.startsWith("latest")`, ec))
+	assert.True(t, evaluateSearchCEL(`query.endsWith("benchmarks")`, ec))
+	assert.True(t, evaluateSearchCEL(`query.matches("(?i)ai.*benchmarks")`, ec))
+	assert.True(t, evaluateSearchCEL(`headers["x-env"] == "prod"`, ec))
+	assert.True(t, evaluateSearchCEL(`headers["x-tenant"].startsWith("acme")`, ec))
+	assert.True(t, evaluateSearchCEL(`"x-env" in headers`, ec))
+	assert.False(t, evaluateSearchCEL(`!("x-env" in headers)`, ec))
+	assert.True(t, evaluateSearchCEL(`!("x-missing" in headers)`, ec))
+	assert.True(t, evaluateSearchCEL(`params["tier"] == "enterprise"`, ec))
+	assert.True(t, evaluateSearchCEL(`(topic == "news" && search_depth == "advanced") || country == "ID"`, ec))
+	assert.False(t, evaluateSearchCEL(`topic == "general" && search_depth == "advanced"`, ec))
+	assert.True(t, evaluateSearchCEL(`time_range in ["day", "week"] && country == "US"`, ec))
+}

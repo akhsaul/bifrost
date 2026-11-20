@@ -138,15 +138,7 @@ function ConditionGroup({ group, depth = 0 }: { group: RuleGroupType; depth?: nu
 	);
 }
 
-export function ProxyRuleInfoSheet({
-	rule,
-	open,
-	onOpenChange,
-	onEdit,
-	onNavigate,
-	hasPrev = false,
-	hasNext = false,
-}: Props) {
+export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigate, hasPrev = false, hasNext = false }: Props) {
 	const hasQuery = isValidRuleGroupType(rule?.query) && ((rule?.query as any).rules?.length ?? 0) > 0;
 	const hasCel = !!rule?.cel_expression?.trim();
 
@@ -166,13 +158,9 @@ export function ProxyRuleInfoSheet({
 							<div className="flex flex-col items-start gap-1">
 								<div className="flex w-full flex-wrap items-center gap-2">
 									<SheetTitle className="text-base">{rule.name}</SheetTitle>
-									<Badge variant={rule.enabled ? "default" : "secondary"}>
-										{rule.enabled ? "Enabled" : "Disabled"}
-									</Badge>
+									<Badge variant={rule.enabled ? "default" : "secondary"}>{rule.enabled ? "Enabled" : "Disabled"}</Badge>
 								</div>
-								{rule.description && (
-									<SheetDescription className="mt-0.5 text-sm">{rule.description}</SheetDescription>
-								)}
+								{rule.description && <SheetDescription className="mt-0.5 text-sm">{rule.description}</SheetDescription>}
 							</div>
 							<div className="flex items-center gap-2">
 								{onEdit && (
@@ -216,9 +204,7 @@ export function ProxyRuleInfoSheet({
 									<div className="grid grid-cols-1 items-center gap-4 md:grid-cols-3">
 										<span className="text-muted-foreground text-sm">Endpoint Scope</span>
 										<div className="col-span-2">
-											<code className="bg-muted text-xs px-2 py-0.5 rounded font-mono">
-												/v1internal:streamGenerateContent
-											</code>
+											<code className="bg-muted rounded px-2 py-0.5 font-mono text-xs">/v1internal:streamGenerateContent</code>
 										</div>
 									</div>
 								</div>
@@ -228,34 +214,26 @@ export function ProxyRuleInfoSheet({
 
 							{/* Target Destination */}
 							<div className="space-y-3">
-								<h3 className="text-sm font-semibold flex items-center gap-1.5">
-									<Sparkles className="h-4 w-4 text-primary" />
+								<h3 className="flex items-center gap-1.5 text-sm font-semibold">
+									<Sparkles className="text-primary h-4 w-4" />
 									Target Destination
 								</h3>
-								<div className="rounded-lg border p-3 space-y-3">
+								<div className="space-y-3 rounded-lg border p-3">
 									<div className="flex items-center justify-between">
 										<div className="flex items-center gap-2.5">
-											<RenderProviderIcon
-												provider={rule.target_provider as ProviderIconType}
-												size="sm"
-												className="h-5 w-5 shrink-0"
-											/>
+											<RenderProviderIcon provider={rule.target_provider as ProviderIconType} size="sm" className="h-5 w-5 shrink-0" />
 											<div className="flex flex-col">
 												<span className="text-sm font-medium">{getProviderLabel(rule.target_provider)}</span>
-												{rule.target_model && (
-													<span className="text-muted-foreground font-mono text-xs">
-														{rule.target_model}
-													</span>
-												)}
+												{rule.target_model && <span className="text-muted-foreground font-mono text-xs">{rule.target_model}</span>}
 											</div>
 										</div>
 									</div>
 
 									{rule.target_key_id && (
-										<div className="text-muted-foreground flex items-center gap-1.5 pt-1 text-xs border-t">
+										<div className="text-muted-foreground flex items-center gap-1.5 border-t pt-1 text-xs">
 											<Key className="h-3 w-3 shrink-0" />
 											<span>Pinned Key:</span>
-											<code className="font-mono text-foreground font-semibold">{rule.target_key_id}</code>
+											<code className="text-foreground font-mono font-semibold">{rule.target_key_id}</code>
 										</div>
 									)}
 								</div>
@@ -278,11 +256,7 @@ export function ProxyRuleInfoSheet({
 								<div className="space-y-1.5">
 									<div className="flex items-center justify-between">
 										<span className="text-sm font-semibold">CEL Expression</span>
-										<CopyButton
-											value={rule.cel_expression}
-											label="expression"
-											testId="proxy-rule-copy-expression-btn"
-										/>
+										<CopyButton value={rule.cel_expression} label="expression" testId="proxy-rule-copy-expression-btn" />
 									</div>
 									<code className="bg-muted/50 block w-full rounded-md border px-3 py-2 font-mono text-xs break-all">
 										{rule.cel_expression || <span className="text-muted-foreground italic">true</span>}
@@ -295,9 +269,7 @@ export function ProxyRuleInfoSheet({
 								<>
 									<DottedSeparator />
 									<div className="text-muted-foreground flex flex-wrap gap-4 text-xs">
-										{rule.created_at && (
-											<span>Created {formatDistanceToNow(new Date(rule.created_at), { addSuffix: true })}</span>
-										)}
+										{rule.created_at && <span>Created {formatDistanceToNow(new Date(rule.created_at), { addSuffix: true })}</span>}
 										{rule.updated_at && rule.updated_at !== rule.created_at && (
 											<span>Updated {formatDistanceToNow(new Date(rule.updated_at), { addSuffix: true })}</span>
 										)}

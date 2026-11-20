@@ -26,6 +26,8 @@ type searchEvalContext struct {
 	model          string
 	searchDepth    string
 	topic          string
+	timeRange      string
+	country        string
 	virtualKeyID   string
 	virtualKeyName string
 	teamID         string
@@ -34,6 +36,7 @@ type searchEvalContext struct {
 	customerName   string
 	userID         string
 	headers        map[string]string
+	params         map[string]string
 }
 
 func extractEvalContext(ctx *schemas.BifrostContext, req *schemas.BifrostSearchRequest) searchEvalContext {
@@ -43,6 +46,8 @@ func extractEvalContext(ctx *schemas.BifrostContext, req *schemas.BifrostSearchR
 		model:       req.Model,
 		searchDepth: req.SearchDepth,
 		topic:       req.Topic,
+		timeRange:   req.TimeRange,
+		country:     req.Country,
 	}
 	if ctx == nil {
 		return ec
@@ -75,6 +80,9 @@ func extractEvalContext(ctx *schemas.BifrostContext, req *schemas.BifrostSearchR
 				ec.headers[strings.ToLower(k)] = vals[0]
 			}
 		}
+	}
+	if params, ok := ctx.Value(schemas.BifrostContextKey("params")).(map[string]string); ok {
+		ec.params = params
 	}
 	return ec
 }
@@ -116,11 +124,22 @@ func scopeRank(scope string) int {
 }
 
 var (
-	reEqString      = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\s*(==|!=)\s*"([^"]*)"\s*$`)
-	reMatchesString = regexp.MustCompile(`^\s*([a-zA-Z0-9_]+)\.matches\("([^"]*)"\)\s*$`)
-	reContains      = regexp.MustCompile(`^\s*([a-zA-Z0-9_]+)\.contains\("([^"]*)"\)\s*$`)
-	reHeaderLookup  = regexp.MustCompile(`^headers\["([^"]+)"\]$`)
+	reEqString     = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\s*(==|!=)\s*"((?:[^"\\]|\\.)*)"\s*$`)
+	reStringMethod = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\.(matches|contains|startsWith|endsWith)\("((?:[^"\\]|\\.)*)"\)\s*$`)
+	reInList       = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\s+in\s+\[(.*)\]\s*$`)
+	reKeyInMap     = regexp.MustCompile(`^\s*"((?:[^"\\]|\\.)*)"\s+in\s+(headers|params)\s*$`)
+	reHeaderLookup = regexp.MustCompile(`^headers\["([^"]+)"\]$`)
+	reParamLookup  = regexp.MustCompile(`^params\["([^"]+)"\]$`)
+	reQuotedItem   = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 )
+
+func unescapeCELString(s string) string {
+	s = strings.ReplaceAll(s, `\"`, `"`)
+	s = strings.ReplaceAll(s, `\\`, `\`)
+	s = strings.ReplaceAll(s, `\n`, "\n")
+	s = strings.ReplaceAll(s, `\r`, "\r")
+	return s
+}
 
 func resolveEvalField(field string, ec searchEvalContext) string {
 	field = strings.TrimSpace(field)
@@ -135,6 +154,10 @@ func resolveEvalField(field string, ec searchEvalContext) string {
 		return ec.searchDepth
 	case "topic":
 		return ec.topic
+	case "time_range":
+		return ec.timeRange
+	case "country":
+		return ec.country
 	case "virtual_key":
 		return ec.virtualKeyID
 	case "team":
@@ -149,13 +172,56 @@ func resolveEvalField(field string, ec searchEvalContext) string {
 			return ec.headers[strings.ToLower(m[1])]
 		}
 	}
+	if m := reParamLookup.FindStringSubmatch(field); len(m) == 2 {
+		if ec.params != nil {
+			return ec.params[m[1]]
+		}
+	}
 	return ""
+}
+
+func stripOuterParens(expr string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if len(expr) < 2 || expr[0] != '(' || expr[len(expr)-1] != ')' {
+		return expr, false
+	}
+	depth := 0
+	inQuotes := false
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+		if ch == '"' && (i == 0 || expr[i-1] != '\\') {
+			inQuotes = !inQuotes
+			continue
+		}
+		if inQuotes {
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 && i < len(expr)-1 {
+				return expr, false
+			}
+		}
+	}
+	if depth == 0 {
+		return strings.TrimSpace(expr[1 : len(expr)-1]), true
+	}
+	return expr, false
 }
 
 // evaluateSearchCEL evaluates the rule's CEL expression against the search context.
 // Empty or "true" expressions match all requests.
 func evaluateSearchCEL(expr string, ec searchEvalContext) bool {
 	expr = strings.TrimSpace(expr)
+	for {
+		stripped, ok := stripOuterParens(expr)
+		if !ok {
+			break
+		}
+		expr = stripped
+	}
 	if expr == "" || expr == "true" {
 		return true
 	}
@@ -179,22 +245,61 @@ func evaluateSearchCEL(expr string, ec searchEvalContext) bool {
 		}
 		return true
 	}
-	expr = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(expr), ")"), "("))
+	if strings.HasPrefix(expr, "!(") && strings.HasSuffix(expr, ")") {
+		inner := strings.TrimSpace(expr[1:])
+		if _, ok := stripOuterParens(inner); ok {
+			return !evaluateSearchCEL(inner, ec)
+		}
+	}
+	if m := reKeyInMap.FindStringSubmatch(expr); len(m) == 3 {
+		key := unescapeCELString(m[1])
+		switch m[2] {
+		case "headers":
+			if ec.headers == nil {
+				return false
+			}
+			_, ok := ec.headers[strings.ToLower(key)]
+			return ok
+		case "params":
+			if ec.params == nil {
+				return false
+			}
+			_, ok := ec.params[key]
+			return ok
+		}
+	}
+	if m := reInList.FindStringSubmatch(expr); len(m) == 3 {
+		actual := resolveEvalField(m[1], ec)
+		items := reQuotedItem.FindAllStringSubmatch(m[2], -1)
+		for _, item := range items {
+			if actual == unescapeCELString(item[1]) {
+				return true
+			}
+		}
+		return false
+	}
 	if m := reEqString.FindStringSubmatch(expr); len(m) == 4 {
 		actual := resolveEvalField(m[1], ec)
+		expected := unescapeCELString(m[3])
 		if m[2] == "==" {
-			return actual == m[3]
+			return actual == expected
 		}
-		return actual != m[3]
+		return actual != expected
 	}
-	if m := reMatchesString.FindStringSubmatch(expr); len(m) == 3 {
+	if m := reStringMethod.FindStringSubmatch(expr); len(m) == 4 {
 		actual := resolveEvalField(m[1], ec)
-		matched, err := regexp.MatchString(m[2], actual)
-		return err == nil && matched
-	}
-	if m := reContains.FindStringSubmatch(expr); len(m) == 3 {
-		actual := resolveEvalField(m[1], ec)
-		return strings.Contains(strings.ToLower(actual), strings.ToLower(m[2]))
+		arg := unescapeCELString(m[3])
+		switch m[2] {
+		case "matches":
+			matched, err := regexp.MatchString(arg, actual)
+			return err == nil && matched
+		case "contains":
+			return strings.Contains(strings.ToLower(actual), strings.ToLower(arg))
+		case "startsWith":
+			return strings.HasPrefix(strings.ToLower(actual), strings.ToLower(arg))
+		case "endsWith":
+			return strings.HasSuffix(strings.ToLower(actual), strings.ToLower(arg))
+		}
 	}
 	return true
 }

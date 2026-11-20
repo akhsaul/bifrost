@@ -80,7 +80,7 @@ const CELRuleBuilderLazy = lazy(() =>
 );
 
 const CELRuleBuilder = (props: React.ComponentProps<typeof CELRuleBuilderLazy>) => (
-	<Suspense fallback={<div className="text-sm text-muted-foreground py-2">Loading CEL builder...</div>}>
+	<Suspense fallback={<div className="text-muted-foreground py-2 text-sm">Loading CEL builder...</div>}>
 		<CELRuleBuilderLazy {...props} />
 	</Suspense>
 );
@@ -111,7 +111,7 @@ const PRESET_CHIPS = [
 		expr: 'model == "gemini-3.8-flash-low"',
 	},
 	{
-		label: 'Header x-agent',
+		label: "Header x-agent",
 		query: {
 			combinator: "and",
 			rules: [{ field: "headers", operator: "=", value: "x-agent:research" }],
@@ -297,12 +297,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 						{/* Description */}
 						<div className="space-y-3">
 							<Label htmlFor="description">Description</Label>
-							<Textarea
-								id="description"
-								placeholder="Describe what this proxy rule does..."
-								rows={2}
-								{...register("description")}
-							/>
+							<Textarea id="description" placeholder="Describe what this proxy rule does..." rows={2} {...register("description")} />
 						</div>
 
 						{/* Enabled Switch */}
@@ -313,22 +308,13 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 									When active, incoming requests on <code>/v1internal:streamGenerateContent</code> matching this rule will be proxied
 								</p>
 							</div>
-							<Switch
-								id="enabled"
-								checked={enabled}
-								onCheckedChange={(checked) => setValue("enabled", checked)}
-							/>
+							<Switch id="enabled" checked={enabled} onCheckedChange={(checked) => setValue("enabled", checked)} />
 						</div>
 
 						{/* Priority */}
 						<div className="space-y-3">
 							<Label htmlFor="priority">Priority</Label>
-							<Input
-								id="priority"
-								type="number"
-								placeholder="0"
-								{...register("priority", { valueAsNumber: true })}
-							/>
+							<Input id="priority" type="number" placeholder="0" {...register("priority", { valueAsNumber: true })} />
 							<p className="text-muted-foreground text-xs">
 								Lower numbers are evaluated first (e.g. 0 before 10). The first matching rule intercepts the request.
 							</p>
@@ -341,10 +327,10 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 							<div className="flex items-center justify-between">
 								<div>
 									<Label className="flex items-center gap-1.5 font-semibold">
-										<Code2 className="h-4 w-4 text-primary" />
+										<Code2 className="text-primary h-4 w-4" />
 										Rule Conditions (CEL)
 									</Label>
-									<p className="text-muted-foreground text-xs mt-0.5">
+									<p className="text-muted-foreground mt-0.5 text-xs">
 										Build visual conditions or write raw CEL expressions evaluated against incoming Antigravity requests.
 									</p>
 								</div>
@@ -352,12 +338,12 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 
 							{/* Presets */}
 							<div className="flex flex-wrap items-center gap-1.5 pt-1">
-								<span className="text-[11px] text-muted-foreground font-medium">Quick presets:</span>
+								<span className="text-muted-foreground text-[11px] font-medium">Quick presets:</span>
 								{PRESET_CHIPS.map((chip, idx) => (
 									<button
 										key={idx}
 										type="button"
-										className="inline-flex items-center text-[11px] bg-background border px-2 py-1 rounded hover:bg-muted text-muted-foreground transition-colors"
+										className="bg-background hover:bg-muted text-muted-foreground inline-flex items-center rounded border px-2 py-1 text-[11px] transition-colors"
 										onClick={() => applyPreset(chip)}
 									>
 										{chip.label}
@@ -381,14 +367,12 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 						<Separator />
 
 						{/* Target Destination Section */}
-						<div className="space-y-4 rounded-lg border p-4 bg-muted/10">
+						<div className="bg-muted/10 space-y-4 rounded-lg border p-4">
 							<div className="flex items-center gap-2">
-								<Sparkles className="h-4 w-4 text-primary" />
+								<Sparkles className="text-primary h-4 w-4" />
 								<div>
 									<h4 className="text-sm font-semibold">Target Destination</h4>
-									<p className="text-muted-foreground text-xs">
-										Specify which provider and model handles intercepted requests.
-									</p>
+									<p className="text-muted-foreground text-xs">Specify which provider and model handles intercepted requests.</p>
 								</div>
 							</div>
 
@@ -452,9 +436,7 @@ interface ProviderKeySelectProps {
 }
 
 function ProviderKeySelect({ provider, keyId, allKeys, onChange }: ProviderKeySelectProps) {
-	const availableKeys = provider
-		? allKeys.filter((k) => k.provider === provider).map((k) => ({ id: k.key_id, name: k.name }))
-		: [];
+	const availableKeys = provider ? allKeys.filter((k) => k.provider === provider).map((k) => ({ id: k.key_id, name: k.name })) : [];
 
 	return (
 		<div className="space-y-1.5">
@@ -463,7 +445,7 @@ function ProviderKeySelect({ provider, keyId, allKeys, onChange }: ProviderKeySe
 			</Label>
 			<div className="flex gap-1.5">
 				<Select value={keyId || "none"} onValueChange={(val) => onChange(val === "none" ? "" : val)}>
-					<SelectTrigger className="h-9 text-xs flex-1">
+					<SelectTrigger className="h-9 flex-1 text-xs">
 						<SelectValue placeholder="Automatic / Default" />
 					</SelectTrigger>
 					<SelectContent>
