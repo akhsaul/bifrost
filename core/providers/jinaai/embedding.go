@@ -155,7 +155,7 @@ func (provider *Provider) Embedding(ctx *schemas.BifrostContext, key schemas.Key
 	jsonBody, bifrostErr := providerUtils.CheckContextAndGetRequestBody(
 		ctx,
 		request,
-		func() (providerUtils.RequestBodyWithExtraParams, error) {
+		func() (*JinaEmbeddingRequest, error) {
 			return ToJinaEmbeddingRequest(request), nil
 		})
 	if bifrostErr != nil {

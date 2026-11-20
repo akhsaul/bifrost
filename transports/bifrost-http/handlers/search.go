@@ -77,7 +77,7 @@ func (h *SearchHandler) handleSearch(ctx *fasthttp.RequestCtx) {
 
 	resp, bifrostErr := h.manager.Search(bifrostCtx, &req)
 	if bifrostErr != nil {
-		sendRelayError(ctx, bifrostErr)
+		sendRelayError(ctx, bifrostCtx, bifrostErr)
 		return
 	}
 	SendJSON(ctx, resp)

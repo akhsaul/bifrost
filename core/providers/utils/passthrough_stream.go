@@ -52,6 +52,9 @@ type PassthroughStreamParams struct {
 	// OnClose is an optional cleanup hook executed when the stream goroutine finishes,
 	// before releasing the underlying HTTP response (e.g. returning a pooled gzip reader).
 	OnClose func()
+	// Finalize, when set, completes the final response of a successful stream once it ends: it may
+	// name the model the stream reported running, or move the observed usage onto a provider job.
+	Finalize func(resp *schemas.BifrostPassthroughResponse)
 }
 
 // StreamPassthrough runs the shared passthrough streaming loop. It forwards each raw upstream
@@ -85,6 +88,7 @@ func StreamPassthroughHTTP(
 	return streamPassthrough(ctx, postHookRunner, postHookSpanFinalizer, func() { _ = body.Close() }, body, params)
 }
 
+// streamPassthrough is the loop behind StreamPassthrough and StreamPassthroughHTTP; release frees the upstream body.
 func streamPassthrough(
 	ctx *schemas.BifrostContext,
 	postHookRunner schemas.PostHookRunner,
@@ -114,6 +118,7 @@ func streamPassthrough(
 			}
 			CloseStream(ctx, ch)
 		}()
+		defer RecoverStreamPanic(ctx, postHookRunner, ch, params.Logger, postHookSpanFinalizer)
 		defer release()
 		if params.OnClose != nil {
 			defer params.OnClose()
@@ -123,6 +128,10 @@ func streamPassthrough(
 
 		var pending bytes.Buffer
 		var usage *schemas.BifrostPassthroughUsage
+		// Each forwarded chunk is stamped like a typed stream chunk: accumulators fed by several
+		// plugins de-duplicate on ChunkIndex, and telemetry reads per-chunk latency.
+		chunkIndex := 0
+		lastChunkTime := params.StartTime
 
 		success := params.StatusCode >= 200 && params.StatusCode < 300
 
@@ -182,6 +191,10 @@ func streamPassthrough(
 		// sendFramedChunk runs tracing + post-hooks on one complete SSE frame and forwards it.
 		// Returns true when a post-hook blocked the stream (error chunk already sent).
 		sendFramedChunk := func(frame []byte) bool {
+			extraFields.ChunkIndex = chunkIndex
+			extraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+			lastChunkTime = time.Now()
+			chunkIndex++
 			resp := &schemas.BifrostResponse{
 				PassthroughResponse: &schemas.BifrostPassthroughResponse{
 					StatusCode:  params.StatusCode,
@@ -268,16 +281,19 @@ func streamPassthrough(
 
 		finalize := func() {
 			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+			extraFields.ChunkIndex = chunkIndex
 			extraFields.Latency = time.Since(params.StartTime).Milliseconds()
 			extraFields.RawRequest = params.RawRequest
-			ProcessAndSendResponse(ctx, postHookRunner, &schemas.BifrostResponse{
-				PassthroughResponse: &schemas.BifrostPassthroughResponse{
-					StatusCode:       params.StatusCode,
-					Headers:          params.Headers,
-					ExtraFields:      extraFields,
-					PassthroughUsage: usage,
-				},
-			}, ch, postHookSpanFinalizer)
+			final := &schemas.BifrostPassthroughResponse{
+				StatusCode:       params.StatusCode,
+				Headers:          params.Headers,
+				ExtraFields:      extraFields,
+				PassthroughUsage: usage,
+			}
+			if params.Finalize != nil && success {
+				params.Finalize(final)
+			}
+			ProcessAndSendResponse(ctx, postHookRunner, &schemas.BifrostResponse{PassthroughResponse: final}, ch, postHookSpanFinalizer)
 		}
 
 		buf := make([]byte, 4096)
@@ -287,6 +303,10 @@ func streamPassthrough(
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
 				if !framePostHooks {
+					extraFields.ChunkIndex = chunkIndex
+					extraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+					lastChunkTime = time.Now()
+					chunkIndex++
 					// Forward the raw chunk to the client unchanged.
 					ProcessAndSendResponse(ctx, postHookRunner, &schemas.BifrostResponse{
 						PassthroughResponse: &schemas.BifrostPassthroughResponse{

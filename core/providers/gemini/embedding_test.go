@@ -20,7 +20,7 @@ func TestToBifrostEmbeddingResponse_UsageMetadata(t *testing.T) {
 		},
 		UsageMetadata: &gemini.GenerateContentResponseUsageMetadata{
 			PromptTokenCount: 2,
-			PromptTokenDetails: []*gemini.ModalityTokenCount{
+			PromptTokensDetails: []*gemini.ModalityTokenCount{
 				{
 					Modality:   gemini.ModalityText,
 					TokenCount: 2,

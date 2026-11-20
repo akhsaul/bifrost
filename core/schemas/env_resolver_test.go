@@ -48,19 +48,21 @@ func TestResolveNetworkConfig(t *testing.T) {
 
 	config := NetworkConfig{
 		BaseURL: "env.TEST_PROVIDER_URL",
-		ExtraHeaders: map[string]string{
-			"Authorization": "Bearer ${env.TEST_PROVIDER_TOKEN}",
-			"X-Literal":     "literal",
+		ExtraHeaders: map[string]SecretVar{
+			"Authorization": *NewSecretVar("Bearer ${env.TEST_PROVIDER_TOKEN}"),
+			"X-Literal":     *NewSecretVar("literal"),
 		},
 	}
 	resolved, err := ResolveNetworkConfig(config)
 	if err != nil {
 		t.Fatalf("ResolveNetworkConfig() error = %v", err)
 	}
-	if resolved.BaseURL != "https://provider.example/v1" || resolved.ExtraHeaders["Authorization"] != "Bearer secret-token" {
+	resolvedAuth := resolved.ExtraHeaders["Authorization"]
+	if resolved.BaseURL != "https://provider.example/v1" || resolvedAuth.GetValue() != "Bearer secret-token" {
 		t.Fatalf("unexpected resolved config: %+v", resolved)
 	}
-	if config.BaseURL != "env.TEST_PROVIDER_URL" || config.ExtraHeaders["Authorization"] != "Bearer ${env.TEST_PROVIDER_TOKEN}" {
+	origAuth := config.ExtraHeaders["Authorization"]
+	if config.BaseURL != "env.TEST_PROVIDER_URL" || origAuth.GetValue() != "Bearer ${env.TEST_PROVIDER_TOKEN}" {
 		t.Fatalf("input config was mutated: %+v", config)
 	}
 }

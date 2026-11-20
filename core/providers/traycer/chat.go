@@ -90,11 +90,11 @@ func (provider *TraycerProvider) enrichChatTokenError(ctx *schemas.BifrostContex
 	var jsonData []byte
 	if providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest) && request != nil {
 		if IsGeminiModel(request.Model, "") {
-			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (providerUtils.RequestBodyWithExtraParams, error) {
+			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (*gemini.GeminiGenerationRequest, error) {
 				return gemini.ToGeminiChatCompletionRequest(ctx, request)
 			})
 		} else {
-			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (providerUtils.RequestBodyWithExtraParams, error) {
+			jsonData, _ = providerUtils.CheckContextAndGetRequestBody(ctx, request, func() (*openai.OpenAIChatRequest, error) {
 				return openai.ToOpenAIChatRequest(ctx, request), nil
 			})
 		}
@@ -112,7 +112,7 @@ func (provider *TraycerProvider) handleGeminiChatCompletion(ctx *schemas.Bifrost
 	jsonData, err := providerUtils.CheckContextAndGetRequestBody(
 		ctx,
 		request,
-		func() (providerUtils.RequestBodyWithExtraParams, error) {
+		func() (*gemini.GeminiGenerationRequest, error) {
 			return gemini.ToGeminiChatCompletionRequest(ctx, request)
 		})
 	if err != nil {
@@ -178,7 +178,7 @@ func (provider *TraycerProvider) handleGeminiChatCompletionStream(ctx *schemas.B
 	jsonData, err := providerUtils.CheckContextAndGetRequestBody(
 		ctx,
 		request,
-		func() (providerUtils.RequestBodyWithExtraParams, error) {
+		func() (*gemini.GeminiGenerationRequest, error) {
 			return gemini.ToGeminiChatCompletionRequest(ctx, request)
 		})
 	if err != nil {

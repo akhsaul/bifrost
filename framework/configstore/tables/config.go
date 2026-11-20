@@ -92,7 +92,10 @@ type GlobalProxyConfig struct {
 	Password      string                  `json:"password,omitempty"`        // Optional authentication password
 	NoProxy       string                  `json:"no_proxy,omitempty"`        // Comma-separated list of hosts to bypass proxy
 	Timeout       int                     `json:"timeout"`                   // Connection timeout in seconds
-	SkipTLSVerify bool                    `json:"skip_tls_verify,omitempty"` // Skip TLS certificate verification
+	SkipTLSVerify bool                    `json:"skip_tls_verify,omitempty"` // Skip verifying the certificate of an https:// proxy itself (never the targets)
+	// CACertPEM is the proxy's CA: trusted for the TLS hop to an https:// proxy and for
+	// TLS through a TLS-inspecting proxy, on top of the system roots.
+	CACertPEM string `json:"ca_cert_pem,omitempty"`
 	// Entity enablement flags
 	EnableForSCIM      bool `json:"enable_for_scim"`      // Enable proxy for SCIM requests (enterprise only)
 	EnableForInference bool `json:"enable_for_inference"` // Enable proxy for inference requests
@@ -114,6 +117,7 @@ func (c *GlobalProxyConfig) ToNetwork() *network.GlobalProxyConfig {
 		NoProxy:            c.NoProxy,
 		Timeout:            c.Timeout,
 		SkipTLSVerify:      c.SkipTLSVerify,
+		CACertPEM:          c.CACertPEM,
 		EnableForSCIM:      c.EnableForSCIM,
 		EnableForInference: c.EnableForInference,
 		EnableForAPI:       c.EnableForAPI,

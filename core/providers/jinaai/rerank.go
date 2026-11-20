@@ -109,7 +109,7 @@ func (provider *Provider) Rerank(ctx *schemas.BifrostContext, key schemas.Key, r
 	jsonBody, bifrostErr := providerUtils.CheckContextAndGetRequestBody(
 		ctx,
 		request,
-		func() (providerUtils.RequestBodyWithExtraParams, error) {
+		func() (*JinaRerankRequest, error) {
 			return ToJinaRerankRequest(request), nil
 		})
 	if bifrostErr != nil {

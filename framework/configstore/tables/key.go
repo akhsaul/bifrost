@@ -105,17 +105,23 @@ type TableKey struct {
 	CloudflareAccountID *schemas.SecretVar `gorm:"type:text" json:"cloudflare_account_id,omitempty"`
 
 	// Antigravity config fields (embedded)
-	AntigravityProjectID         *schemas.SecretVar `gorm:"type:text" json:"antigravity_project_id,omitempty"`
-	AntigravityRefreshToken      *schemas.SecretVar `gorm:"type:text" json:"antigravity_refresh_token,omitempty"`
-	AntigravityAccessToken       *schemas.SecretVar `gorm:"-" json:"antigravity_access_token,omitempty"`
-	AntigravityClientID          *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_id,omitempty"`
-	AntigravityClientSecret      *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_secret,omitempty"`
-	AntigravityClientProfile     *string            `gorm:"type:varchar(50)" json:"antigravity_client_profile,omitempty"` // Databricks config fields (embedded)
+	AntigravityProjectID     *schemas.SecretVar `gorm:"type:text" json:"antigravity_project_id,omitempty"`
+	AntigravityRefreshToken  *schemas.SecretVar `gorm:"type:text" json:"antigravity_refresh_token,omitempty"`
+	AntigravityAccessToken   *schemas.SecretVar `gorm:"-" json:"antigravity_access_token,omitempty"`
+	AntigravityClientID      *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_id,omitempty"`
+	AntigravityClientSecret  *schemas.SecretVar `gorm:"type:text" json:"antigravity_client_secret,omitempty"`
+	AntigravityClientProfile *string            `gorm:"type:varchar(50)" json:"antigravity_client_profile,omitempty"`
+
+	// Anthropic config fields (embedded)
+	AnthropicWorkloadIdentityJSON *string `gorm:"type:text" json:"-"` // JSON serialized schemas.AnthropicWorkloadIdentityConfig
+
+	// Databricks config fields (embedded)
 	DatabricksWorkspaceURL       *schemas.SecretVar `gorm:"type:text" json:"databricks_workspace_url,omitempty"`
 	DatabricksClientID           *schemas.SecretVar `gorm:"type:text" json:"databricks_client_id,omitempty"`
 	DatabricksClientSecret       *schemas.SecretVar `gorm:"type:text" json:"databricks_client_secret,omitempty"`
 	DatabricksAPIFormat          *string            `gorm:"type:varchar(50)" json:"databricks_api_format,omitempty"`
 	DatabricksForwardGatewayTags *bool              `gorm:"column:databricks_forward_gateway_tags" json:"databricks_forward_gateway_tags,omitempty"`
+	DatabricksScopes             *string            `gorm:"column:databricks_scopes;type:text" json:"databricks_scopes,omitempty"` // OAuth scopes, space-joined
 
 	// Batch API configuration
 	UseForBatchAPI *bool `gorm:"default:false" json:"use_for_batch_api,omitempty"` // Whether this key can be used for batch API operations
@@ -202,6 +208,7 @@ type TableKey struct {
 	AntigravityKeyConfig   *schemas.AntigravityKeyConfig   `gorm:"-" json:"antigravity_key_config,omitempty"`
 	DatabricksKeyConfig    *schemas.DatabricksKeyConfig    `gorm:"-" json:"databricks_key_config,omitempty"`
 	CloudflareKeyConfig    *schemas.CloudflareKeyConfig    `gorm:"-" json:"cloudflare_key_config,omitempty"`
+	AnthropicKeyConfig     *schemas.AnthropicKeyConfig     `gorm:"-" json:"anthropic_key_config,omitempty"`
 	OAuthKeyConfig         *schemas.OAuthKeyConfig         `gorm:"-" json:"oauth_key_config,omitempty"`
 	GithubCopilotKeyConfig *schemas.GithubCopilotKeyConfig `gorm:"-" json:"github_copilot_key_config,omitempty"`
 	ClineKeyConfig         *schemas.ClineKeyConfig         `gorm:"-" json:"cline_key_config,omitempty"`
@@ -684,6 +691,16 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		k.AntigravityClientSecret = nil
 		k.AntigravityClientProfile = nil
 	}
+
+	if k.AnthropicKeyConfig.HasWorkloadIdentity() {
+		wif, err := marshalAnthropicWorkloadIdentityJSON(k.AnthropicKeyConfig.WorkloadIdentity)
+		if err != nil {
+			return err
+		}
+		k.AnthropicWorkloadIdentityJSON = wif
+	} else {
+		k.AnthropicWorkloadIdentityJSON = nil
+	}
 	if k.DatabricksKeyConfig != nil {
 		if k.DatabricksKeyConfig.WorkspaceURL.IsSet() {
 			u := k.DatabricksKeyConfig.WorkspaceURL // Value-copy to prevent shared pointer mutation
@@ -711,12 +728,19 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		}
 		t := k.DatabricksKeyConfig.ForwardGatewayTags
 		k.DatabricksForwardGatewayTags = &t
+		if len(k.DatabricksKeyConfig.Scopes) > 0 {
+			scopes := strings.Join(k.DatabricksKeyConfig.Scopes, " ")
+			k.DatabricksScopes = &scopes
+		} else {
+			k.DatabricksScopes = nil
+		}
 	} else {
 		k.DatabricksWorkspaceURL = nil
 		k.DatabricksClientID = nil
 		k.DatabricksClientSecret = nil
 		k.DatabricksAPIFormat = nil
 		k.DatabricksForwardGatewayTags = nil
+		k.DatabricksScopes = nil
 	}
 	// oauth_key_config. The credential fields are value-copied into their own columns, per
 	// the invariant above; the rest is serialised with those fields cleared so no secret
@@ -1149,6 +1173,10 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		if err := encryptSecretVarPtr(&k.AntigravityClientSecret); err != nil {
 			return fmt.Errorf("failed to encrypt antigravity client secret: %w", err)
 		}
+		// Anthropic. An inline identity_source token may be a literal JWT.
+		if err := encryptString(k.AnthropicWorkloadIdentityJSON); err != nil {
+			return fmt.Errorf("failed to encrypt anthropic workload identity: %w", err)
+		}
 		// Databricks
 		if err := encryptSecretVarPtr(&k.DatabricksWorkspaceURL); err != nil {
 			return fmt.Errorf("failed to encrypt databricks workspace url: %w", err)
@@ -1411,6 +1439,10 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if err := decryptSecretVarPtr(&k.AntigravityClientSecret); err != nil {
 			return fmt.Errorf("failed to decrypt antigravity client secret: %w", err)
+		}
+		// Anthropic
+		if err := decryptString(k.AnthropicWorkloadIdentityJSON); err != nil {
+			return fmt.Errorf("failed to decrypt anthropic workload identity: %w", err)
 		}
 
 		// Databricks
@@ -1729,6 +1761,16 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 	} else {
 		k.CloudflareKeyConfig = nil
 	}
+	// Reconstruct Anthropic config if the workload identity block is present
+	if k.AnthropicWorkloadIdentityJSON != nil && *k.AnthropicWorkloadIdentityJSON != "" {
+		var wif schemas.AnthropicWorkloadIdentityConfig
+		if err := json.Unmarshal([]byte(*k.AnthropicWorkloadIdentityJSON), &wif); err != nil {
+			return fmt.Errorf("failed to parse anthropic workload identity: %w", err)
+		}
+		k.AnthropicKeyConfig = &schemas.AnthropicKeyConfig{WorkloadIdentity: &wif}
+	} else {
+		k.AnthropicKeyConfig = nil
+	}
 
 	// Reconstruct Antigravity config if fields are present
 	if k.AntigravityProjectID != nil || k.AntigravityRefreshToken != nil || k.AntigravityClientID != nil || k.AntigravityClientSecret != nil || k.AntigravityClientProfile != nil {
@@ -1781,7 +1823,8 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 
 	// Reconstruct Databricks config if fields are present
 	if k.DatabricksWorkspaceURL != nil || k.DatabricksClientID != nil || k.DatabricksClientSecret != nil ||
-		(k.DatabricksAPIFormat != nil && *k.DatabricksAPIFormat != "") || k.DatabricksForwardGatewayTags != nil {
+		(k.DatabricksAPIFormat != nil && *k.DatabricksAPIFormat != "") || k.DatabricksForwardGatewayTags != nil ||
+		(k.DatabricksScopes != nil && *k.DatabricksScopes != "") {
 		databricksConfig := &schemas.DatabricksKeyConfig{
 			ClientID:     k.DatabricksClientID,
 			ClientSecret: k.DatabricksClientSecret,
@@ -1794,6 +1837,9 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if k.DatabricksForwardGatewayTags != nil {
 			databricksConfig.ForwardGatewayTags = *k.DatabricksForwardGatewayTags
+		}
+		if k.DatabricksScopes != nil {
+			databricksConfig.Scopes = strings.Fields(*k.DatabricksScopes)
 		}
 		k.DatabricksKeyConfig = databricksConfig
 	} else {
@@ -2013,6 +2059,49 @@ func MarshalVertexAWSWorkloadIdentityJSON(cfg *schemas.VertexAWSWorkloadIdentity
 		TokenLifetimeSeconds: cfg.TokenLifetimeSeconds,
 		AWSRegion:            secretVarStorageString(cfg.AWSRegion),
 		AWSRoleARN:           secretVarStorageString(cfg.AWSRoleARN),
+	}
+	data, err := sonic.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	s := string(data)
+	return &s, nil
+}
+// anthropicWorkloadIdentityRecord is the storage form of anthropic_key_config.workload_identity,
+// reduced to reference-preserving strings the same way as vertexAWSWorkloadIdentityRecord.
+type anthropicWorkloadIdentityRecord struct {
+	FederationRuleID string                `json:"federation_rule_id,omitempty"`
+	OrganizationID   string                `json:"organization_id,omitempty"`
+	ServiceAccountID string                `json:"service_account_id,omitempty"`
+	WorkspaceID      string                `json:"workspace_id,omitempty"`
+	IdentitySource   *identitySourceRecord `json:"identity_source,omitempty"`
+}
+
+// identitySourceRecord is the storage form of a schemas.IdentitySource.
+type identitySourceRecord struct {
+	Type  string `json:"type"`
+	Path  string `json:"path,omitempty"`
+	Token string `json:"token,omitempty"`
+}
+
+// marshalAnthropicWorkloadIdentityJSON serializes the workload identity block for the
+// anthropic_workload_identity_json column, returning nil when the block is absent.
+func marshalAnthropicWorkloadIdentityJSON(cfg *schemas.AnthropicWorkloadIdentityConfig) (*string, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	record := anthropicWorkloadIdentityRecord{
+		FederationRuleID: secretVarStorageString(&cfg.FederationRuleID),
+		OrganizationID:   secretVarStorageString(&cfg.OrganizationID),
+		ServiceAccountID: secretVarStorageString(&cfg.ServiceAccountID),
+		WorkspaceID:      secretVarStorageString(cfg.WorkspaceID),
+	}
+	if src := cfg.IdentitySource; src != nil {
+		record.IdentitySource = &identitySourceRecord{
+			Type:  string(src.Type),
+			Path:  secretVarStorageString(src.Path),
+			Token: secretVarStorageString(src.Token),
+		}
 	}
 	data, err := sonic.Marshal(record)
 	if err != nil {

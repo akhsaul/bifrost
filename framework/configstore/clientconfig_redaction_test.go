@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +51,7 @@ func TestProviderConfig_Redacted_NestedSecretVars(t *testing.T) {
 						AzureAliasCfg:   &schemas.AzureAliasCfg{Endpoint: secret()},
 						VertexAliasCfg:  &schemas.VertexAliasCfg{ProjectNumber: secret()},
 						BedrockAliasCfg: &schemas.BedrockAliasCfg{InferenceProfileARN: secret()},
+						BasetenAliasCfg: &schemas.BasetenAliasCfg{DeploymentURL: secret()},
 					},
 					"legacy-project": {ModelID: "legacy-model", VertexAliasCfg: &schemas.VertexAliasCfg{ProjectID: secret()}},
 					"simple":         {ModelID: "simple-model"},
@@ -64,6 +66,7 @@ func TestProviderConfig_Redacted_NestedSecretVars(t *testing.T) {
 					"alias.region": alias.Region, "alias.project_id": alias.ProjectID,
 					"alias.endpoint": alias.AzureAliasCfg.Endpoint, "alias.project_number": alias.VertexAliasCfg.ProjectNumber,
 					"alias.inference_profile_arn": alias.BedrockAliasCfg.InferenceProfileARN,
+					"alias.deployment_url":        alias.BasetenAliasCfg.DeploymentURL,
 					"alias.legacy_project_id":     key.Aliases["legacy-project"].VertexAliasCfg.ProjectID,
 					"bedrock.project_id":          key.BedrockKeyConfig.ProjectID,
 					"mantle.project_id":           key.BedrockMantleKeyConfig.ProjectID,
@@ -196,6 +199,48 @@ func TestProviderConfig_Redacted_OAuthExtraParamsMaskTheLiteralString(t *testing
 			"%s: the mask %q must be recognised as a placeholder so an update restores the stored value", name, masked)
 	}
 	assert.Equal(t, "env."+strings.Repeat("*", 24)+"tion", got["resource"], "the literal string is masked, not the variable it names")
+}
+
+// TestProviderConfig_Redacted_AnthropicKeyConfig pins the workload identity redaction: literal
+// identifiers and the token file path stay readable, an env-backed identifier is masked, and the
+// identity token is always masked, without touching or aliasing the live config.
+func TestProviderConfig_Redacted_AnthropicKeyConfig(t *testing.T) {
+	t.Setenv("REDACTION_TEST_ANTHROPIC_SVAC", "svac_from_environment_0123")
+	const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ3b3JrbG9hZCJ9.c2lnbmF0dXJl"
+	cfg := &ProviderConfig{
+		Keys: []schemas.Key{{
+			ID:   "k1",
+			Name: "anthropic-wif",
+			AnthropicKeyConfig: &schemas.AnthropicKeyConfig{
+				WorkloadIdentity: &schemas.AnthropicWorkloadIdentityConfig{
+					FederationRuleID: *schemas.NewSecretVar("fdrl_01abc"),
+					OrganizationID:   *schemas.NewSecretVar("8c1d0f5e-0000-4000-8000-000000000001"),
+					ServiceAccountID: *schemas.NewSecretVar("env.REDACTION_TEST_ANTHROPIC_SVAC"),
+					WorkspaceID:      schemas.NewSecretVar("wrkspc_01ghi"),
+					IdentitySource:   &schemas.IdentitySource{Type: schemas.IdentitySourceInline, Token: schemas.NewSecretVar(jwt)},
+				},
+			},
+		}},
+	}
+
+	redacted := cfg.Redacted()
+	require.Len(t, redacted.Keys, 1)
+	require.True(t, redacted.Keys[0].AnthropicKeyConfig.HasWorkloadIdentity())
+	got := redacted.Keys[0].AnthropicKeyConfig.WorkloadIdentity
+	assert.Equal(t, "fdrl_01abc", got.FederationRuleID.GetValue())
+	assert.Equal(t, "8c1d0f5e-0000-4000-8000-000000000001", got.OrganizationID.GetValue())
+	assert.Equal(t, "wrkspc_01ghi", got.WorkspaceID.GetValue())
+	assert.Equal(t, schemas.IdentitySourceInline, got.IdentitySource.Type)
+	assert.NotContains(t, got.ServiceAccountID.GetValue(), "from_environment", "an env-backed identifier must be masked")
+	assert.Equal(t, "env.REDACTION_TEST_ANTHROPIC_SVAC", got.ServiceAccountID.GetRawRef(), "the reference stays visible")
+	assert.NotEqual(t, jwt, got.IdentitySource.Token.GetValue())
+	assert.True(t, got.IdentitySource.Token.IsMaskedPlaceholder(), "the token mask must be recognised so an update restores the stored token")
+
+	live := cfg.Keys[0].AnthropicKeyConfig.WorkloadIdentity
+	assert.Equal(t, jwt, live.IdentitySource.Token.GetValue(), "the original is untouched")
+	assert.NotSame(t, live.IdentitySource, got.IdentitySource)
+	assert.NotSame(t, live, got)
+	assert.NotSame(t, live.WorkspaceID, got.WorkspaceID)
 }
 
 func TestProviderConfig_Redacted_AutoMasksEnvBackedFields(t *testing.T) {
@@ -627,4 +672,51 @@ func TestProviderConfig_PassthroughSurvivesRedactionAndHash(t *testing.T) {
 	off, err := (&ProviderConfig{Passthrough: &schemas.PassthroughPolicy{AllowedRoutes: []schemas.PassthroughRouteRule{}}}).GenerateConfigHash("openai")
 	require.NoError(t, err)
 	assert.NotEqual(t, without, off, "an empty allowlist is a different config from no policy")
+}
+
+// TestClientConfig_Redacted_ClientGatewayTelemetry pins that the config API never
+// returns a client gateway telemetry credential: header values and an env-backed
+// endpoint are fully masked with their references kept, a plain endpoint URL
+// stays readable, and the live configuration is not modified.
+func TestClientConfig_Redacted_ClientGatewayTelemetry(t *testing.T) {
+	const canary = "synthetic-otel-token-canary-0123456789"
+	t.Setenv("BIFROST_TEST_OTEL_TOKEN", canary)
+	t.Setenv("BIFROST_TEST_OTEL_ENDPOINT", "https://collector.internal.example.com")
+	live := &ClientConfig{OAuth2ServerConfig: &tables.OAuth2ServerConfig{
+		IssuerURL: schemas.NewSecretVar("https://bifrost.example.com"),
+		Gateways: &tables.ClientGatewaysConfig{ClaudeCode: &tables.ClaudeCodeGatewayConfig{
+			Enabled: true,
+			Telemetry: &tables.ClientGatewayTelemetryConfig{
+				Enabled: true,
+				Destinations: []tables.ClientGatewayTelemetryDestination{
+					{Endpoint: schemas.NewSecretVar("https://otel.example.com"), Headers: map[string]*schemas.SecretVar{"authorization": schemas.NewSecretVar("env.BIFROST_TEST_OTEL_TOKEN")}},
+					{Endpoint: schemas.NewSecretVar("env.BIFROST_TEST_OTEL_ENDPOINT")},
+				},
+			},
+		}},
+	}}
+
+	redacted := live.Redacted()
+	out, err := json.Marshal(redacted)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), canary, "a header credential leaked")
+	assert.NotContains(t, string(out), "collector.internal.example.com", "an env-backed endpoint leaked")
+	assert.Contains(t, string(out), "https://otel.example.com", "a plain endpoint URL stays readable")
+	assert.Contains(t, string(out), "env.BIFROST_TEST_OTEL_TOKEN", "the header reference stays visible")
+
+	liveTelemetry := live.OAuth2ServerConfig.ClaudeCodeGateway().Telemetry
+	assert.Equal(t, canary, liveTelemetry.Destinations[0].Headers["authorization"].GetValue(), "redaction modified the live config")
+	assert.Equal(t, "https://collector.internal.example.com", liveTelemetry.Destinations[1].Endpoint.GetValue())
+
+	// A redacted header read back from the dashboard resolves from its reference again.
+	var roundTrip tables.ClientGatewayTelemetryDestination
+	require.NoError(t, json.Unmarshal(mustMarshal(t, redacted.OAuth2ServerConfig.ClaudeCodeGateway().Telemetry.Destinations[0]), &roundTrip))
+	assert.Equal(t, canary, roundTrip.Headers["authorization"].GetValue())
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
 }

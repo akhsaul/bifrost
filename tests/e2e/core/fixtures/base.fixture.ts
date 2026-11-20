@@ -21,9 +21,11 @@ import { ConfigSettingsPage } from "../../features/config/pages/config-settings.
 import { GovernancePage } from "../../features/governance/pages/governance.page";
 import { MCPAuthConfigPage } from "../../features/mcp-auth-config/pages/mcp-auth-config.page";
 import { MCPSettingsPage } from "../../features/mcp-settings/pages/mcp-settings.page";
+import { ClaudeCodeGatewayPage } from "../../features/claude-code-gateway/pages/claude-code-gateway.page";
 import { MCPToolGroupsPage } from "../../features/mcp-tool-groups/pages/mcp-tool-groups.page";
 import { ModelLimitsPage } from "../../features/model-limits/pages/model-limits.page";
 import { ExtraDetectionPage } from "../../features/extra-detection/pages/extra-detection.page";
+import { DatasheetPage } from "../../features/datasheet/pages/datasheet.page";
 
 /**
  * Custom test fixtures type
@@ -51,7 +53,9 @@ type BifrostFixtures = {
 	governancePage: GovernancePage;
 	modelLimitsPage: ModelLimitsPage;
 	extraDetectionPage: ExtraDetectionPage;
+	datasheetPage: DatasheetPage;
 	mcpSettingsPage: MCPSettingsPage;
+	claudeCodeGatewayPage: ClaudeCodeGatewayPage;
 	mcpToolGroupsPage: MCPToolGroupsPage;
 	mcpAuthConfigPage: MCPAuthConfigPage;
 };
@@ -242,8 +246,16 @@ export const test = base.extend<BifrostFixtures>({
 		await use(new ExtraDetectionPage(page));
 	},
 
+	datasheetPage: async ({ page }, use) => {
+		await use(new DatasheetPage(page));
+	},
+
 	mcpSettingsPage: async ({ page }, use) => {
 		await use(new MCPSettingsPage(page));
+	},
+
+	claudeCodeGatewayPage: async ({ page }, use) => {
+		await use(new ClaudeCodeGatewayPage(page));
 	},
 
 	mcpToolGroupsPage: async ({ page }, use) => {
