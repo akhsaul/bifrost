@@ -550335,6 +550335,118 @@
     "supports_function_calling": true,
     "supports_tool_choice": true
   },
+  "opencode-go/beam-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
+  "opencode-go/cat-jam-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
   "opencode-go/claude-haiku-5-5": {
     "context_length": 1000000,
     "default_reasoning_effort": "low",
@@ -550407,6 +550519,67 @@
     "supports_reasoning_effort": true,
     "supports_response_schema": true,
     "supports_sampling_params": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/crouton-alpha-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "minimal",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 270000,
+    "max_tokens": 1318576,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "minimal",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "minimal",
+            "value": "minimal"
+          },
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/responses"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -550626,6 +550799,100 @@
     "supports_reasoning": true,
     "supports_reasoning_effort": true,
     "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/gemini-4-argon": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/models/gemini-4-argon"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_sampling_params": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/gemini-4-argon-contributor": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/models/gemini-4-argon-contributor"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_sampling_params": false,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -551104,6 +551371,45 @@
     "supports_tool_choice": true,
     "supports_vision": false
   },
+  "opencode-go/hy4": {
+    "context_length": 1048576,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "none",
+            "value": "none"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "none",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_none_reasoning_effort": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-go/hy4-preview": {
     "context_length": 1024000,
     "max_input_tokens": 1024000,
@@ -551140,6 +551446,23 @@
     "supports_none_reasoning_effort": true,
     "supports_reasoning": true,
     "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
+  "opencode-go/iceman-contributor-free": {
+    "context_length": 262144,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 131072,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": false,
     "supports_tool_choice": true,
     "supports_vision": false
   },
@@ -551242,6 +551565,53 @@
     "supports_tool_choice": true,
     "supports_vision": true
   },
+  "opencode-go/kimi-k3.1-pro": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_sampling_params": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-go/longcat-2.0": {
     "context_length": 1000000,
     "max_input_tokens": 1000000,
@@ -551313,6 +551683,7 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_sampling_params": false,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -551502,6 +551873,116 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/minimax-m3.1-flash": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/minimax-m3.1-flash-free": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -552011,6 +552492,154 @@
     "supports_tool_choice": true,
     "supports_vision": true
   },
+  "opencode-go/step-5-preview": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-go/step-5-preview-free": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-go",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-zen/beam-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
   "opencode-zen/big-pickle": {
     "base_model": "big-pickle",
     "context_length": 200000,
@@ -552038,6 +552667,62 @@
     "supports_function_calling": true,
     "supports_reasoning": true,
     "supports_reasoning_effort": false,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
+  "opencode-zen/cat-jam-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
     "supports_response_schema": true,
     "supports_tool_choice": true,
     "supports_vision": false
@@ -552941,6 +553626,67 @@
     "supports_tool_choice": true,
     "supports_vision": true
   },
+  "opencode-zen/crouton-alpha-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "minimal",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 270000,
+    "max_tokens": 1318576,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "minimal",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "minimal",
+            "value": "minimal"
+          },
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/responses"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-zen/deepseek-v4-flash": {
     "context_length": 1000000,
     "default_reasoning_effort": "low",
@@ -553223,6 +553969,23 @@
           }
         ],
         "type": "select"
+      },
+      {
+        "default": "enabled",
+        "helpText": "Enable the extended thinking parameter",
+        "id": "thinking",
+        "label": "Thinking",
+        "options": [
+          {
+            "label": "disabled",
+            "value": "disabled"
+          },
+          {
+            "label": "enabled",
+            "value": "enabled"
+          }
+        ],
+        "type": "select"
       }
     ],
     "provider": "opencode-zen",
@@ -553237,6 +554000,71 @@
     ],
     "supports_function_calling": true,
     "supports_reasoning": true,
+    "supports_reasoning_disable": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-zen/deepseek-v4.1-flash-free": {
+    "context_length": 200000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 200000,
+    "max_output_tokens": 32000,
+    "max_tokens": 232000,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "default": "enabled",
+        "helpText": "Enable the extended thinking parameter",
+        "id": "thinking",
+        "label": "Thinking",
+        "options": [
+          {
+            "label": "disabled",
+            "value": "disabled"
+          },
+          {
+            "label": "enabled",
+            "value": "enabled"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_disable": true,
     "supports_reasoning_effort": true,
     "supports_response_schema": true,
     "supports_tool_choice": true,
@@ -553322,6 +554150,62 @@
     "supports_reasoning_effort": true,
     "supports_tool_choice": true,
     "supports_vision": true
+  },
+  "opencode-zen/flint-40b-free": {
+    "context_length": 262144,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 262144,
+    "max_output_tokens": 65536,
+    "max_tokens": 327680,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
   },
   "opencode-zen/gemini-3-flash": {
     "base_model": "gemini-3-flash",
@@ -553783,6 +554667,53 @@
     "supports_tool_choice": true,
     "supports_vision": true
   },
+  "opencode-zen/gemini-4-argon": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/models/gemini-4-argon"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_sampling_params": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-zen/glm-4.6": {
     "context_length": 204800,
     "max_input_tokens": 204800,
@@ -554161,6 +555092,52 @@
       "max"
     ],
     "source": "https://opencode.ai/docs/zen/",
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-zen/glm-5.3-flash-free": {
+    "context_length": 200000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 200000,
+    "max_output_tokens": 32000,
+    "max_tokens": 232000,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
     "supported_endpoints": [
       "/v1/chat/completions"
     ],
@@ -556035,6 +557012,82 @@
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
+  "opencode-zen/iceman-free": {
+    "context_length": 262144,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 131072,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": false,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
+  "opencode-zen/inkling-2-small-free": {
+    "context_length": 1048576,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "none",
+            "value": "none"
+          },
+          {
+            "label": "minimal",
+            "value": "minimal"
+          },
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_none_reasoning_effort": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-zen/kimi-k2": {
     "context_length": 262144,
     "max_input_tokens": 262144,
@@ -556114,6 +557167,7 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_sampling_params": false,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -556151,6 +557205,7 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_sampling_params": false,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -556213,7 +557268,7 @@
   "opencode-zen/kimi-k3": {
     "base_model": "kimi-k3",
     "context_length": 1048576,
-    "default_reasoning_effort": "max",
+    "default_reasoning_effort": "low",
     "max_input_tokens": 1048576,
     "max_output_tokens": 131072,
     "max_tokens": 1179648,
@@ -556229,14 +557284,39 @@
         "type": "number"
       },
       {
-        "default": "max",
+        "default": "low",
         "helpText": "Reasoning effort levels advertised by Opencode for this model",
         "id": "reasoning_effort",
         "label": "Reasoning Effort",
         "options": [
           {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
             "label": "max",
             "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "default": "enabled",
+        "helpText": "Enable the extended thinking parameter",
+        "id": "thinking",
+        "label": "Thinking",
+        "options": [
+          {
+            "label": "disabled",
+            "value": "disabled"
+          },
+          {
+            "label": "enabled",
+            "value": "enabled"
           }
         ],
         "type": "select"
@@ -556244,6 +557324,8 @@
     ],
     "provider": "opencode-zen",
     "reasoning_effort_levels": [
+      "low",
+      "high",
       "max"
     ],
     "source": "https://opencode.ai/docs/zen/",
@@ -556252,6 +557334,7 @@
     ],
     "supports_function_calling": true,
     "supports_reasoning": true,
+    "supports_reasoning_disable": true,
     "supports_reasoning_effort": true,
     "supports_response_schema": true,
     "supports_sampling_params": false,
@@ -556472,6 +557555,62 @@
     "supports_tool_choice": true,
     "supports_vision": false
   },
+  "opencode-zen/ll-alpha-free": {
+    "context_length": 262144,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 262144,
+    "max_output_tokens": 65536,
+    "max_tokens": 327680,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": false
+  },
   "opencode-zen/longcat-2.0": {
     "base_model": "longcat-2.0",
     "mode": "chat",
@@ -556560,6 +557699,7 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_sampling_params": false,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -556752,6 +557892,25 @@
     "max_output_tokens": 128000,
     "max_tokens": 640000,
     "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "enabled",
+        "helpText": "Enable the extended thinking parameter",
+        "id": "thinking",
+        "label": "Thinking",
+        "options": [
+          {
+            "label": "disabled",
+            "value": "disabled"
+          },
+          {
+            "label": "enabled",
+            "value": "enabled"
+          }
+        ],
+        "type": "select"
+      }
+    ],
     "provider": "opencode-zen",
     "reasoning_effort_levels": [],
     "supported_endpoints": [
@@ -556759,6 +557918,7 @@
     ],
     "supports_function_calling": true,
     "supports_reasoning": true,
+    "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
     "supports_tool_choice": true,
     "supports_vision": true
@@ -556797,6 +557957,61 @@
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
     "supports_reasoning_effort": false,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-zen/minimax-m3.1-flash-free": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -557131,6 +558346,67 @@
     "supports_tool_choice": true,
     "supports_vision": true
   },
+  "opencode-zen/muse-wonder-1.0": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "minimal",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "minimal",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "minimal",
+            "value": "minimal"
+          },
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/responses"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-zen/nemotron-3-super-free": {
     "context_length": 204800,
     "max_input_tokens": 204800,
@@ -557209,6 +558485,65 @@
     "supports_tool_choice": true,
     "supports_vision": false
   },
+  "opencode-zen/nemotron-3.5-super-vl-free": {
+    "context_length": 1048576,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "none",
+            "value": "none"
+          },
+          {
+            "label": "minimal",
+            "value": "minimal"
+          },
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_none_reasoning_effort": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
   "opencode-zen/north-mini-code-free": {
     "context_length": 256000,
     "max_input_tokens": 256000,
@@ -557245,9 +558580,54 @@
     "supports_none_reasoning_effort": true,
     "supports_reasoning": true,
     "supports_reasoning_effort": true,
-    "supports_response_schema": true,
+    "supports_response_schema": false,
     "supports_tool_choice": true,
     "supports_vision": false
+  },
+  "opencode-zen/pulse-alpha-free": {
+    "context_length": 1048576,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "label": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
   },
   "opencode-zen/qwen3-coder": {
     "context_length": 262144,
@@ -557475,6 +558855,7 @@
   "opencode-zen/qwen3.8-max": {
     "base_model": "qwen3.8-max",
     "context_length": 262144,
+    "default_reasoning_effort": "low",
     "max_input_tokens": 262144,
     "max_output_tokens": 131072,
     "max_tokens": 393216,
@@ -557505,10 +558886,38 @@
           }
         ],
         "type": "select"
+      },
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "xhigh",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
       }
     ],
     "provider": "opencode-zen",
-    "reasoning_effort_levels": [],
+    "reasoning_budget": {
+      "min": 1024
+    },
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "xhigh"
+    ],
     "source": "https://opencode.ai/docs/zen/",
     "supported_endpoints": [
       "/v1/chat/completions"
@@ -557516,7 +558925,7 @@
     "supports_function_calling": true,
     "supports_reasoning": true,
     "supports_reasoning_disable": true,
-    "supports_reasoning_effort": false,
+    "supports_reasoning_effort": true,
     "supports_tool_choice": true,
     "supports_vision": true
   },
@@ -557589,6 +558998,52 @@
     "supports_function_calling": true,
     "supports_reasoning": true,
     "supports_reasoning_effort": true,
+    "supports_tool_choice": true,
+    "supports_vision": true
+  },
+  "opencode-zen/step-5-preview-free": {
+    "context_length": 1000000,
+    "default_reasoning_effort": "low",
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
+    "mode": "chat",
+    "model_parameters": [
+      {
+        "default": "low",
+        "helpText": "Reasoning effort levels advertised by Opencode for this model",
+        "id": "reasoning_effort",
+        "label": "Reasoning Effort",
+        "options": [
+          {
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "label": "high",
+            "value": "high"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "provider": "opencode-zen",
+    "reasoning_effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "supported_endpoints": [
+      "/v1/chat/completions"
+    ],
+    "supports_function_calling": true,
+    "supports_reasoning": true,
+    "supports_reasoning_effort": true,
+    "supports_response_schema": true,
     "supports_tool_choice": true,
     "supports_vision": true
   },

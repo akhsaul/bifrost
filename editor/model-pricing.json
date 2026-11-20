@@ -61545,6 +61545,29 @@
     "mode": "chat",
     "provider": "openai"
   },
+  "opencode-go/beam-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-go"
+  },
+  "opencode-go/cat-jam-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-go"
+  },
   "opencode-go/claude-haiku-5-5": {
     "cache_creation_input_token_cost": 1.25e-07,
     "cache_read_input_token_cost": 1e-08,
@@ -61555,6 +61578,17 @@
     "max_tokens": 1128000,
     "mode": "chat",
     "output_cost_per_token": 5e-07,
+    "provider": "opencode-go"
+  },
+  "opencode-go/crouton-alpha-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 270000,
+    "max_tokens": 1318576,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
     "provider": "opencode-go"
   },
   "opencode-go/deepseek-v4-flash": {
@@ -61605,6 +61639,31 @@
     "max_tokens": 1384000,
     "mode": "chat",
     "output_cost_per_token": 6e-07,
+    "provider": "opencode-go"
+  },
+  "opencode-go/gemini-4-argon": {
+    "cache_read_input_token_cost": 1e-07,
+    "context_length": 1048576,
+    "input_cost_per_audio_token": 2e-06,
+    "input_cost_per_token": 2e-06,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "output_cost_per_token": 1e-05,
+    "provider": "opencode-go"
+  },
+  "opencode-go/gemini-4-argon-contributor": {
+    "cache_read_input_token_cost": 2e-07,
+    "context_length": 1048576,
+    "input_cost_per_audio_token": 4e-06,
+    "input_cost_per_token": 4e-06,
+    "is_deprecated": true,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "output_cost_per_token": 2e-05,
     "provider": "opencode-go"
   },
   "opencode-go/glm-5.1": {
@@ -61739,6 +61798,17 @@
     "output_cost_per_token": 5.8e-07,
     "provider": "opencode-go"
   },
+  "opencode-go/hy4": {
+    "cache_read_input_token_cost": 4.2e-08,
+    "context_length": 1048576,
+    "input_cost_per_token": 8.34e-07,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "output_cost_per_token": 2.501e-06,
+    "provider": "opencode-go"
+  },
   "opencode-go/hy4-preview": {
     "cache_read_input_token_cost": 4.2e-08,
     "context_length": 1024000,
@@ -61748,6 +61818,17 @@
     "max_tokens": 1088000,
     "mode": "chat",
     "output_cost_per_token": 2.501e-06,
+    "provider": "opencode-go"
+  },
+  "opencode-go/iceman-contributor-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 262144,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 131072,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
     "provider": "opencode-go"
   },
   "opencode-go/kimi-k2.6": {
@@ -61780,6 +61861,7 @@
     "source": "https://opencode.ai/docs/go/"
   },
   "opencode-go/kimi-k3": {
+    "cache_creation_input_token_cost": 3e-06,
     "cache_read_input_token_cost": 3e-07,
     "context_length": 1048576,
     "input_cost_per_token": 3e-06,
@@ -61788,6 +61870,18 @@
     "max_tokens": 1179648,
     "mode": "chat",
     "output_cost_per_token": 1.5e-05,
+    "provider": "opencode-go"
+  },
+  "opencode-go/kimi-k3.1-pro": {
+    "cache_creation_input_token_cost": 2e-06,
+    "cache_read_input_token_cost": 2e-07,
+    "context_length": 1048576,
+    "input_cost_per_token": 2e-06,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 1e-05,
     "provider": "opencode-go"
   },
   "opencode-go/longcat-2.0": {
@@ -61805,6 +61899,7 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 1000000,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 131072,
     "max_tokens": 1131072,
@@ -61878,6 +61973,7 @@
     "cache_read_input_token_cost": 6e-08,
     "context_length": 204800,
     "input_cost_per_token": 3e-07,
+    "is_deprecated": true,
     "max_input_tokens": 204800,
     "max_output_tokens": 131072,
     "max_tokens": 335872,
@@ -61899,6 +61995,29 @@
     "output_cost_per_token": 1.2e-06,
     "provider": "opencode-go",
     "source": "https://opencode.ai/docs/go/"
+  },
+  "opencode-go/minimax-m3.1-flash": {
+    "cache_read_input_token_cost": 1.5e-08,
+    "context_length": 1000000,
+    "input_cost_per_token": 1.5e-07,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "output_cost_per_token": 6e-07,
+    "provider": "opencode-go"
+  },
+  "opencode-go/minimax-m3.1-flash-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1000000,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-go"
   },
   "opencode-go/muse-spark-1.2-contributor": {
     "cache_read_input_token_cost": 2e-09,
@@ -61995,6 +62114,7 @@
     "cache_read_input_token_cost": 3e-08,
     "context_length": 1048576,
     "input_cost_per_token": 1.5e-07,
+    "is_deprecated": true,
     "max_input_tokens": 1048576,
     "max_output_tokens": 524288,
     "max_tokens": 1572864,
@@ -62015,6 +62135,40 @@
     "output_cost_per_token": 0.0,
     "provider": "opencode-go"
   },
+  "opencode-go/step-5-preview": {
+    "cache_read_input_token_cost": 1e-07,
+    "context_length": 1000000,
+    "input_cost_per_token": 1e-06,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
+    "mode": "chat",
+    "output_cost_per_token": 2.7e-06,
+    "provider": "opencode-go"
+  },
+  "opencode-go/step-5-preview-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1000000,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-go"
+  },
+  "opencode-zen/beam-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/big-pickle": {
     "base_model": "big-pickle",
     "cache_creation_input_token_cost": 0.0,
@@ -62028,6 +62182,18 @@
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
+  },
+  "opencode-zen/cat-jam-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
   },
   "opencode-zen/claude-3-5-haiku": {
     "cache_creation_input_token_cost": 1e-06,
@@ -62199,6 +62365,7 @@
     "context_length": 1000000,
     "input_cost_per_token": 3e-06,
     "input_cost_per_token_above_200k_tokens": 6e-06,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 64000,
     "max_tokens": 1064000,
@@ -62265,10 +62432,22 @@
     "output_cost_per_token": 1e-05,
     "provider": "opencode-zen"
   },
+  "opencode-zen/crouton-alpha-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 270000,
+    "max_tokens": 1318576,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/deepseek-v4-flash": {
     "cache_read_input_token_cost": 2.8e-08,
     "context_length": 1000000,
     "input_cost_per_token": 1.4e-07,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 384000,
     "max_tokens": 1384000,
@@ -62294,6 +62473,7 @@
     "cache_read_input_token_cost": 2.8e-08,
     "context_length": 1000000,
     "input_cost_per_token": 1.4e-07,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 384000,
     "max_tokens": 1384000,
@@ -62310,7 +62490,7 @@
     "max_output_tokens": 384000,
     "max_tokens": 1384000,
     "mode": "chat",
-    "output_cost_per_token": 3.84e-06,
+    "output_cost_per_token": 3.48e-06,
     "provider": "opencode-zen"
   },
   "opencode-zen/deepseek-v4.1-flash": {
@@ -62327,9 +62507,21 @@
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
+  "opencode-zen/deepseek-v4.1-flash-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 200000,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 200000,
+    "max_output_tokens": 32000,
+    "max_tokens": 232000,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/exo-free": {
     "context_length": 1048576,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1048576,
     "max_output_tokens": 131072,
     "max_tokens": 1179648,
@@ -62340,9 +62532,21 @@
   "opencode-zen/fledge-alpha-free": {
     "context_length": 1048576,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1048576,
     "max_output_tokens": 131072,
     "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
+  "opencode-zen/flint-40b-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 262144,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 65536,
+    "max_tokens": 327680,
     "mode": "chat",
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen"
@@ -62467,6 +62671,18 @@
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
+  "opencode-zen/gemini-4-argon": {
+    "cache_read_input_token_cost": 1e-07,
+    "context_length": 1048576,
+    "input_cost_per_audio_token": 2e-06,
+    "input_cost_per_token": 2e-06,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 65536,
+    "max_tokens": 1114112,
+    "mode": "chat",
+    "output_cost_per_token": 1e-05,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/glm-4.6": {
     "cache_read_input_token_cost": 1e-07,
     "context_length": 204800,
@@ -62578,6 +62794,17 @@
     "output_cost_per_token": 5e-07,
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
+  },
+  "opencode-zen/glm-5.3-flash-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 200000,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 200000,
+    "max_output_tokens": 32000,
+    "max_tokens": 232000,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
   },
   "opencode-zen/gpt-5": {
     "base_model": "gpt-5",
@@ -62861,19 +63088,19 @@
   },
   "opencode-zen/gpt-5.6-terra": {
     "base_model": "gpt-5.6-terra",
-    "cache_creation_input_token_cost": 3.125e-06,
-    "cache_creation_input_token_cost_above_272k_tokens": 6.25e-06,
-    "cache_read_input_token_cost": 2.5e-07,
-    "cache_read_input_token_cost_above_272k_tokens": 5e-07,
+    "cache_creation_input_token_cost": 2.5e-06,
+    "cache_creation_input_token_cost_above_272k_tokens": 5e-06,
+    "cache_read_input_token_cost": 2e-07,
+    "cache_read_input_token_cost_above_272k_tokens": 4e-07,
     "context_length": 1050000,
-    "input_cost_per_token": 2.5e-06,
-    "input_cost_per_token_above_272k_tokens": 5e-06,
+    "input_cost_per_token": 2e-06,
+    "input_cost_per_token_above_272k_tokens": 4e-06,
     "max_input_tokens": 1050000,
     "max_output_tokens": 128000,
     "max_tokens": 1178000,
     "mode": "chat",
-    "output_cost_per_token": 1.5e-05,
-    "output_cost_per_token_above_272k_tokens": 2.25e-05,
+    "output_cost_per_token": 1.2e-05,
+    "output_cost_per_token_above_272k_tokens": 1.8e-05,
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
@@ -63062,6 +63289,29 @@
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
+  "opencode-zen/iceman-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 262144,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 131072,
+    "max_tokens": 393216,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
+  "opencode-zen/inkling-2-small-free": {
+    "cache_creation_input_token_cost": 0.0,
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/kimi-k2": {
     "cache_read_input_token_cost": 4e-07,
     "context_length": 262144,
@@ -63089,7 +63339,7 @@
   "opencode-zen/kimi-k2.5": {
     "base_model": "kimi-k2.5",
     "cache_creation_input_token_cost": 0,
-    "cache_read_input_token_cost": 8e-08,
+    "cache_read_input_token_cost": 1e-07,
     "context_length": 262144,
     "input_cost_per_token": 6e-07,
     "max_input_tokens": 262144,
@@ -63136,7 +63386,7 @@
   },
   "opencode-zen/kimi-k3": {
     "base_model": "kimi-k3",
-    "cache_creation_input_token_cost": 0,
+    "cache_creation_input_token_cost": 3e-06,
     "cache_read_input_token_cost": 3e-07,
     "context_length": 1048576,
     "input_cost_per_token": 3e-06,
@@ -63177,6 +63427,7 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 262144,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 262144,
     "max_output_tokens": 32768,
     "max_tokens": 294912,
@@ -63212,9 +63463,22 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 262144,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 262144,
     "max_output_tokens": 32768,
     "max_tokens": 294912,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
+  "opencode-zen/ll-alpha-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 262144,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 65536,
+    "max_tokens": 327680,
     "mode": "chat",
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen"
@@ -63245,6 +63509,7 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 1000000,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 131072,
     "max_tokens": 1131072,
@@ -63395,6 +63660,18 @@
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen"
   },
+  "opencode-zen/minimax-m3.1-flash-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1000000,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 512000,
+    "max_tokens": 1512000,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/mistral-large-4": {
     "cache_read_input_token_cost": 7e-08,
     "context_length": 524288,
@@ -63472,6 +63749,7 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 1048576,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1048576,
     "max_output_tokens": 131072,
     "max_tokens": 1179648,
@@ -63479,6 +63757,17 @@
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
+  },
+  "opencode-zen/muse-wonder-1.0": {
+    "cache_read_input_token_cost": 2e-07,
+    "context_length": 1048576,
+    "input_cost_per_token": 4e-06,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 2e-05,
+    "provider": "opencode-zen"
   },
   "opencode-zen/nemotron-3-super-free": {
     "cache_read_input_token_cost": 0.0,
@@ -63498,6 +63787,7 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 1000000,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1000000,
     "max_output_tokens": 128000,
     "max_tokens": 1128000,
@@ -63520,6 +63810,17 @@
     "provider": "opencode-zen",
     "source": "https://opencode.ai/docs/zen/"
   },
+  "opencode-zen/nemotron-3.5-super-vl-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
   "opencode-zen/north-mini-code-free": {
     "context_length": 256000,
     "input_cost_per_token": 0.0,
@@ -63527,6 +63828,18 @@
     "max_input_tokens": 256000,
     "max_output_tokens": 64000,
     "max_tokens": 320000,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
+  "opencode-zen/pulse-alpha-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1048576,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 131072,
+    "max_tokens": 1179648,
     "mode": "chat",
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen"
@@ -63624,9 +63937,22 @@
     "cache_read_input_token_cost": 0.0,
     "context_length": 1048576,
     "input_cost_per_token": 0.0,
+    "is_deprecated": true,
     "max_input_tokens": 1048576,
     "max_output_tokens": 524288,
     "max_tokens": 1572864,
+    "mode": "chat",
+    "output_cost_per_token": 0.0,
+    "provider": "opencode-zen"
+  },
+  "opencode-zen/step-5-preview-free": {
+    "cache_read_input_token_cost": 0.0,
+    "context_length": 1000000,
+    "input_cost_per_token": 0.0,
+    "is_deprecated": true,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 65536,
+    "max_tokens": 1065536,
     "mode": "chat",
     "output_cost_per_token": 0.0,
     "provider": "opencode-zen"
