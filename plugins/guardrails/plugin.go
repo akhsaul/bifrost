@@ -100,13 +100,20 @@ type GuardrailProviderConfig struct {
 // RegexProviderConfig is kept as an alias for backward compatibility.
 type RegexProviderConfig = GuardrailProviderConfig
 
+// RuleTarget names the execution surface a guardrail rule applies to.
+const (
+	TargetLLM   = "llm"
+	TargetMCP   = "mcp"
+	TargetProxy = "proxy"
+)
+
 // Rule mirrors the enterprise guardrail_rules entry.
 type Rule struct {
 	ID                int    `json:"id"`
 	Name              string `json:"name"`
 	Description       string `json:"description,omitempty"`
 	Enabled           bool   `json:"enabled"`
-	Target            string `json:"target,omitempty"`         // "llm" | "mcp" (default: "llm")
+	Target            string `json:"target,omitempty"`         // "llm" | "mcp" | "proxy" (default: "llm")
 	CELExpression     string `json:"cel_expression,omitempty"` // empty => always true
 	ApplyTo           string `json:"apply_to"`                 // input | output | both
 	SamplingRate      int    `json:"sampling_rate,omitempty"`  // default 100

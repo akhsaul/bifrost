@@ -88,22 +88,60 @@ func (p *Plugin) PreRequestHook(_ *schemas.BifrostContext, _ *schemas.BifrostReq
 	return nil
 }
 
+// isProxyRequest reports whether the current request/response is routed through
+// the Antigravity proxy/passthrough path.
+func isProxyRequest(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, resp *schemas.BifrostResponse) bool {
+	if ctx != nil {
+		if v, ok := ctx.Value(schemas.BifrostContextKeyIsProxyRequest).(bool); ok && v {
+			return true
+		}
+	}
+	if req != nil && req.PassthroughRequest != nil {
+		return true
+	}
+	if resp != nil && resp.PassthroughResponse != nil {
+		return true
+	}
+	return false
+}
+
+// ruleMatchesTarget reports whether rule's target matches the request surface.
+func ruleMatchesTarget(rule *Rule, isProxy bool) bool {
+	if isProxy {
+		return rule.Target == TargetProxy
+	}
+	return rule.Target == "" || rule.Target == TargetLLM
+}
+
 // PreLLMHook scans the request input for rules with apply_to input|both.
 // block short-circuits the request; redact mutates the request in place;
 // detect_only logs and passes through.
 func (p *Plugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
-	if req == nil || req.ChatRequest == nil {
+	if req == nil || (req.ChatRequest == nil && req.ResponsesRequest == nil && req.PassthroughRequest == nil) {
 		return req, nil, nil
 	}
+	isProxy := isProxyRequest(ctx, req, nil)
 	for i := range p.config.cfg.GuardrailRules {
 		rule := &p.config.cfg.GuardrailRules[i]
-		if !rule.Enabled || (rule.ApplyTo != ApplyToInput && rule.ApplyTo != ApplyToBoth) {
+		if !rule.Enabled || !ruleMatchesTarget(rule, isProxy) {
+			continue
+		}
+		if rule.ApplyTo != ApplyToInput && rule.ApplyTo != ApplyToBoth {
 			continue
 		}
 		if !p.sampled(rule) || !p.ruleMatches(rule, ctx, req, nil) {
 			continue
 		}
-		if shortCircuit := p.applyRulesToRequest(ctx, rule, req); shortCircuit != nil {
+		var shortCircuit *schemas.LLMPluginShortCircuit
+		switch {
+		case req.ChatRequest != nil:
+			shortCircuit = p.applyRulesToRequest(ctx, rule, req)
+		case req.ResponsesRequest != nil:
+			shortCircuit = p.applyRulesToResponsesRequest(ctx, rule, req.ResponsesRequest)
+		case req.PassthroughRequest != nil:
+			shortCircuit = p.applyRulesToPassthroughRequest(ctx, rule, req.PassthroughRequest)
+		}
+		if shortCircuit != nil {
 			return req, shortCircuit, nil
 		}
 	}
@@ -160,25 +198,44 @@ func (p *Plugin) EvaluateInputText(ctx *schemas.BifrostContext, req *schemas.Bif
 // the response content in place; detect_only logs. An incoming provider error
 // is passed through untouched.
 func (p *Plugin) PostLLMHook(ctx *schemas.BifrostContext, resp *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
-	if bifrostErr != nil || resp == nil || resp.ChatResponse == nil {
+	if bifrostErr != nil || resp == nil {
 		return resp, bifrostErr, nil
 	}
+	if resp.ChatResponse == nil && resp.ResponsesResponse == nil && resp.ResponsesStreamResponse == nil && resp.PassthroughResponse == nil {
+		return resp, bifrostErr, nil
+	}
+	isProxy := isProxyRequest(ctx, nil, resp)
 	for i := range p.config.cfg.GuardrailRules {
 		rule := &p.config.cfg.GuardrailRules[i]
-		if !rule.Enabled || (rule.ApplyTo != ApplyToOutput && rule.ApplyTo != ApplyToBoth) {
+		if !rule.Enabled || !ruleMatchesTarget(rule, isProxy) {
+			continue
+		}
+		if rule.ApplyTo != ApplyToOutput && rule.ApplyTo != ApplyToBoth {
 			continue
 		}
 		if !p.sampled(rule) || !p.ruleMatches(rule, ctx, nil, resp) {
 			continue
 		}
-		if shortCircuit := p.applyRulesToResponse(ctx, rule, resp); shortCircuit != nil {
-			return nil, shortCircuit, nil
+		var errResp *schemas.BifrostError
+		switch {
+		case resp.ChatResponse != nil:
+			errResp = p.applyRulesToResponse(ctx, rule, resp)
+		case resp.ResponsesResponse != nil || resp.ResponsesStreamResponse != nil:
+			errResp = p.applyRulesToResponsesResponse(ctx, rule, resp)
+		case resp.PassthroughResponse != nil:
+			errResp = p.applyRulesToPassthroughResponse(ctx, rule, resp.PassthroughResponse)
+		}
+		if errResp != nil {
+			return nil, errResp, nil
 		}
 	}
 	// Restore egress response for client:
 	// - tool_calls arguments -> original full secret
 	// - message content / text -> partially masked value
 	restoreEgress(resp, ctx)
+	if resp.PassthroughResponse != nil {
+		restorePassthroughEgress(resp.PassthroughResponse, ctx)
+	}
 	return resp, bifrostErr, nil
 }
 
@@ -359,6 +416,36 @@ func (p *Plugin) applyRulesToResponse(ctx *schemas.BifrostContext, rule *Rule, r
 						}
 					}
 				}
+				if c.ChatStreamResponseChoice != nil && c.ChatStreamResponseChoice.Delta != nil {
+					delta := c.ChatStreamResponseChoice.Delta
+					if delta.Content != nil {
+						blocked, newText, detected := evaluatePatterns(ctx, patterns, *delta.Content, schemas.RedactionPhaseOutput)
+						if len(detected) > 0 {
+							p.logWarn("guardrails: rule %q detected %d match(es) on stream output: %v", rule.Name, len(detected), detected)
+						}
+						if len(blocked) > 0 {
+							return blockError(rule, blocked)
+						}
+						if newText != *delta.Content {
+							delta.Content = ptr(newText)
+						}
+					}
+					for j := range delta.ToolCalls {
+						tc := &delta.ToolCalls[j]
+						if tc.Function.Arguments != "" {
+							blocked, newText, detected := evaluatePatterns(ctx, patterns, tc.Function.Arguments, schemas.RedactionPhaseOutput)
+							if len(detected) > 0 {
+								p.logWarn("guardrails: rule %q detected %d match(es) on stream output tool arguments: %v", rule.Name, len(detected), detected)
+							}
+							if len(blocked) > 0 {
+								return blockError(rule, blocked)
+							}
+							if newText != tc.Function.Arguments {
+								tc.Function.Arguments = newText
+							}
+						}
+					}
+				}
 				if c.TextCompletionResponseChoice != nil && c.TextCompletionResponseChoice.Text != nil {
 					txt := *c.TextCompletionResponseChoice.Text
 					blocked, newText, detected := evaluatePatterns(ctx, patterns, txt, schemas.RedactionPhaseOutput)
@@ -407,6 +494,36 @@ func (p *Plugin) applyRulesToResponse(ctx *schemas.BifrostContext, rule *Rule, r
 								if newText != tc.Function.Arguments {
 									tc.Function.Arguments = newText
 								}
+							}
+						}
+					}
+				}
+				if c.ChatStreamResponseChoice != nil && c.ChatStreamResponseChoice.Delta != nil {
+					delta := c.ChatStreamResponseChoice.Delta
+					if delta.Content != nil {
+						blocked, newText, detected := sec.evaluate(ctx, *delta.Content, schemas.RedactionPhaseOutput)
+						if len(detected) > 0 {
+							p.logWarn("guardrails: rule %q (secrets) detected %d secret(s) on stream output: %v", rule.Name, len(detected), detected)
+						}
+						if len(blocked) > 0 {
+							return blockErrorSimple(rule, fmt.Sprintf("detected secrets (%s)", strings.Join(blocked, ", ")))
+						}
+						if newText != *delta.Content {
+							delta.Content = ptr(newText)
+						}
+					}
+					for j := range delta.ToolCalls {
+						tc := &delta.ToolCalls[j]
+						if tc.Function.Arguments != "" {
+							blocked, newText, detected := sec.evaluate(ctx, tc.Function.Arguments, schemas.RedactionPhaseOutput)
+							if len(detected) > 0 {
+								p.logWarn("guardrails: rule %q (secrets) detected %d secret(s) on stream output tool arguments: %v", rule.Name, len(detected), detected)
+							}
+							if len(blocked) > 0 {
+								return blockErrorSimple(rule, fmt.Sprintf("detected secrets (%s)", strings.Join(blocked, ", ")))
+							}
+							if newText != tc.Function.Arguments {
+								tc.Function.Arguments = newText
 							}
 						}
 					}
@@ -646,10 +763,38 @@ func restoreEgress(resp *schemas.BifrostResponse, ctx *schemas.BifrostContext) {
 	if resp.ResponsesStreamResponse != nil {
 		sr := resp.ResponsesStreamResponse
 		if sr.Arguments != nil && *sr.Arguments != "" {
-			sr.Arguments = ptr(replacePlaceholders(*sr.Arguments, secretMap))
+			if sr.Type == schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDelta {
+				sr.Arguments = ptr(tracker.StreamReplaceToolArgs(0, *sr.Arguments, isStreamEnd))
+			} else {
+				sr.Arguments = ptr(replacePlaceholders(*sr.Arguments, secretMap))
+			}
 		}
 		if sr.Delta != nil && *sr.Delta != "" {
-			sr.Delta = ptr(replacePlaceholders(*sr.Delta, maskedMap))
+			if sr.Type == schemas.ResponsesStreamResponseTypeOutputTextDelta || sr.Type == schemas.ResponsesStreamResponseTypeReasoningSummaryTextDelta {
+				sr.Delta = ptr(tracker.StreamReplaceContent(0, *sr.Delta, isStreamEnd))
+			} else {
+				sr.Delta = ptr(replacePlaceholders(*sr.Delta, maskedMap))
+			}
+		}
+		if isStreamEnd || sr.Type == schemas.ResponsesStreamResponseTypeOutputTextDone || sr.Type == schemas.ResponsesStreamResponseTypeCompleted {
+			if flushed := tracker.FlushContentCarry(0); flushed != "" {
+				if sr.Delta != nil {
+					sr.Delta = ptr(*sr.Delta + flushed)
+				} else if sr.Text != nil {
+					sr.Text = ptr(*sr.Text + flushed)
+				} else {
+					sr.Delta = ptr(flushed)
+				}
+			}
+			if flushedArgs := tracker.FlushToolArgsCarry(); len(flushedArgs) > 0 {
+				if rem := flushedArgs[0]; rem != "" {
+					if sr.Arguments != nil {
+						sr.Arguments = ptr(*sr.Arguments + rem)
+					} else {
+						sr.Arguments = ptr(rem)
+					}
+				}
+			}
 		}
 		if sr.Text != nil && *sr.Text != "" {
 			sr.Text = ptr(replacePlaceholders(*sr.Text, maskedMap))

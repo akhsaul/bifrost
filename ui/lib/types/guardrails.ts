@@ -5,7 +5,7 @@ export type PatternAction = "detect_only" | "block" | "redact";
 export type RedactionStrategy = "replace" | "mask" | "hash";
 export type RedactionMode = "runtime" | "runtime_reversible" | "logs_only";
 export type RuleApplyTo = "input" | "output" | "both";
-export type RuleTarget = "llm" | "mcp";
+export type RuleTarget = "llm" | "mcp" | "proxy";
 export type GuardrailProviderType = "regex" | "secrets" | "prompt-guardrail" | "prompt_guardrail";
 
 export interface GuardrailPattern {

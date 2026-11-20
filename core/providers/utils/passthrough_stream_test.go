@@ -129,3 +129,68 @@ func TestStreamPassthrough_EndsStreamFinalizesBeforeClientHangup(t *testing.T) {
 		t.Fatalf("expected one final chunk with usage from response.completed, got %d", len(finals))
 	}
 }
+
+func TestStreamPassthrough_FrameSSEForPostHooks(t *testing.T) {
+	part1 := "data: {\"response\":{\"candidates\":[{\"content\":{\"par"
+	part2 := "ts\":[{\"text\":\"hello secret\"}]}}]}}\n\n"
+	part3 := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"BLOCK_ME\"}]}}]}}\n\n"
+
+	srv := newScriptedServer(t, func(conn net.Conn, br *bufio.Reader) {
+		if !readRequest(br) {
+			return
+		}
+		writeAll(t, conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+		writeAll(t, conn, fmt.Sprintf("%x\r\n%s\r\n", len(part1), part1))
+		time.Sleep(10 * time.Millisecond)
+		writeAll(t, conn, fmt.Sprintf("%x\r\n%s\r\n", len(part2), part2))
+		time.Sleep(10 * time.Millisecond)
+		writeAll(t, conn, fmt.Sprintf("%x\r\n%s\r\n", len(part3), part3))
+		writeAll(t, conn, "0\r\n\r\n")
+	})
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(5*time.Second))
+	req, resp := streamGet(t, BuildStreamingClient(srv.client(5*time.Second)), "POST")
+	defer fasthttp.ReleaseRequest(req)
+
+	var seenFrames []string
+	runner := func(_ *schemas.BifrostContext, r *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		if err == nil && r != nil && r.PassthroughResponse != nil && len(r.PassthroughResponse.Body) > 0 {
+			body := string(r.PassthroughResponse.Body)
+			seenFrames = append(seenFrames, body)
+			if strings.Contains(body, "BLOCK_ME") {
+				return nil, &schemas.BifrostError{
+					IsBifrostError: true,
+					StatusCode:     schemas.Ptr(400),
+					Error:          &schemas.ErrorField{Message: "blocked by output guardrail"},
+				}
+			}
+		}
+		return r, err
+	}
+
+	ch := StreamPassthrough(ctx, runner, nil, resp, resp.BodyStream(), PassthroughStreamParams{
+		StatusCode:           200,
+		FrameSSEForPostHooks: true,
+	})
+
+	var gotChunks []string
+	var gotErr *schemas.BifrostError
+	for chunk := range ch {
+		if chunk.BifrostError != nil {
+			gotErr = chunk.BifrostError
+		}
+		if chunk.BifrostPassthroughResponse != nil && len(chunk.BifrostPassthroughResponse.Body) > 0 {
+			gotChunks = append(gotChunks, string(chunk.BifrostPassthroughResponse.Body))
+		}
+	}
+
+	if len(seenFrames) != 2 {
+		t.Fatalf("expected 2 complete SSE frames passed to postHookRunner, got %d: %v", len(seenFrames), seenFrames)
+	}
+	if len(gotChunks) != 1 || !strings.Contains(gotChunks[0], "hello secret") {
+		t.Fatalf("expected only first frame forwarded, got %v", gotChunks)
+	}
+	if gotErr == nil || !strings.Contains(gotErr.Error.Message, "blocked by output guardrail") {
+		t.Fatalf("expected guardrail block error, got %v", gotErr)
+	}
+}

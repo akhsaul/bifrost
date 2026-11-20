@@ -124,12 +124,39 @@ func buildCELVars(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, resp
 		"virtual_key_id":   "",
 		"virtual_key_name": "",
 	}
-	if req != nil && req.ChatRequest != nil {
-		vars["model"] = req.ChatRequest.Model
-		vars["provider"] = string(req.ChatRequest.Provider)
-	} else if resp != nil && resp.ChatResponse != nil {
-		vars["model"] = resp.ChatResponse.Model
-		vars["provider"] = string(resp.ChatResponse.ExtraFields.Provider)
+	if req != nil {
+		switch {
+		case req.ChatRequest != nil:
+			vars["model"] = req.ChatRequest.Model
+			vars["provider"] = string(req.ChatRequest.Provider)
+		case req.ResponsesRequest != nil:
+			vars["model"] = req.ResponsesRequest.Model
+			vars["provider"] = string(req.ResponsesRequest.Provider)
+		case req.PassthroughRequest != nil:
+			vars["model"] = req.PassthroughRequest.Model
+			vars["provider"] = string(req.PassthroughRequest.Provider)
+		}
+	} else if resp != nil {
+		switch {
+		case resp.ChatResponse != nil:
+			vars["model"] = resp.ChatResponse.Model
+			vars["provider"] = string(resp.ChatResponse.ExtraFields.Provider)
+		case resp.ResponsesResponse != nil:
+			vars["model"] = resp.ResponsesResponse.Model
+			vars["provider"] = string(resp.ResponsesResponse.ExtraFields.Provider)
+		case resp.ResponsesStreamResponse != nil:
+			if resp.ResponsesStreamResponse.Response != nil && resp.ResponsesStreamResponse.Response.Model != "" {
+				vars["model"] = resp.ResponsesStreamResponse.Response.Model
+			}
+			vars["provider"] = string(resp.ResponsesStreamResponse.ExtraFields.Provider)
+		case resp.PassthroughResponse != nil:
+			if resp.PassthroughResponse.ExtraFields.OriginalModelRequested != "" {
+				vars["model"] = resp.PassthroughResponse.ExtraFields.OriginalModelRequested
+			} else {
+				vars["model"] = resp.PassthroughResponse.ExtraFields.RoutingInfo.Model
+			}
+			vars["provider"] = string(resp.PassthroughResponse.ExtraFields.Provider)
+		}
 	}
 	if ctx != nil {
 		if h, ok := ctx.Value(schemas.BifrostContextKeyRequestHeaders).(map[string]string); ok && h != nil {

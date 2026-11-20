@@ -13155,7 +13155,8 @@
                 "type": "string",
                 "enum": [
                   "llm",
-                  "mcp"
+                  "mcp",
+                  "proxy"
                 ],
                 "default": "llm",
                 "description": "Execution target for the rule. Omitted values default to LLM guardrails."

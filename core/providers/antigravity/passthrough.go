@@ -232,15 +232,16 @@ func (provider *AntigravityProvider) PassthroughStream(
 	return providerUtils.StreamPassthrough(
 		ctx, postHookRunner, postHookSpanFinalizer, resp, streamReader,
 		providerUtils.PassthroughStreamParams{
-			StatusCode:       resp.StatusCode(),
-			Headers:          headers,
-			Path:             req.Path,
-			RawRequest:       body,
-			CancellationBody: body,
-			StartTime:        startTime,
-			Logger:           provider.logger,
-			HasUsage:         HasAntigravityPassthroughUsage,
-			OnClose:          onClose,
+			StatusCode:           resp.StatusCode(),
+			Headers:              headers,
+			Path:                 req.Path,
+			RawRequest:           body,
+			CancellationBody:     body,
+			StartTime:            startTime,
+			FrameSSEForPostHooks: true,
+			Logger:               provider.logger,
+			HasUsage:             HasAntigravityPassthroughUsage,
+			OnClose:              onClose,
 			Observe: func(event []byte) *schemas.BifrostPassthroughUsage {
 				return ExtractAntigravityPassthroughUsage(req.Path, body, event)
 			},

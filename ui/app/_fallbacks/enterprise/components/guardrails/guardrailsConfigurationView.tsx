@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 import { upsertById } from "@/lib/utils/guardrails";
 import {
+	ArrowLeftRight,
 	Boxes,
 	ChevronDown,
 	Info,
@@ -453,7 +454,7 @@ function RuleSheet({ open, onOpenChange, rule, providers, onSave, isSaving }: Ru
 					{/* Target Selector: "Guardrail applies to" (Radio Cards) */}
 					<div className="space-y-2">
 						<Label className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">Guardrail applies to</Label>
-						<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+						<div className="grid grid-cols-1 gap-3 md:grid-cols-3">
 							{/* Card 1: LLM */}
 							<div
 								onClick={() => setFormState({ ...formState, target: "llm" })}
@@ -503,6 +504,32 @@ function RuleSheet({ open, onOpenChange, rule, providers, onSave, isSaving }: Ru
 										MCP tool calls and results
 									</div>
 									<p className="text-muted-foreground text-xs">Inspect tool arguments before execution and returned results</p>
+								</div>
+							</div>
+
+							{/* Card 3: Proxy */}
+							<div
+								onClick={() => setFormState({ ...formState, target: "proxy" })}
+								className={cn(
+									"cursor-pointer rounded-lg border p-4 transition-all flex items-start gap-3 select-none",
+									formState.target === "proxy" ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/40",
+								)}
+								data-testid="guardrails-target-proxy"
+							>
+								<div
+									className={cn(
+										"h-4 w-4 rounded-full border flex items-center justify-center mt-0.5 shrink-0",
+										formState.target === "proxy" ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground",
+									)}
+								>
+									{formState.target === "proxy" && <div className="bg-background h-1.5 w-1.5 rounded-full" />}
+								</div>
+								<div className="space-y-1">
+									<div className="flex items-center gap-1.5 text-sm font-medium">
+										<ArrowLeftRight className="text-primary h-3.5 w-3.5" />
+										Proxy requests and responses
+									</div>
+									<p className="text-muted-foreground text-xs">Inspect Antigravity proxy prompts, tool calls, and streamed outputs</p>
 								</div>
 							</div>
 						</div>

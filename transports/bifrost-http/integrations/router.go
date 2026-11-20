@@ -711,6 +711,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 	}
 
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
+	bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
 
 	bifrostReq, convMeta, convErr := proxy.ToBifrostResponsesRequestWithMetadata(
 		bifrostCtx,
@@ -3966,6 +3967,9 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	}
 
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
+	if provider == schemas.Antigravity || cfg.Provider == schemas.Antigravity {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
+	}
 	applyPassthroughCallerAuth(bifrostCtx, safeHeaders, provider, callerAuth, cfg.UpstreamURL)
 	if cfg.ModelFreePath != nil && cfg.ModelFreePath(string(ctx.Method()), path) {
 		bifrostCtx.SetValue(schemas.BifrostContextKeySkipModelCheck, true)
@@ -4400,6 +4404,25 @@ func (g *GenericRouter) handlePassthroughStream(
 				}
 			} else if frame := frames.failedFrame(streamErr); frame != nil {
 				reader.Send(frame)
+			}
+		} else if streamErr != nil && provider == schemas.Antigravity {
+			code := fasthttp.StatusBadRequest
+			if streamErr.StatusCode != nil && *streamErr.StatusCode != 0 {
+				code = *streamErr.StatusCode
+			}
+			msg := "stream terminated by policy"
+			if streamErr.Error != nil && streamErr.Error.Message != "" {
+				msg = streamErr.Error.Message
+			}
+			errPayload := map[string]any{
+				"error": map[string]any{
+					"code":    code,
+					"message": msg,
+					"status":  "INVALID_ARGUMENT",
+				},
+			}
+			if data, err := sonic.Marshal(errPayload); err == nil {
+				reader.Send([]byte("data: " + string(data) + "\n\n"))
 			}
 		}
 	}()

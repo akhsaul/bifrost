@@ -130,6 +130,28 @@ func StreamBifrostResponsesToAntigravitySSE(
 		if chunk == nil {
 			continue
 		}
+		if chunk.BifrostError != nil {
+			code := 400
+			if chunk.BifrostError.StatusCode != nil && *chunk.BifrostError.StatusCode != 0 {
+				code = *chunk.BifrostError.StatusCode
+			}
+			msg := "stream terminated by policy"
+			if chunk.BifrostError.Error != nil && chunk.BifrostError.Error.Message != "" {
+				msg = chunk.BifrostError.Error.Message
+			}
+			errEnvelope := map[string]any{
+				"error": map[string]any{
+					"code":    code,
+					"message": msg,
+					"status":  "INVALID_ARGUMENT",
+				},
+			}
+			if data, err := sonic.Marshal(errEnvelope); err == nil {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+				_ = w.Flush()
+			}
+			return nil
+		}
 
 		// Handle ResponsesStreamResponse (primary)
 		if chunk.BifrostResponsesStreamResponse != nil {

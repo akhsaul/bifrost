@@ -33,7 +33,12 @@ type PassthroughStreamParams struct {
 	// unframed streams (an AWS event stream) where there is no usage to observe and a "\n\n" byte
 	// pair means nothing.
 	SkipFraming bool
-	Logger      schemas.Logger
+	// FrameSSEForPostHooks buffers raw upstream bytes until complete SSE frames (delimited by
+	// \n\n or \r\n\r\n) are assembled, then runs PostLLMHook on each complete frame before
+	// forwarding it to the client. This allows plugins (e.g. guardrails) to inspect, redact, or
+	// block individual SSE JSON payloads without splitting across 4096-byte socket reads.
+	FrameSSEForPostHooks bool
+	Logger               schemas.Logger
 	// HasUsage is an optional cheap gjson presence check: it returns true only when an event
 	// carries a usage field worth parsing. When set, Observe is skipped (no full unmarshal) for
 	// events that fail it — the common case on long streams (content deltas, pings). When nil,
@@ -172,9 +177,46 @@ func streamPassthrough(
 			return observe(p)
 		}
 
+		framePostHooks := params.FrameSSEForPostHooks && !params.SkipFraming && success
+
+		// sendFramedChunk runs tracing + post-hooks on one complete SSE frame and forwards it.
+		// Returns true when a post-hook blocked the stream (error chunk already sent).
+		sendFramedChunk := func(frame []byte) bool {
+			resp := &schemas.BifrostResponse{
+				PassthroughResponse: &schemas.BifrostPassthroughResponse{
+					StatusCode:  params.StatusCode,
+					Headers:     params.Headers,
+					Body:        frame,
+					ExtraFields: extraFields,
+				},
+			}
+			if tracer, ok := ctx.Value(schemas.BifrostContextKeyTracer).(schemas.Tracer); ok && tracer != nil {
+				if traceID, ok := ctx.Value(schemas.BifrostContextKeyTraceID).(string); ok && traceID != "" {
+					tracer.AddStreamingChunk(traceID, resp)
+				}
+			}
+			processedResponse, processedError := postHookRunner(ctx, resp, nil)
+			if HandleStreamControlSkip(processedError) {
+				return false
+			}
+			if processedError != nil {
+				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+				streamResponse := BuildClientStreamChunk(ctx, nil, processedError)
+				GateSendChunk(ctx, streamResponse, ch)
+				completeDeferredSpan(ctx, processedResponse, processedError, postHookSpanFinalizer)
+				return true
+			}
+			streamResponse := BuildClientStreamChunk(ctx, processedResponse, nil)
+			sendStart := time.Now()
+			GateSendChunk(ctx, streamResponse, ch)
+			schemas.AddStreamBackpressure(ctx, time.Since(sendStart))
+			return false
+		}
+
 		// drainFrames extracts every complete SSE event currently buffered and observes each.
-		// Returns true when a terminal event is seen.
-		drainFrames := func() bool {
+		// Returns (terminal, blocked): terminal when a terminal event is seen, blocked when a
+		// post-hook terminated the stream with an error.
+		drainFrames := func() (terminal bool, blocked bool) {
 			for {
 				data := pending.Bytes()
 				idx, delimLen := findFirstSSEFrameDelimiter(data)
@@ -182,13 +224,23 @@ func streamPassthrough(
 					break
 				}
 				frame := append([]byte(nil), data[:idx]...)
+				var frameWithDelim []byte
+				if framePostHooks {
+					frameWithDelim = append([]byte(nil), data[:idx+delimLen]...)
+				}
 				pending.Next(idx + delimLen)
-				if observe(extractSSEDataPayload(frame)) {
-					return true
+				isTerm := observe(extractSSEDataPayload(frame))
+				if framePostHooks {
+					if sendFramedChunk(frameWithDelim) {
+						return false, true
+					}
+				}
+				if isTerm {
+					return true, false
 				}
 			}
 			if params.UseTerminalDetector && observeUndelimited(pending.Bytes()) {
-				return true
+				return true, false
 			}
 			// Bound the buffer. A single SSE event can be large — e.g. an
 			// image_generation.completed event carries the full base64 image with `usage` at
@@ -198,12 +250,20 @@ func streamPassthrough(
 			if pending.Len() > sseMaxBufSize {
 				drain := pending.Bytes()
 				if idx, delimLen := findLastSSEFrameDelimiter(drain); idx >= 0 {
-					pending.Next(idx + delimLen)
+					if framePostHooks {
+						flushed := append([]byte(nil), drain[:idx+delimLen]...)
+						pending.Next(idx + delimLen)
+						if sendFramedChunk(flushed) {
+							return false, true
+						}
+					} else {
+						pending.Next(idx + delimLen)
+					}
 				} else {
 					pending.Reset()
 				}
 			}
-			return false
+			return false, false
 		}
 
 		finalize := func() {
@@ -226,19 +286,25 @@ func streamPassthrough(
 			if n > 0 {
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
-				// Forward the raw chunk to the client unchanged.
-				ProcessAndSendResponse(ctx, postHookRunner, &schemas.BifrostResponse{
-					PassthroughResponse: &schemas.BifrostPassthroughResponse{
-						StatusCode:  params.StatusCode,
-						Headers:     params.Headers,
-						Body:        chunk,
-						ExtraFields: extraFields,
-					},
-				}, ch, postHookSpanFinalizer)
+				if !framePostHooks {
+					// Forward the raw chunk to the client unchanged.
+					ProcessAndSendResponse(ctx, postHookRunner, &schemas.BifrostResponse{
+						PassthroughResponse: &schemas.BifrostPassthroughResponse{
+							StatusCode:  params.StatusCode,
+							Headers:     params.Headers,
+							Body:        chunk,
+							ExtraFields: extraFields,
+						},
+					}, ch, postHookSpanFinalizer)
+				}
 
 				if !params.SkipFraming {
 					pending.Write(chunk)
-					if drainFrames() {
+					term, blocked := drainFrames()
+					if blocked {
+						return
+					}
+					if term {
 						finalize()
 						return
 					}
@@ -248,6 +314,12 @@ func streamPassthrough(
 				// Flush a trailing event not terminated by a delimiter.
 				if pending.Len() > 0 {
 					observe(extractSSEDataPayload(pending.Bytes()))
+					if framePostHooks {
+						trailing := append([]byte(nil), pending.Bytes()...)
+						if sendFramedChunk(trailing) {
+							return
+						}
+					}
 				}
 				finalize()
 				return
