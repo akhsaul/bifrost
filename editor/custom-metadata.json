@@ -434,6 +434,15 @@
       "supported_endpoints": [
         "/v1internal:generateContent"
       ],
+      "model_parameters":[
+        {
+          "default": true,
+          "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+          "id": "stream",
+          "label": "Stream",
+          "type": "boolean"
+        }
+      ],
       "supports_dynamic_reasoning_budget": true,
       "supports_reasoning": true,
       "supports_vision": true
@@ -462,6 +471,15 @@
       "supported_endpoints": [
         "/v1internal:generateContent"
       ],
+      "model_parameters":[
+        {
+          "default": true,
+          "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+          "id": "stream",
+          "label": "Stream",
+          "type": "boolean"
+        }
+      ],
       "supports_reasoning": true,
       "supports_vision": true
     },
@@ -488,6 +506,15 @@
       },
       "supported_endpoints": [
         "/v1internal:generateContent"
+      ],
+      "model_parameters":[
+        {
+          "default": true,
+          "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+          "id": "stream",
+          "label": "Stream",
+          "type": "boolean"
+        }
       ],
       "supports_reasoning": true,
       "supports_vision": true

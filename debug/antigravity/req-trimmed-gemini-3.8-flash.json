@@ -1,0 +1,25 @@
+{
+  "project": "aicode-consumers",
+  "requestId": "agent/7881d3b7-87d0-4315-82fc-fc226114728e/1791339932571/a9436ff9-da7a-404b-8328-ff5b47264c62/1",
+  "request": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hello"
+          }
+        ]
+      }
+    ],
+    "systemInstruction": {
+      "role": "user",
+      "parts": [
+        {
+          "text": "You are a helpful assistant."
+        }
+      ]
+    }
+  },
+  "model": "gemini-3.8-flash-low"
+}

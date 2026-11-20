@@ -5,6 +5,8 @@
 ## agy-cli will generate this
 https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=$CLIENT_ID&code_challenge=$CODE_CHALLENGE&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcclog+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fexperimentsandconfigs+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Faicode+openid&state=2ht8mPAlRq9ezOQA_ImZzQ
 
+agy-cli using `https://accounts.google.com/o/oauth2/auth` but we still can use `https://accounts.google.com/o/oauth2/v2/auth`.
+
 ### generate code_verifier
 code_verifier=$(openssl rand -base64 32 | tr -d '=' | tr '/+' '_-')
 echo "Verifier Anda: $code_verifier"

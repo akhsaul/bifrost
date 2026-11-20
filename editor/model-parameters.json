@@ -22146,6 +22146,15 @@
     "max_output_tokens": 65536,
     "max_tokens": 1114112,
     "mode": "chat",
+    "model_parameters": [
+      {
+        "default": true,
+        "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+        "id": "stream",
+        "label": "Stream",
+        "type": "boolean"
+      }
+    ],
     "provider": "antigravity",
     "reasoning_budget": {
       "min": 32
@@ -22163,6 +22172,15 @@
     "max_output_tokens": 65536,
     "max_tokens": 1114112,
     "mode": "chat",
+    "model_parameters": [
+      {
+        "default": true,
+        "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+        "id": "stream",
+        "label": "Stream",
+        "type": "boolean"
+      }
+    ],
     "provider": "antigravity",
     "reasoning_budget": {
       "max": 1000,
@@ -22180,6 +22198,15 @@
     "max_output_tokens": 65536,
     "max_tokens": 1114112,
     "mode": "chat",
+    "model_parameters": [
+      {
+        "default": true,
+        "helpText": "The stream parameter in the API controls whether the response is sent in incremental updates, like tokenized data as it's generated, or as a complete result in one go.",
+        "id": "stream",
+        "label": "Stream",
+        "type": "boolean"
+      }
+    ],
     "provider": "antigravity",
     "reasoning_budget": {
       "max": 4000,
