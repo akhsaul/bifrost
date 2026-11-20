@@ -20,6 +20,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/cline"
 	"github.com/maximhq/bifrost/core/providers/codebuddy"
 	"github.com/maximhq/bifrost/core/providers/codex"
+	"github.com/maximhq/bifrost/core/providers/kiro"
 	"github.com/maximhq/bifrost/core/providers/traycer"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/providers/zed"
@@ -335,6 +336,10 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	// Traycer device-code login helper endpoints
 	r.POST("/api/providers/traycer/oauth/device", lib.ChainMiddlewares(h.startTraycerDeviceFlow, middlewares...))
 	r.POST("/api/providers/traycer/oauth/poll", lib.ChainMiddlewares(h.pollTraycerDeviceFlow, middlewares...))
+	// Kiro OAuth PKCE browser-login helper endpoints
+	r.POST("/api/providers/kiro/oauth/start", lib.ChainMiddlewares(h.startKiroOAuthFlow, middlewares...))
+	r.POST("/api/providers/kiro/oauth/poll", lib.ChainMiddlewares(h.pollKiroOAuthFlow, middlewares...))
+	r.POST("/api/providers/kiro/oauth/exchange", lib.ChainMiddlewares(h.exchangeKiroOAuthCode, middlewares...))
 	// Quota Information endpoints
 	r.GET("/api/providers/{provider}/keys/{key_id}/quota", lib.ChainMiddlewares(h.getKeyQuota, middlewares...))
 	r.GET("/api/providers/{provider}/keys/{key_id}/models-quota", lib.ChainMiddlewares(h.getModelsQuota, middlewares...))
@@ -2645,6 +2650,144 @@ func (h *ProviderHandler) pollZedLoginFlow(ctx *fasthttp.RequestCtx) {
 	}
 	if result.Status == zed.LoginPollExpired {
 		SendError(ctx, fasthttp.StatusGone, result.Message)
+		return
+	}
+
+	data, err := sonic.Marshal(result)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+var (
+	kiroOAuthPortalBase = ""
+	kiroOAuthAuthBase   = ""
+	kiroOAuthMgmtBase   = ""
+)
+
+type kiroOAuthStartPayload struct {
+	RedirectURI string `json:"redirect_uri,omitempty"`
+}
+
+// startKiroOAuthFlow handles POST /api/providers/kiro/oauth/start.
+func (h *ProviderHandler) startKiroOAuthFlow(ctx *fasthttp.RequestCtx) {
+	var payload kiroOAuthStartPayload
+	if len(ctx.PostBody()) > 0 {
+		if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+			return
+		}
+	}
+
+	challenge, bifrostErr := kiro.StartOAuthFlow(ctx, kiroOAuthPortalBase, kiroOAuthAuthBase, kiroOAuthMgmtBase, payload.RedirectURI)
+	if bifrostErr != nil {
+		msg := "Failed to start Kiro OAuth flow"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		status := fasthttp.StatusBadGateway
+		if bifrostErr.StatusCode != nil && *bifrostErr.StatusCode >= 400 && *bifrostErr.StatusCode < 600 {
+			status = *bifrostErr.StatusCode
+		}
+		SendError(ctx, status, msg)
+		return
+	}
+
+	data, err := sonic.Marshal(challenge)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+type kiroOAuthPollPayload struct {
+	State string `json:"state"`
+}
+
+// pollKiroOAuthFlow handles POST /api/providers/kiro/oauth/poll.
+func (h *ProviderHandler) pollKiroOAuthFlow(ctx *fasthttp.RequestCtx) {
+	var payload kiroOAuthPollPayload
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(payload.State) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "state is required")
+		return
+	}
+
+	result, bifrostErr := kiro.PollOAuthFlow(ctx, payload.State)
+	if bifrostErr != nil {
+		msg := "Failed to poll Kiro OAuth flow"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		SendError(ctx, fasthttp.StatusBadGateway, msg)
+		return
+	}
+	if result.Status == "expired" {
+		SendError(ctx, fasthttp.StatusGone, result.Message)
+		return
+	}
+
+	data, err := sonic.Marshal(result)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to encode response")
+		return
+	}
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetBody(data)
+}
+
+type kiroOAuthExchangePayload struct {
+	Code         string `json:"code"`
+	State        string `json:"state,omitempty"`
+	CodeVerifier string `json:"code_verifier,omitempty"`
+	RedirectURI  string `json:"redirect_uri,omitempty"`
+	LoginOption  string `json:"login_option,omitempty"`
+}
+
+// exchangeKiroOAuthCode handles POST /api/providers/kiro/oauth/exchange.
+func (h *ProviderHandler) exchangeKiroOAuthCode(ctx *fasthttp.RequestCtx) {
+	var payload kiroOAuthExchangePayload
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if strings.TrimSpace(payload.Code) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "code is required")
+		return
+	}
+
+	result, bifrostErr := kiro.ExchangeOAuthCode(
+		ctx,
+		kiro.OAuthFlowClient(),
+		payload.Code,
+		payload.State,
+		payload.CodeVerifier,
+		payload.RedirectURI,
+		payload.LoginOption,
+		kiroOAuthAuthBase,
+		kiroOAuthMgmtBase,
+	)
+	if bifrostErr != nil {
+		msg := "Failed to exchange Kiro OAuth code"
+		if bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
+			msg = bifrostErr.Error.Message
+		}
+		status := fasthttp.StatusBadRequest
+		if bifrostErr.StatusCode != nil && *bifrostErr.StatusCode >= 400 && *bifrostErr.StatusCode < 600 {
+			status = *bifrostErr.StatusCode
+		}
+		SendError(ctx, status, msg)
 		return
 	}
 

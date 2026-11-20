@@ -82,7 +82,7 @@ func providerRequiresKey(providerKey schemas.ModelProvider, customConfig *schema
 // Some providers like Vertex and Bedrock have their credentials in additional key configs.
 // Ollama and SGL are keyless (API Key is optional) but use per-key server URLs.
 func CanProviderKeyValueBeEmpty(providerKey schemas.ModelProvider) bool {
-	return providerKey == schemas.Vertex || providerKey == schemas.Bedrock || providerKey == schemas.BedrockMantle || providerKey == schemas.SageMaker || providerKey == schemas.VLLM || providerKey == schemas.Azure || providerKey == schemas.Ollama || providerKey == schemas.SGL || providerKey == schemas.Databricks || providerKey == schemas.OpencodeZenFree || providerKey == schemas.Cline || providerKey == schemas.Codex || providerKey == schemas.GithubCopilot || providerKey == schemas.Antigravity || providerKey == schemas.Zed || providerKey == schemas.CodeBuddy || providerKey == schemas.Traycer
+	return providerKey == schemas.Vertex || providerKey == schemas.Bedrock || providerKey == schemas.BedrockMantle || providerKey == schemas.SageMaker || providerKey == schemas.VLLM || providerKey == schemas.Azure || providerKey == schemas.Ollama || providerKey == schemas.SGL || providerKey == schemas.Databricks || providerKey == schemas.OpencodeZenFree || providerKey == schemas.Cline || providerKey == schemas.Codex || providerKey == schemas.GithubCopilot || providerKey == schemas.Antigravity || providerKey == schemas.Zed || providerKey == schemas.CodeBuddy || providerKey == schemas.Traycer || providerKey == schemas.Kiro
 }
 
 // isKeySkippingAllowed gates SkipKeySelection on the provider this attempt resolved to. The flag
@@ -247,6 +247,14 @@ func validateKey(providerKey schemas.ModelProvider, key *schemas.Key) error {
 		// If neither static key nor explicit refresh token is provided, the key can be resolved
 		// at runtime from TRAYCER_API_KEY, TRAYCER_REFRESH_TOKEN, or ~/.traycer/cli/credentials.
 		break
+	case schemas.Kiro:
+		if strings.TrimSpace(key.Value.GetValue()) != "" {
+			break
+		}
+		if key.KiroKeyConfig != nil && (strings.TrimSpace(key.KiroKeyConfig.RefreshToken.GetValue()) != "" || strings.TrimSpace(key.KiroKeyConfig.AccessToken.GetValue()) != "") {
+			break
+		}
+		return fmt.Errorf("kiro_key_config.refresh_token or access token is required when value is not set")
 	case schemas.Modal:
 		// Each Modal key targets exactly one deployment: model is the identifier
 		// sent in the request body, endpoint_model is the host segment baked into

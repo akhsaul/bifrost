@@ -162,6 +162,7 @@ type Key struct {
 	ZedKeyConfig           *ZedKeyConfig           `json:"zed_key_config,omitempty"`            // Zed-specific key configuration (user_id + access_token blob)
 	CodeBuddyKeyConfig     *CodeBuddyKeyConfig     `json:"codebuddy_key_config,omitempty"`      // CodeBuddy-specific key configuration (OAuth refresh token & user ID)
 	TraycerKeyConfig       *TraycerKeyConfig       `json:"traycer_key_config,omitempty"`        // Traycer-specific key configuration (OAuth refresh token)
+	KiroKeyConfig          *KiroKeyConfig          `json:"kiro_key_config,omitempty"`           // Kiro-specific key configuration (OAuth refresh token & profile ARN)
 	Enabled                *bool                   `json:"enabled,omitempty"`                   // Whether the key is active (default:true)
 	UseForBatchAPI         *bool                   `json:"use_for_batch_api,omitempty"`         // Whether this key can be used for batch API operations (default:false for new keys, migrated keys default to true)
 	UseAnthropicEndpoints  *bool                   `json:"use_anthropic_endpoints,omitempty"`   // Whether to use anthropic endpoints for this key
@@ -1417,6 +1418,21 @@ type TraycerKeyConfig struct {
 	AccountContext string    `json:"account_context,omitempty"` // x-traycer-account-context header value (defaults to "PERSONAL")
 	UserID         string    `json:"user_id,omitempty"`         // Traycer user ID (optional)
 	Email          string    `json:"email,omitempty"`           // User email (optional, for display and key naming)
+}
+
+// KiroKeyConfig holds the credential material for a Kiro account.
+//
+// A Kiro key works in two modes, checked in this order by the provider:
+//  1. KiroKeyConfig holds the refresh token from the Kiro OAuth PKCE flow;
+//     Bifrost exchanges it at https://prod.us-east-1.auth.desktop.kiro.dev/refreshToken
+//     for a short-lived access token, sent as "Bearer <access_token>".
+//  2. Key.Value holds a static Kiro access token, sent verbatim as "Bearer <value>".
+type KiroKeyConfig struct {
+	RefreshToken SecretVar `json:"refresh_token,omitempty"` // OAuth refresh token from the Kiro OAuth flow
+	AccessToken  SecretVar `json:"access_token,omitempty"`  // Initial or cached access token (optional)
+	ProfileARN   SecretVar `json:"profile_arn,omitempty"`   // CodeWhisperer/Kiro profile ARN
+	UserID       string    `json:"user_id,omitempty"`       // Kiro user ID (optional)
+	Email        string    `json:"email,omitempty"`         // User identifier/email (optional)
 }
 
 // Account defines the interface for managing provider accounts and their configurations.

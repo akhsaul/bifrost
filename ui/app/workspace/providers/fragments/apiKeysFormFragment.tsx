@@ -28,6 +28,10 @@ import {
 	useStartTraycerDeviceFlowMutation,
 	usePollTraycerDeviceAuthMutation,
 	type TraycerDeviceChallenge,
+	useStartKiroOAuthFlowMutation,
+	usePollKiroOAuthFlowMutation,
+	useExchangeKiroOAuthCodeMutation,
+	type KiroOAuthChallenge,
 } from "@/lib/store/apis/providersApi";
 import {
 	hasAntigravityOAuthRefresh,
@@ -38,6 +42,8 @@ import {
 	hasCodexAccessToken,
 	hasCodexOAuthRefresh,
 	hasCopilotApiToken,
+	hasKiroAccessToken,
+	hasKiroOAuthRefresh,
 	hasTraycerAccessToken,
 	hasTraycerOAuthRefresh,
 	hasZedCredentials,
@@ -214,6 +220,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const isZed = effectiveProvider === "zed";
 	const isModal = effectiveProvider === "modal";
 	const isTraycer = effectiveProvider === "traycer";
+	const isKiro = effectiveProvider === "kiro";
 	// Reactive, so the App-credential labels stay truthful. Once a Copilot token is present
 	// those fields genuinely are optional, and a static "(Required)" would contradict the
 	// section note telling the operator they can leave them blank.
@@ -228,6 +235,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const codexKeySuffix = hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) ? "(Optional)" : "";
 	const traycerOAuthSuffix = hasTraycerAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const traycerKeySuffix = hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "(Optional)" : "";
+	const kiroOAuthSuffix = hasKiroAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
+	const kiroKeySuffix = hasKiroOAuthRefresh(form.watch("key.kiro_key_config.refresh_token")) ? "(Optional)" : "";
 	const isKeylessProvider = isOllama || isSGL;
 	const supportsBatchAPI = BATCH_SUPPORTED_PROVIDERS.includes(effectiveProvider);
 
@@ -265,6 +274,9 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [zedAuthType, setZedAuthType] = useState<"oauth" | "manual">("oauth");
 	// Auth type state for Traycer: 'oauth' or 'manual'
 	const [traycerAuthType, setTraycerAuthType] = useState<"oauth" | "manual">("oauth");
+
+	// Auth type state for Kiro: 'oauth' or 'manual'
+	const [kiroAuthType, setKiroAuthType] = useState<"oauth" | "manual">("oauth");
 	// Pinned OAuth redirect: Google Antigravity OAuth client is registered with
 	// https://antigravity.google/oauth-callback, so auth-url generation and code
 	// exchange must use this URI.
@@ -331,6 +343,20 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const [traycerCopied, setTraycerCopied] = useState<"url" | "code" | null>(null);
 	const traycerPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 	const traycerPollActive = useRef(false);
+
+	// Kiro OAuth (PKCE) state. Supports both local loopback auto-callback polling
+	// and manual redirect-URL paste exchange for remote deployments.
+	const [startKiroOAuthFlow, { isLoading: isStartingKiroFlow }] = useStartKiroOAuthFlowMutation();
+	const [pollKiroOAuthFlow] = usePollKiroOAuthFlowMutation();
+	const [exchangeKiroOAuthCode, { isLoading: isExchangingKiroCode }] = useExchangeKiroOAuthCodeMutation();
+	const [kiroChallenge, setKiroChallenge] = useState<KiroOAuthChallenge | null>(null);
+	const [kiroPolling, setKiroPolling] = useState(false);
+	const [kiroError, setKiroError] = useState<string | null>(null);
+	const [kiroExpiresLeft, setKiroExpiresLeft] = useState(0);
+	const [kiroCopied, setKiroCopied] = useState(false);
+	const [kiroCallbackUrl, setKiroCallbackUrl] = useState("");
+	const kiroPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+	const kiroPollActive = useRef(false);
 
 	// Codex OAuth (PKCE browser-login) state. The backend only mints the
 	// authorize URL + PKCE verifier — every OpenAI call runs in the
@@ -490,6 +516,27 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			}
 		}
 	}, [isTraycer, form, form.formState.defaultValues]);
+
+	// Detect Kiro auth type
+	useEffect(() => {
+		if (form.formState.isDirty) return;
+		if (isKiro) {
+			const authType = form.getValues("key.kiro_key_config._auth_type");
+			if (authType) {
+				setKiroAuthType(authType);
+			} else {
+				const hasManualCreds = Boolean(form.getValues("key.value") || form.getValues("key.kiro_key_config.access_token")?.value);
+				const hasOAuth = Boolean(form.getValues("key.kiro_key_config.refresh_token")?.value);
+				if (hasManualCreds && !hasOAuth) {
+					setKiroAuthType("manual");
+					form.setValue("key.kiro_key_config._auth_type", "manual");
+				} else {
+					setKiroAuthType("oauth");
+					form.setValue("key.kiro_key_config._auth_type", "oauth");
+				}
+			}
+		}
+	}, [isKiro, form, form.formState.defaultValues]);
 
 	const handleGoogleLogin = async () => {
 		setAuthError(null);
@@ -753,6 +800,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			if (codebuddyPollTimer.current) clearInterval(codebuddyPollTimer.current);
 			traycerPollActive.current = false;
 			if (traycerPollTimer.current) clearInterval(traycerPollTimer.current);
+			kiroPollActive.current = false;
+			if (kiroPollTimer.current) clearInterval(kiroPollTimer.current);
 		};
 	}, []);
 
@@ -1111,7 +1160,136 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 		}
 	};
 
-	// Detect auth type from existing form values when editing
+	const stopKiroPolling = () => {
+		kiroPollActive.current = false;
+		setKiroPolling(false);
+		if (kiroPollTimer.current) {
+			clearInterval(kiroPollTimer.current);
+			kiroPollTimer.current = null;
+		}
+	};
+
+	const applyKiroCredentials = async (res: {
+		refresh_token?: string;
+		access_token?: string;
+		profile_arn?: string;
+		user_id?: string;
+		email?: string;
+	}) => {
+		if (res.refresh_token) {
+			form.setValue(
+				"key.kiro_key_config.refresh_token",
+				{ value: res.refresh_token, ref: "" },
+				{ shouldDirty: true, shouldValidate: true },
+			);
+		}
+		if (res.access_token) {
+			form.setValue("key.kiro_key_config.access_token", { value: res.access_token, ref: "" }, { shouldDirty: true });
+			form.setValue("key.value", { value: res.access_token, ref: "" }, { shouldDirty: true });
+		}
+		if (res.profile_arn) {
+			form.setValue("key.kiro_key_config.profile_arn", res.profile_arn, { shouldDirty: true });
+		}
+		if (res.user_id) {
+			form.setValue("key.kiro_key_config.user_id", res.user_id, { shouldDirty: true });
+		}
+		if (res.email) {
+			form.setValue("key.kiro_key_config.email", res.email, { shouldDirty: true });
+		}
+		const currentName = form.getValues("key.name");
+		if (!currentName || currentName.startsWith("oauth-kiro-") || currentName.startsWith("kiro-")) {
+			const displayName = res.email?.trim() || res.user_id || "account";
+			form.setValue("key.name", `oauth-kiro-${displayName}`, {
+				shouldDirty: true,
+				shouldValidate: true,
+			});
+		}
+		form.clearErrors("key.value");
+		await form.trigger();
+		setKiroChallenge(null);
+		setKiroCallbackUrl("");
+		toast.success(res.email ? `Kiro connected as ${res.email}!` : "Kiro OAuth connected successfully!");
+	};
+
+	const handleKiroConnect = async () => {
+		setKiroError(null);
+		setKiroCallbackUrl("");
+		stopKiroPolling();
+		try {
+			const challenge = await startKiroOAuthFlow({ key_name: form.getValues("key.name") || undefined }).unwrap();
+			if (!challenge?.state || !challenge?.auth_url) {
+				throw new Error("No OAuth challenge returned");
+			}
+			setKiroChallenge(challenge);
+			setKiroExpiresLeft(challenge.expires_in || 600);
+			window.open(challenge.auth_url, "_blank", "noopener,noreferrer");
+			kiroPollActive.current = true;
+			setKiroPolling(true);
+			kiroPollTimer.current = setInterval(() => {
+				void pollKiroOnce(challenge.state);
+			}, 2000);
+		} catch (err: any) {
+			setKiroError(err?.data?.error || err?.message || "Failed to start Kiro OAuth flow");
+		}
+	};
+
+	const pollKiroOnce = async (state: string) => {
+		if (!kiroPollActive.current) return;
+		try {
+			const res = await pollKiroOAuthFlow({ state, key_name: form.getValues("key.name") || undefined }).unwrap();
+			if (!kiroPollActive.current) return;
+
+			if (res.status === "success" && (res.refresh_token || res.access_token)) {
+				stopKiroPolling();
+				await applyKiroCredentials(res);
+			} else if (res.status === "expired" || res.status === "denied" || res.status === "error") {
+				stopKiroPolling();
+				setKiroError(res.message || `OAuth flow ${res.status}. Start over to try again.`);
+			}
+			setKiroExpiresLeft((s) => {
+				if (s <= 2) {
+					stopKiroPolling();
+					setKiroError("The OAuth session expired. Start over to get a new sign-in link.");
+					return 0;
+				}
+				return s - 2;
+			});
+		} catch {
+			if (!kiroPollActive.current) return;
+		}
+	};
+
+	const handleKiroExchange = async () => {
+		if (!kiroChallenge || !kiroCallbackUrl.trim()) return;
+		setKiroError(null);
+		try {
+			const res = await exchangeKiroOAuthCode({
+				state: kiroChallenge.state,
+				callback_url: kiroCallbackUrl.trim(),
+				redirect_uri: kiroChallenge.redirect_uri,
+				key_name: form.getValues("key.name") || undefined,
+			}).unwrap();
+			if (res.status === "success" && (res.refresh_token || res.access_token)) {
+				stopKiroPolling();
+				await applyKiroCredentials(res);
+			} else {
+				setKiroError(res.message || "Failed to exchange authorization code");
+			}
+		} catch (err: any) {
+			setKiroError(err?.data?.error || err?.message || "Failed to exchange authorization code");
+		}
+	};
+
+	const handleKiroCopyUrl = async () => {
+		if (!kiroChallenge) return;
+		try {
+			await navigator.clipboard.writeText(kiroChallenge.auth_url);
+			setKiroCopied(true);
+			setTimeout(() => setKiroCopied(false), 2500);
+		} catch {
+			toast.error("Failed to copy to clipboard");
+		}
+	};
 	useEffect(() => {
 		if (form.formState.isDirty) return;
 		if (isAzure) {
@@ -1308,7 +1486,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				!isCline &&
 				!isCodex &&
 				!isCodeBuddy &&
-				!isTraycer && (
+				!isTraycer &&
+				!isKiro && (
 					<FormField
 						control={control}
 						name={`key.value`}
@@ -3724,6 +3903,193 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 								<FormDescription>Account context header sent to Traycer (defaults to PERSONAL).</FormDescription>
 								<FormControl>
 									<Input data-testid="key-input-traycer-account-context" placeholder="PERSONAL" {...field} />
+								</FormControl>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				</div>
+			)}
+			{isKiro && (
+				<div className="space-y-4">
+					<Separator className="my-6" />
+					<div className="space-y-2">
+						<FormLabel>Authentication Method</FormLabel>
+						<Tabs
+							value={kiroAuthType}
+							onValueChange={(v) => {
+								const t = v as "oauth" | "manual";
+								setKiroAuthType(t);
+								form.setValue("key.kiro_key_config._auth_type", t, { shouldDirty: true });
+							}}
+						>
+							<TabsList className="grid w-full grid-cols-2">
+								<TabsTrigger data-testid="apikey-kiro-oauth-tab" value="oauth">
+									Kiro OAuth (Recommended)
+								</TabsTrigger>
+								<TabsTrigger data-testid="apikey-kiro-manual-tab" value="manual">
+									Manual Token
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</div>
+
+					{kiroAuthType === "oauth" ? (
+						<div className="bg-muted/20 space-y-3 rounded-md border p-4">
+							<div className="flex items-center justify-between gap-2">
+								<div>
+									<div className="text-sm font-semibold">Connect with Kiro (OAuth PKCE)</div>
+									<p className="text-muted-foreground text-xs">
+										Sign in via app.kiro.dev; Bifrost listens on the local callback or lets you paste the redirect URL below.
+									</p>
+								</div>
+								<Button
+									type="button"
+									variant={kiroChallenge || hasKiroOAuthRefresh(form.watch("key.kiro_key_config.refresh_token")) ? "outline" : "default"}
+									size="sm"
+									data-testid="kiro-oauth-connect-btn"
+									onClick={handleKiroConnect}
+									disabled={isStartingKiroFlow || kiroPolling}
+								>
+									{isStartingKiroFlow || kiroPolling ? (
+										<Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+									) : (
+										<RefreshCw className="mr-2 h-3.5 w-3.5" />
+									)}
+									{kiroPolling
+										? "Waiting for sign-in…"
+										: hasKiroOAuthRefresh(form.watch("key.kiro_key_config.refresh_token"))
+											? "Reconnect"
+											: "Authenticate"}
+								</Button>
+							</div>
+							{kiroError && <p className="text-destructive text-xs">{kiroError}</p>}
+							{kiroChallenge && (
+								<div className="space-y-3 rounded-md border p-3">
+									<div className="flex items-center justify-between gap-2">
+										<span className="text-xs font-medium">Complete sign-in in the opened browser tab</span>
+										<span className="text-muted-foreground text-xs">expires in {kiroExpiresLeft}s</span>
+									</div>
+									<div className="flex flex-wrap gap-2">
+										<Button type="button" variant="outline" size="sm" className="text-xs" asChild>
+											<a href={kiroChallenge.auth_url} target="_blank" rel="noopener noreferrer" data-testid="kiro-oauth-open-tab-btn">
+												Open sign-in tab
+											</a>
+										</Button>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											className="text-xs"
+											data-testid="kiro-oauth-copy-url-btn"
+											onClick={() => void handleKiroCopyUrl()}
+										>
+											{kiroCopied ? <Check className="mr-2 h-3.5 w-3.5 text-green-600" /> : <Copy className="mr-2 h-3.5 w-3.5" />}
+											{kiroCopied ? "Copied!" : "Copy URL"}
+										</Button>
+									</div>
+									<div className="space-y-1.5">
+										<FormLabel className="text-xs">Remote fallback: paste redirect URL</FormLabel>
+										<div className="flex gap-2">
+											<Input
+												data-testid="kiro-oauth-callback-url-input"
+												placeholder="http://127.0.0.1:.../oauth/callback?code=...&state=..."
+												value={kiroCallbackUrl}
+												onChange={(e) => setKiroCallbackUrl(e.target.value)}
+												className="h-8 text-xs"
+											/>
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												data-testid="kiro-oauth-exchange-btn"
+												onClick={() => void handleKiroExchange()}
+												disabled={isExchangingKiroCode || !kiroCallbackUrl.trim()}
+											>
+												{isExchangingKiroCode ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Exchange"}
+											</Button>
+										</div>
+									</div>
+									{kiroPolling && <p className="text-muted-foreground text-xs">Listening for local callback every 2 seconds…</p>}
+								</div>
+							)}
+							<FormField
+								control={control}
+								name="key.kiro_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token {kiroOAuthSuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-kiro-refresh-token"
+												placeholder="Auto-populated by Authenticate, or paste a Kiro refresh token"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>OAuth refresh token used to mint short-lived Kiro access tokens automatically.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					) : (
+						<div className="space-y-4">
+							<div className="bg-muted/50 flex items-start gap-2 rounded-md border p-3">
+								<Info className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
+								<p className="text-muted-foreground text-sm">
+									Kiro accepts a <strong>static Bearer access token</strong> or an <strong>OAuth refresh token</strong>. Fill in at least
+									one credential.
+								</p>
+							</div>
+							<FormField
+								control={control}
+								name="key.value"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>Access Token (API Key) {kiroKeySuffix}</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-kiro-access-token"
+												placeholder="Kiro Bearer access token or env.KIRO_ACCESS_TOKEN"
+												type="text"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Static Kiro access token for direct API calls.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+							<FormField
+								control={control}
+								name="key.kiro_key_config.refresh_token"
+								render={({ field }) => (
+									<FormItem>
+										<FormLabel>OAuth Refresh Token (Optional)</FormLabel>
+										<FormControl>
+											<SecretVarInput
+												data-testid="key-input-kiro-manual-refresh-token"
+												placeholder="refresh-token or env.KIRO_REFRESH_TOKEN"
+												{...field}
+											/>
+										</FormControl>
+										<FormDescription>Optional refresh token used to renew expired access tokens.</FormDescription>
+										<FormMessage />
+									</FormItem>
+								)}
+							/>
+						</div>
+					)}
+
+					<FormField
+						control={control}
+						name="key.kiro_key_config.profile_arn"
+						render={({ field }) => (
+							<FormItem>
+								<FormLabel>Profile ARN (Optional)</FormLabel>
+								<FormDescription>AWS CodeWhisperer / Kiro profile ARN returned by OAuth.</FormDescription>
+								<FormControl>
+									<Input data-testid="key-input-kiro-profile-arn" placeholder="arn:aws:codewhisperer:us-east-1:..." {...field} />
 								</FormControl>
 								<FormMessage />
 							</FormItem>

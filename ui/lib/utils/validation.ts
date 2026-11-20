@@ -688,6 +688,20 @@ export function hasTraycerOAuthRefresh(value: string | { value?: string; ref?: s
 	return !!value.value?.trim() || !!value.ref?.trim();
 }
 
+// hasKiroAccessToken reports whether a static Kiro access token is present on a provider key.
+export function hasKiroAccessToken(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
+// hasKiroOAuthRefresh reports whether a Kiro OAuth refresh token is present.
+export function hasKiroOAuthRefresh(value: string | { value?: string; ref?: string; type?: string } | null | undefined): boolean {
+	if (!value) return false;
+	if (typeof value === "string") return value.trim() !== "";
+	return !!value.value?.trim() || !!value.ref?.trim();
+}
+
 // hasZedCredentials reports whether a Zed user_id/access_token pair is present.
 export function hasZedCredentials(
 	userId: string | { value?: string; ref?: string; type?: string } | null | undefined,

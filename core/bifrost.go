@@ -46,6 +46,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/huggingface"
 	"github.com/maximhq/bifrost/core/providers/inferx"
 	"github.com/maximhq/bifrost/core/providers/jinaai"
+	"github.com/maximhq/bifrost/core/providers/kiro"
 	"github.com/maximhq/bifrost/core/providers/longcat"
 	"github.com/maximhq/bifrost/core/providers/minimax"
 	"github.com/maximhq/bifrost/core/providers/mistral"
@@ -5312,6 +5313,8 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 		return qoder.NewQoderProvider(config, bifrost.logger)
 	case schemas.Traycer:
 		return traycer.NewTraycerProvider(config, bifrost.logger)
+	case schemas.Kiro:
+		return kiro.NewKiroProvider(config, bifrost.logger)
 	case schemas.Codex:
 		return codex.NewCodexProvider(config, bifrost.logger)
 	case schemas.Zed:

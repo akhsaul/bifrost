@@ -1047,6 +1047,15 @@ func (p *ProviderConfig) Redacted() *ProviderConfig {
 				Email:          key.TraycerKeyConfig.Email,
 			}
 		}
+		if key.KiroKeyConfig != nil {
+			redactedConfig.Keys[i].KiroKeyConfig = &schemas.KiroKeyConfig{
+				RefreshToken: *key.KiroKeyConfig.RefreshToken.Redacted(),
+				AccessToken:  *key.KiroKeyConfig.AccessToken.Redacted(),
+				ProfileARN:   *key.KiroKeyConfig.ProfileARN.RedactedIfSecret(),
+				UserID:       key.KiroKeyConfig.UserID,
+				Email:        key.KiroKeyConfig.Email,
+			}
+		}
 	}
 	return &redactedConfig
 }
@@ -1483,6 +1492,14 @@ func generateKeyHash(key schemas.Key, aliases []byte) (string, error) {
 	// Hash TraycerKeyConfig
 	if key.TraycerKeyConfig != nil {
 		data, err := sonic.Marshal(key.TraycerKeyConfig)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+	// Hash KiroKeyConfig
+	if key.KiroKeyConfig != nil {
+		data, err := sonic.Marshal(key.KiroKeyConfig)
 		if err != nil {
 			return "", err
 		}

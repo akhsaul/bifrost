@@ -503,6 +503,24 @@ export const DefaultTraycerKeyConfig: TraycerKeyConfig = {
 	email: "",
 } as const satisfies Required<TraycerKeyConfig>;
 
+// KiroKeyConfig matching Go's schemas.KiroKeyConfig
+export interface KiroKeyConfig {
+	refresh_token?: SecretVar;
+	access_token?: SecretVar;
+	profile_arn?: string;
+	user_id?: string;
+	email?: string;
+}
+
+// Default KiroKeyConfig
+export const DefaultKiroKeyConfig: KiroKeyConfig = {
+	refresh_token: { value: "", ref: "" },
+	access_token: { value: "", ref: "" },
+	profile_arn: "",
+	user_id: "",
+	email: "",
+} as const satisfies Required<KiroKeyConfig>;
+
 // Key structure matching Go's schemas.Key
 export interface ModelProviderKey {
 	id: string;
@@ -532,6 +550,7 @@ export interface ModelProviderKey {
 	codebuddy_key_config?: CodeBuddyKeyConfig;
 	codex_key_config?: CodexKeyConfig;
 	traycer_key_config?: TraycerKeyConfig;
+	kiro_key_config?: KiroKeyConfig;
 	cloudflare_key_config?: CloudflareKeyConfig;
 	oauth_key_config?: OAuthKeyConfig;
 	config_hash?: string; // Present when config is synced from config.json

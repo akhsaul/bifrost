@@ -854,6 +854,22 @@ export const ProviderIcons = {
 			</svg>
 		);
 	},
+	kiro: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+			>
+				<rect width="24" height="24" rx="6" fill="#6D28D9" />
+				<path d="M7.5 6V18M7.5 12L15.5 6M10.5 10L16.5 18" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+			</svg>
+		);
+	},
 	xai: ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 

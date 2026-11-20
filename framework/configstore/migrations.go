@@ -595,6 +595,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_search_tables"}, run: migrationAddSearchTables},
 	{IDs: []string{"add_proxy_rules_table"}, run: migrationAddProxyRulesTable},
 	{IDs: []string{"add_proxy_rules_query_column"}, run: migrationAddProxyRulesQueryColumn},
+	{IDs: []string{"add_kiro_key_config_columns"}, run: migrationAddKiroKeyConfigColumns},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -14633,6 +14634,46 @@ func migrationAddTraycerKeyConfigColumns(ctx context.Context, db *gorm.DB, logge
 // rollbackTraycerKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
 func rollbackTraycerKeyConfigColumns(*gorm.DB) error {
 	return fmt.Errorf("add_traycer_key_config_columns is non-rollbackable: dropping the traycer_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
+}
+
+// kiroKeyConfigColumns are the Kiro OAuth credential columns on the key table.
+var kiroKeyConfigColumns = []string{
+	"kiro_refresh_token",
+	"kiro_access_token",
+	"kiro_profile_arn",
+	"kiro_user_id",
+	"kiro_email",
+}
+
+// migrationAddKiroKeyConfigColumns adds the Kiro OAuth credential columns to the key table.
+func migrationAddKiroKeyConfigColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_kiro_key_config_columns"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, column := range kiroKeyConfigColumns {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableKey{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: rollbackKiroKeyConfigColumns,
+	}})
+
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", migrationName, err)
+	}
+	return nil
+}
+
+// rollbackKiroKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
+func rollbackKiroKeyConfigColumns(*gorm.DB) error {
+	return fmt.Errorf("add_kiro_key_config_columns is non-rollbackable: dropping the kiro_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
 }
 
 // migrationCleanupAntigravityOAuthKeys removes legacy duplicate value and access_token

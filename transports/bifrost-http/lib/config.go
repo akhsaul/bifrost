@@ -2184,6 +2184,7 @@ func mergeProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbKeys 
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
+					KiroKeyConfig:          dbKey.KiroKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
 					Enabled:                dbKey.Enabled,
@@ -2284,6 +2285,7 @@ func reconcileProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbK
 					ModalKeyConfig:         dbKey.ModalKeyConfig,
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
+					KiroKeyConfig:          dbKey.KiroKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
 					Enabled:                dbKey.Enabled,
@@ -9291,6 +9293,19 @@ func (c *Config) UpdateKeyCredentials(ctx context.Context, provider schemas.Mode
 		}
 		key.TraycerKeyConfig = &cfg
 	}
+	if provider == schemas.Kiro && key.KiroKeyConfig != nil {
+		cfg := *key.KiroKeyConfig
+		if updates.RefreshToken != "" {
+			cfg.RefreshToken = *schemas.NewSecretVar(updates.RefreshToken)
+		}
+		if updates.AccessToken != "" {
+			cfg.AccessToken = *schemas.NewSecretVar(updates.AccessToken)
+			if key.Value.IsSet() {
+				key.Value = *schemas.NewSecretVar(updates.AccessToken)
+			}
+		}
+		key.KiroKeyConfig = &cfg
+	}
 
 	updatedConfig := existingConfig
 	updatedConfig.Keys = append([]schemas.Key(nil), existingConfig.Keys...)
@@ -9559,6 +9574,13 @@ func (c *Config) GetAllKeys() ([]configstoreTables.TableKey, error) {
 				cfg.RefreshToken = *cfg.RefreshToken.Redacted()
 				cfg.AccessToken = *cfg.AccessToken.Redacted()
 				configStoreKey.TraycerKeyConfig = &cfg
+			}
+			if key.KiroKeyConfig != nil {
+				cfg := *key.KiroKeyConfig // safe copy
+				cfg.RefreshToken = *cfg.RefreshToken.Redacted()
+				cfg.AccessToken = *cfg.AccessToken.Redacted()
+				cfg.ProfileARN = *cfg.ProfileARN.RedactedIfSecret()
+				configStoreKey.KiroKeyConfig = &cfg
 			}
 			keys = append(keys, configStoreKey)
 		}

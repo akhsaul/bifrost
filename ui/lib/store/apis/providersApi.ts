@@ -301,6 +301,36 @@ export interface TraycerDevicePollResponse {
 	message?: string;
 }
 
+export interface KiroOAuthChallenge {
+	state: string;
+	auth_url: string;
+	redirect_uri: string;
+	expires_in: number;
+}
+
+export interface KiroOAuthPollRequest {
+	state: string;
+	key_name?: string;
+}
+
+export interface KiroOAuthExchangeRequest {
+	state: string;
+	callback_url?: string;
+	code?: string;
+	redirect_uri?: string;
+	key_name?: string;
+}
+
+export interface KiroOAuthPollResponse {
+	status: "pending" | "success" | "expired" | "denied" | "error";
+	refresh_token?: string;
+	access_token?: string;
+	profile_arn?: string;
+	user_id?: string;
+	email?: string;
+	message?: string;
+}
+
 export interface CodexAuthUrlResponse {
 	auth_url: string;
 	code_verifier: string;
@@ -832,6 +862,30 @@ export const providersApi = baseApi.injectEndpoints({
 			}),
 		}),
 
+		startKiroOAuthFlow: builder.mutation<KiroOAuthChallenge, { key_name?: string } | void>({
+			query: (body) => ({
+				url: "/providers/kiro/oauth/start",
+				method: "POST",
+				body: body || {},
+			}),
+		}),
+
+		pollKiroOAuthFlow: builder.mutation<KiroOAuthPollResponse, KiroOAuthPollRequest>({
+			query: (body) => ({
+				url: "/providers/kiro/oauth/poll",
+				method: "POST",
+				body,
+			}),
+		}),
+
+		exchangeKiroOAuthCode: builder.mutation<KiroOAuthPollResponse, KiroOAuthExchangeRequest>({
+			query: (body) => ({
+				url: "/providers/kiro/oauth/exchange",
+				method: "POST",
+				body,
+			}),
+		}),
+
 		// Active Quota Endpoints
 		getKeyQuota: builder.query<KeyQuotaSummary, { provider: string; key_id: string }>({
 			query: ({ provider, key_id }) => ({
@@ -888,6 +942,9 @@ export const {
 	usePollCodeBuddyOAuthTokenMutation,
 	useStartTraycerDeviceFlowMutation,
 	usePollTraycerDeviceAuthMutation,
+	useStartKiroOAuthFlowMutation,
+	usePollKiroOAuthFlowMutation,
+	useExchangeKiroOAuthCodeMutation,
 	useGetKeyQuotaQuery,
 	useLazyGetKeyQuotaQuery,
 	useGetModelsQuotaQuery,

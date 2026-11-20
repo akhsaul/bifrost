@@ -9,6 +9,8 @@ import {
 	codebuddyKeyConfigSchema,
 	githubCopilotKeyConfigComplete,
 	githubCopilotKeyConfigSchema,
+	kiroKeyConfigComplete,
+	kiroKeyConfigSchema,
 	oauthKeyConfigComplete,
 	oauthKeyConfigSchema,
 	secretVarSchema,
@@ -318,6 +320,7 @@ const KeySchema = z.object({
 	codebuddy_key_config: codebuddyKeyConfigSchema.optional(),
 	codex_key_config: CodexLoginKeyConfigSchema,
 	traycer_key_config: traycerKeyConfigSchema.optional(),
+	kiro_key_config: kiroKeyConfigSchema.optional(),
 	antigravity_key_config: antigravityKeyConfigSchema.optional(),
 	zed_key_config: ZedLoginKeyConfigSchema,
 	oauth_key_config: oauthKeyConfigSchema.optional(),
@@ -457,6 +460,14 @@ export const ProviderFormSchema = z
 						ctx.addIssue({
 							code: z.ZodIssueCode.custom,
 							message: "Set a Traycer access token, or authenticate with the device code flow",
+							path: ["keys", index, "value"],
+						});
+					}
+				} else if (effectiveProviderType === "kiro") {
+					if (!key.value.trim() && !kiroKeyConfigComplete(key.kiro_key_config)) {
+						ctx.addIssue({
+							code: z.ZodIssueCode.custom,
+							message: "Set a Kiro access token, or authenticate with Kiro OAuth",
 							path: ["keys", index, "value"],
 						});
 					}

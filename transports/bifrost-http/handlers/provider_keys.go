@@ -534,6 +534,7 @@ func decodeKeyUpdate(body []byte, oldRawKey schemas.Key) (schemas.Key, error) {
 		"modal_key_config":          func() { updateKey.ModalKeyConfig = oldRawKey.ModalKeyConfig },
 		"zed_key_config":            func() { updateKey.ZedKeyConfig = oldRawKey.ZedKeyConfig },
 		"traycer_key_config":        func() { updateKey.TraycerKeyConfig = oldRawKey.TraycerKeyConfig },
+		"kiro_key_config":           func() { updateKey.KiroKeyConfig = oldRawKey.KiroKeyConfig },
 		"cloudflare_key_config":     func() { updateKey.CloudflareKeyConfig = oldRawKey.CloudflareKeyConfig },
 		"oauth_key_config":          func() { updateKey.OAuthKeyConfig = oldRawKey.OAuthKeyConfig },
 		"enabled":                   func() { updateKey.Enabled = oldRawKey.Enabled },
@@ -970,6 +971,30 @@ func (h *ProviderHandler) mergeUpdatedKey(oldRawKey, updateKey schemas.Key) (sch
 			mergedKey.TraycerKeyConfig.AccessToken = mergedKey.Value
 		}
 	}
+	if mergedKey.KiroKeyConfig != nil {
+		var old *schemas.KiroKeyConfig
+		if oldRawKey.KiroKeyConfig != nil {
+			old = oldRawKey.KiroKeyConfig
+		}
+		for _, field := range []struct {
+			name    string
+			updated *schemas.SecretVar
+			stored  *schemas.SecretVar
+		}{
+			{"refresh_token", &mergedKey.KiroKeyConfig.RefreshToken, kiroFieldOrNil(old, func(c *schemas.KiroKeyConfig) *schemas.SecretVar { return &c.RefreshToken })},
+			{"access_token", &mergedKey.KiroKeyConfig.AccessToken, kiroFieldOrNil(old, func(c *schemas.KiroKeyConfig) *schemas.SecretVar { return &c.AccessToken })},
+			{"profile_arn", &mergedKey.KiroKeyConfig.ProfileARN, kiroFieldOrNil(old, func(c *schemas.KiroKeyConfig) *schemas.SecretVar { return &c.ProfileARN })},
+		} {
+			if err := preserve(field.updated, field.stored, "kiro_key_config."+field.name); err != nil {
+				return schemas.Key{}, err
+			}
+		}
+		if mergedKey.KiroKeyConfig.AccessToken.IsSet() && !mergedKey.Value.IsSet() {
+			mergedKey.Value = mergedKey.KiroKeyConfig.AccessToken
+		} else if mergedKey.Value.IsSet() && !mergedKey.KiroKeyConfig.AccessToken.IsSet() {
+			mergedKey.KiroKeyConfig.AccessToken = mergedKey.Value
+		}
+	}
 
 	mergedKey.ConfigHash = oldRawKey.ConfigHash
 	mergedKey.Status = oldRawKey.Status
@@ -1094,6 +1119,14 @@ func codebuddyFieldOrNil(config *schemas.CodeBuddyKeyConfig, pick func(*schemas.
 
 // traycerFieldOrNil is fieldOrNil for Traycer key configs.
 func traycerFieldOrNil(config *schemas.TraycerKeyConfig, pick func(*schemas.TraycerKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
+	if config == nil {
+		return nil
+	}
+	return pick(config)
+}
+
+// kiroFieldOrNil is fieldOrNil for Kiro key configs.
+func kiroFieldOrNil(config *schemas.KiroKeyConfig, pick func(*schemas.KiroKeyConfig) *schemas.SecretVar) *schemas.SecretVar {
 	if config == nil {
 		return nil
 	}
@@ -1404,6 +1437,16 @@ func validateProviderKeyURL(provider schemas.ModelProvider, key schemas.Key) err
 		}
 		if !key.TraycerKeyConfig.RefreshToken.IsSet() && !key.TraycerKeyConfig.AccessToken.IsSet() && !key.Value.IsSet() {
 			return fmt.Errorf("traycer_key_config.refresh_token or access token is required for Traycer keys")
+		}
+	case schemas.Kiro:
+		if key.KiroKeyConfig == nil {
+			if key.Value.IsSet() {
+				return nil
+			}
+			return fmt.Errorf("kiro_key_config is required for Kiro keys without a value")
+		}
+		if !key.KiroKeyConfig.RefreshToken.IsSet() && !key.KiroKeyConfig.AccessToken.IsSet() && !key.Value.IsSet() {
+			return fmt.Errorf("kiro_key_config.refresh_token or access token is required for Kiro keys")
 		}
 	case schemas.Zed:
 		// A Zed key always carries zed_key_config: the user login cannot live

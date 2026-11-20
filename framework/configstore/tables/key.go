@@ -179,6 +179,13 @@ type TableKey struct {
 	TraycerUserID         *string            `gorm:"column:traycer_user_id;type:varchar(255)" json:"traycer_user_id,omitempty"`
 	TraycerEmail          *string            `gorm:"column:traycer_email;type:varchar(255)" json:"traycer_email,omitempty"`
 
+	// Kiro config fields (embedded)
+	KiroRefreshToken *schemas.SecretVar `gorm:"column:kiro_refresh_token;type:text" json:"kiro_refresh_token,omitempty"`
+	KiroAccessToken  *schemas.SecretVar `gorm:"column:kiro_access_token;type:text" json:"kiro_access_token,omitempty"`
+	KiroProfileARN   *schemas.SecretVar `gorm:"column:kiro_profile_arn;type:text" json:"kiro_profile_arn,omitempty"`
+	KiroUserID       *string            `gorm:"column:kiro_user_id;type:varchar(255)" json:"kiro_user_id,omitempty"`
+	KiroEmail        *string            `gorm:"column:kiro_email;type:varchar(255)" json:"kiro_email,omitempty"`
+
 	// Virtual fields for runtime use (not stored in DB)
 	Models                 schemas.WhiteList               `gorm:"-" json:"models"` // ["*"] allows all models; empty denies all (deny-by-default)
 	BlacklistedModels      schemas.BlackList               `gorm:"-" json:"blacklisted_models"`
@@ -203,6 +210,7 @@ type TableKey struct {
 	ZedKeyConfig           *schemas.ZedKeyConfig           `gorm:"-" json:"zed_key_config,omitempty"`
 	CodeBuddyKeyConfig     *schemas.CodeBuddyKeyConfig     `gorm:"-" json:"codebuddy_key_config,omitempty"`
 	TraycerKeyConfig       *schemas.TraycerKeyConfig       `gorm:"-" json:"traycer_key_config,omitempty"`
+	KiroKeyConfig          *schemas.KiroKeyConfig          `gorm:"-" json:"kiro_key_config,omitempty"`
 }
 
 // TableName sets the table name for each model
@@ -868,6 +876,45 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		k.TraycerUserID = nil
 		k.TraycerEmail = nil
 	}
+	// Kiro. Every SecretVar is value-copied before assignment
+	if k.KiroKeyConfig != nil {
+		if k.KiroKeyConfig.RefreshToken.IsSet() {
+			v := k.KiroKeyConfig.RefreshToken
+			k.KiroRefreshToken = &v
+		} else {
+			k.KiroRefreshToken = nil
+		}
+		if k.KiroKeyConfig.AccessToken.IsSet() {
+			v := k.KiroKeyConfig.AccessToken
+			k.KiroAccessToken = &v
+		} else {
+			k.KiroAccessToken = nil
+		}
+		if k.KiroKeyConfig.ProfileARN.IsSet() {
+			v := k.KiroKeyConfig.ProfileARN
+			k.KiroProfileARN = &v
+		} else {
+			k.KiroProfileARN = nil
+		}
+		if k.KiroKeyConfig.UserID != "" {
+			uid := k.KiroKeyConfig.UserID
+			k.KiroUserID = &uid
+		} else {
+			k.KiroUserID = nil
+		}
+		if k.KiroKeyConfig.Email != "" {
+			em := k.KiroKeyConfig.Email
+			k.KiroEmail = &em
+		} else {
+			k.KiroEmail = nil
+		}
+	} else {
+		k.KiroRefreshToken = nil
+		k.KiroAccessToken = nil
+		k.KiroProfileARN = nil
+		k.KiroUserID = nil
+		k.KiroEmail = nil
+	}
 	// Modal. Model and endpoint_model are plain strings (identifiers, not
 	// secrets); username/region are SecretVars and value-copied per the
 	// invariant above.
@@ -1192,6 +1239,16 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		if err := encryptSecretVarPtr(&k.TraycerAccessToken); err != nil {
 			return fmt.Errorf("failed to encrypt traycer access token: %w", err)
 		}
+		// Kiro
+		if err := encryptSecretVarPtr(&k.KiroRefreshToken); err != nil {
+			return fmt.Errorf("failed to encrypt kiro refresh token: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.KiroAccessToken); err != nil {
+			return fmt.Errorf("failed to encrypt kiro access token: %w", err)
+		}
+		if err := encryptSecretVarPtr(&k.KiroProfileARN); err != nil {
+			return fmt.Errorf("failed to encrypt kiro profile arn: %w", err)
+		}
 		k.EncryptionStatus = EncryptionStatusEncrypted
 	}
 	return nil
@@ -1429,6 +1486,16 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if err := decryptSecretVarPtr(&k.TraycerAccessToken); err != nil {
 			return fmt.Errorf("failed to decrypt traycer access token: %w", err)
+		}
+		// Kiro
+		if err := decryptSecretVarPtr(&k.KiroRefreshToken); err != nil {
+			return fmt.Errorf("failed to decrypt kiro refresh token: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.KiroAccessToken); err != nil {
+			return fmt.Errorf("failed to decrypt kiro access token: %w", err)
+		}
+		if err := decryptSecretVarPtr(&k.KiroProfileARN); err != nil {
+			return fmt.Errorf("failed to decrypt kiro profile arn: %w", err)
 		}
 	}
 
@@ -1872,6 +1939,28 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		k.TraycerKeyConfig = config
 	} else {
 		k.TraycerKeyConfig = nil
+	}
+	// Reconstruct Kiro config if any field is present
+	if k.KiroRefreshToken != nil || k.KiroAccessToken != nil || k.KiroProfileARN != nil || k.KiroUserID != nil || k.KiroEmail != nil {
+		config := &schemas.KiroKeyConfig{}
+		if k.KiroRefreshToken != nil {
+			config.RefreshToken = *k.KiroRefreshToken
+		}
+		if k.KiroAccessToken != nil {
+			config.AccessToken = *k.KiroAccessToken
+		}
+		if k.KiroProfileARN != nil {
+			config.ProfileARN = *k.KiroProfileARN
+		}
+		if k.KiroUserID != nil {
+			config.UserID = *k.KiroUserID
+		}
+		if k.KiroEmail != nil {
+			config.Email = *k.KiroEmail
+		}
+		k.KiroKeyConfig = config
+	} else {
+		k.KiroKeyConfig = nil
 	}
 	return nil
 }

@@ -109,6 +109,7 @@ const (
 	CodeBuddy       ModelProvider = "codebuddy"
 	Qoder           ModelProvider = "qoder"
 	Traycer         ModelProvider = "traycer"
+	Kiro            ModelProvider = "kiro"
 )
 
 // SupportedBaseProviders is the list of base providers allowed for custom providers.
@@ -185,6 +186,7 @@ var StandardProviders = []ModelProvider{
 	CodeBuddy,
 	Qoder,
 	Traycer,
+	Kiro,
 }
 
 // RequestType represents the type of request being made to a provider.

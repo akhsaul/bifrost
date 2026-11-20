@@ -5771,6 +5771,61 @@ func TestMigrationAddTraycerKeyConfigColumns_NonRollbackable(t *testing.T) {
 		"the user id must survive the refused rollback")
 }
 
+func TestMigrationAddKiroKeyConfigColumns_NonRollbackable(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	columns := []string{
+		"kiro_refresh_token",
+		"kiro_access_token",
+		"kiro_profile_arn",
+		"kiro_user_id",
+		"kiro_email",
+	}
+
+	require.NoError(t, db.AutoMigrate(&tables.TableKey{}))
+	for _, column := range columns {
+		require.NoError(t, db.Migrator().DropColumn(&tables.TableKey{}, column))
+	}
+
+	require.NoError(t, migrationAddKiroKeyConfigColumns(ctx, db, testMigrationLogger))
+	for _, column := range columns {
+		require.True(t, db.Migrator().HasColumn(&tables.TableKey{}, column),
+			"migration should have added %s", column)
+	}
+
+	seed := &tables.TableKey{
+		Name:       "kiro-rollback",
+		ProviderID: 1,
+		Provider:   "kiro",
+		KeyID:      "kiro-rollback-1",
+		KiroKeyConfig: &schemas.KiroKeyConfig{
+			RefreshToken: *schemas.NewSecretVar("kiro-refresh-token-value"),
+			ProfileARN:   *schemas.NewSecretVar("arn:aws:codewhisperer:us-east-1:123456789012:profile/test"),
+			UserID:       "kiro_usr_123",
+		},
+	}
+	require.NoError(t, db.Create(seed).Error)
+
+	err := rollbackKiroKeyConfigColumns(db)
+	require.Error(t, err, "rollback must refuse: dropping the columns destroys refresh tokens")
+	assert.Contains(t, err.Error(), "non-rollbackable")
+	for _, column := range columns {
+		assert.True(t, db.Migrator().HasColumn(&tables.TableKey{}, column),
+			"a refused rollback must leave %s intact", column)
+	}
+
+	var got tables.TableKey
+	require.NoError(t, db.Where("key_id = ?", seed.KeyID).First(&got).Error)
+	require.NotNil(t, got.KiroKeyConfig)
+	assert.Equal(t, "kiro-refresh-token-value", got.KiroKeyConfig.RefreshToken.GetValue(),
+		"the refresh token must survive the refused rollback")
+	assert.Equal(t, "arn:aws:codewhisperer:us-east-1:123456789012:profile/test", got.KiroKeyConfig.ProfileARN.GetValue(),
+		"the profile arn must survive the refused rollback")
+	assert.Equal(t, "kiro_usr_123", got.KiroKeyConfig.UserID,
+		"the user id must survive the refused rollback")
+}
+
 // TestMigrationCleanupAntigravityOAuthKeys pins the cleanup that drops the legacy
 // duplicate value and the never-reused access_token from Antigravity OAuth keys,
 // leaving refresh_token and project_id as the only persisted credentials.

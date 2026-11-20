@@ -27,6 +27,7 @@ export const KnownProvidersNames = [
 	"huggingface",
 	"inferx",
 	"jina-ai",
+	"kiro",
 	"longcat",
 	"minimax",
 	"mistral",
@@ -234,6 +235,7 @@ export const ProviderLabels: Record<ProviderName, string> = {
 	antigravity: "Antigravity",
 	"jina-ai": "Jina AI",
 	traycer: "Traycer",
+	kiro: "Kiro",
 } as const;
 
 // Helper function to get provider label, supporting custom providers
