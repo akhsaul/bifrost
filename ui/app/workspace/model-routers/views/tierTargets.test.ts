@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { DEFAULT_ROUTING_TARGET } from "@/lib/types/routingRules";
 import { addTargetTo, removeTargetAt, TierTargetFormData, TierTargetsUpdate, updateTargetAt } from "./tierTargets";
 
 const target = (overrides: Partial<TierTargetFormData> = {}): TierTargetFormData => ({
+	...DEFAULT_ROUTING_TARGET,
 	tier: "SIMPLE",
 	provider: "",
 	model: "",

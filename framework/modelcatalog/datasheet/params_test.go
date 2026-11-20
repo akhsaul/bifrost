@@ -222,7 +222,7 @@ func TestLoadModelCapabilities_MatchesFreeProviderBaseRows(t *testing.T) {
 	}
 	s := NewTestStore(nil)
 	s.configStore = paramsOnlyConfigStore{rows: rows}
-	s.SetSupportedParamsForTest(map[string][]string{"openrouter/" + model: {"temperature"}})
+	s.modelParameterKeys = []string{"openrouter/" + model}
 
 	caps, err := s.LoadModelCapabilities(context.Background(), schemas.OpenRouterFree, model)
 	if err != nil {
@@ -256,7 +256,7 @@ func TestLoadModelCapabilities_DoesNotFoldNonFreeAliases(t *testing.T) {
 	}
 	s := NewTestStore(nil)
 	s.configStore = paramsOnlyConfigStore{rows: rows}
-	s.SetSupportedParamsForTest(map[string][]string{"bedrock_mantle/" + model: {"temperature"}})
+	s.modelParameterKeys = []string{"bedrock_mantle/" + model}
 
 	caps, err := s.LoadModelCapabilities(context.Background(), schemas.BedrockMantle, model)
 	if err != nil {

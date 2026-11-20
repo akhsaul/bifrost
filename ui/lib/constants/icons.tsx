@@ -203,7 +203,7 @@ export const ProviderIcons = {
 		const resolvedSize = resolveSize(size);
 		return (
 			<img
-				src="/images/cline.png"
+				src={withBasePath("/images/cline.png")}
 				alt="cline"
 				width={resolvedSize}
 				height={resolvedSize}
@@ -234,7 +234,7 @@ export const ProviderIcons = {
 		const resolvedSize = resolveSize(size);
 		return (
 			<img
-				src="/images/codex.png"
+				src={withBasePath("/images/codex.png")}
 				alt="codex"
 				width={resolvedSize}
 				height={resolvedSize}
@@ -1156,7 +1156,7 @@ export const ProviderIcons = {
 		const resolvedSize = resolveSize(size);
 		return (
 			<img
-				src="/images/harness/antigravity.svg"
+				src={withBasePath("/images/harness/antigravity.svg")}
 				alt="Antigravity"
 				width={resolvedSize}
 				height={resolvedSize}

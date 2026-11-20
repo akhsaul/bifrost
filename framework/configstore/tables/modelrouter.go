@@ -40,8 +40,9 @@ type TableModelRouter struct {
 	SemanticMinSimilarity       *float64 `json:"-"`
 	SemanticMessageHistoryCount *int     `json:"-"`
 	SemanticCountTowardBudgets  *bool    `json:"-"`
-	SemanticVectorStore         *string  `gorm:"type:varchar(50)" json:"-"`
-	SemanticFallback            *string  `gorm:"type:varchar(20)" json:"-"`
+	SemanticVectorStore                *string  `gorm:"type:varchar(50)" json:"-"`
+	SemanticWarmupMaxRequestsPerMinute *int     `json:"-"`
+	SemanticFallback                   *string  `gorm:"type:varchar(20)" json:"-"`
 
 	DecisionProvider             *string  `gorm:"type:varchar(255)" json:"-"` // anchor: NULL means no decision block
 	DecisionModel                *string  `gorm:"type:varchar(255)" json:"-"`

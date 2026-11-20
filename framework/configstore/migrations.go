@@ -619,6 +619,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_proxy_rules_table"}, run: migrationAddProxyRulesTable},
 	{IDs: []string{"add_proxy_rules_query_column"}, run: migrationAddProxyRulesQueryColumn},
 	{IDs: []string{"add_kiro_key_config_columns"}, run: migrationAddKiroKeyConfigColumns},
+	{IDs: []string{"add_model_router_semantic_warmup_column"}, run: migrationAddModelRouterSemanticWarmupColumn},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -14033,6 +14034,38 @@ func migrationAddModelRouterSuggestionTierColumns(ctx context.Context, db *gorm.
 				if err := dropColumnIfExists(tx, logger, &tables.TableModelRouter{}, column); err != nil {
 					return fmt.Errorf("drop %s column from model_routers: %w", column, err)
 				}
+			}
+			return nil
+		},
+	}})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", migrationName, err)
+	}
+	return nil
+}
+
+// migrationAddModelRouterSemanticWarmupColumn adds semantic_warmup_max_requests_per_minute
+// to model_routers so per-router semantic warmup rate limits persist across restarts.
+func migrationAddModelRouterSemanticWarmupColumn(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_model_router_semantic_warmup_column"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := setMigrationLockTimeout(tx); err != nil {
+				return err
+			}
+			if err := addColumnIfNotExists(tx, logger, &tables.TableModelRouter{}, "SemanticWarmupMaxRequestsPerMinute"); err != nil {
+				return fmt.Errorf("add SemanticWarmupMaxRequestsPerMinute column to model_routers: %w", err)
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := dropColumnIfExists(tx, logger, &tables.TableModelRouter{}, "SemanticWarmupMaxRequestsPerMinute"); err != nil {
+				return fmt.Errorf("drop SemanticWarmupMaxRequestsPerMinute column from model_routers: %w", err)
 			}
 			return nil
 		},

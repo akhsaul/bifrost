@@ -184,7 +184,6 @@ func redactProviderNetworkConfig(config schemas.NetworkConfig) ProviderNetworkCo
 		}
 	}
 	if config.ExtraHeaders != nil {
-		response.ExtraHeaders = make(map[string]schemas.SecretVar, len(config.ExtraHeaders))
 		for key, sv := range config.ExtraHeaders {
 			raw := sv.GetRawRef()
 			if raw == "" {
@@ -195,13 +194,6 @@ func redactProviderNetworkConfig(config schemas.NetworkConfig) ProviderNetworkCo
 					response.ExtraHeaderRefs = make(map[string]string)
 				}
 				response.ExtraHeaderRefs[key] = raw
-				masked := "<REDACTED>"
-				if m, err := schemas.MaskEnvString(raw); err == nil {
-					masked = m
-				}
-				response.ExtraHeaders[key] = *schemas.NewSecretVar(masked)
-			} else {
-				response.ExtraHeaders[key] = sv
 			}
 		}
 	}

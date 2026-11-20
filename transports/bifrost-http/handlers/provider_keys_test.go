@@ -2002,7 +2002,7 @@ func TestProviderKeyWrites_RejectUnknownOAuthKeyConfigFields(t *testing.T) {
 			t.Fatalf("status got %d, want 400; body=%s", ctx.Response.StatusCode(), ctx.Response.Body())
 		}
 		// The JSON error body escapes the quotes around the field name.
-		if body := string(ctx.Response.Body()); !strings.Contains(body, `oauth_key_config: unknown field "scope"`) {
+		if body := string(ctx.Response.Body()); !strings.Contains(body, `oauth_key_config: unknown field \"scope\"`) {
 			t.Fatalf("the response must name the unknown field, got %s", body)
 		}
 	})
@@ -2028,7 +2028,7 @@ func TestProviderKeyWrites_RejectUnknownOAuthKeyConfigFields(t *testing.T) {
 			t.Fatalf("status got %d, want 400; body=%s", ctx.Response.StatusCode(), ctx.Response.Body())
 		}
 		// The JSON error body escapes the quotes around the field name.
-		if body := string(ctx.Response.Body()); !strings.Contains(body, `oauth_key_config: unknown field "scope"`) {
+		if body := string(ctx.Response.Body()); !strings.Contains(body, `oauth_key_config: unknown field \"scope\"`) {
 			t.Fatalf("the response must name the unknown field, got %s", body)
 		}
 		if stored := h.inMemoryStore.Providers[schemas.OpenAI].Keys[0]; len(stored.OAuthKeyConfig.Scopes) != 0 || stored.OAuthKeyConfig.ClientID.GetValue() != "id" {

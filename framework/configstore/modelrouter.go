@@ -175,6 +175,7 @@ func modelRouterToTable(r *ModelRouter) (*tables.TableModelRouter, error) {
 		row.SemanticMessageHistoryCount = bifrost.Ptr(s.MessageHistoryCount)
 		row.SemanticCountTowardBudgets = bifrost.Ptr(s.CountTowardBudgets)
 		row.SemanticVectorStore = bifrost.Ptr(s.VectorStore)
+		row.SemanticWarmupMaxRequestsPerMinute = bifrost.Ptr(s.WarmupMaxRequestsPerMinute)
 		row.SemanticFallback = bifrost.Ptr(s.Fallback)
 	}
 	if d := cfg.Decision; d != nil {
@@ -270,8 +271,9 @@ func modelRouterFromTable(row *tables.TableModelRouter) (*ModelRouter, error) {
 			MinSimilarity:       valueOrZero(row.SemanticMinSimilarity),
 			MessageHistoryCount: valueOrZero(row.SemanticMessageHistoryCount),
 			CountTowardBudgets:  valueOrZero(row.SemanticCountTowardBudgets),
-			VectorStore:         valueOrZero(row.SemanticVectorStore),
-			Fallback:            valueOrZero(row.SemanticFallback),
+			VectorStore:                valueOrZero(row.SemanticVectorStore),
+			WarmupMaxRequestsPerMinute: valueOrZero(row.SemanticWarmupMaxRequestsPerMinute),
+			Fallback:                   valueOrZero(row.SemanticFallback),
 		}
 	}
 	if row.DecisionProvider != nil {

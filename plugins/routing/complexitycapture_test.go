@@ -40,7 +40,8 @@ func captureTestConfig(suggestions *configstore.ComplexitySuggestionsConfig) *co
 		},
 		Semantic: &complexity.SemanticConfig{
 			Provider: "openai", EmbeddingModel: "test-embedding-model", Timeout: time.Second,
-			VectorStore: configstore.ComplexitySemanticVectorStoreEmbedded,
+			VectorStore:                configstore.ComplexitySemanticVectorStoreEmbedded,
+			WarmupMaxRequestsPerMinute: 3600,
 		},
 		// Enabled suggestions need a model; with none of their own they use this.
 		LLM:         &complexity.LLMConfig{Provider: "openai", Model: "gpt-4.1-mini", Timeout: time.Second},
