@@ -63,6 +63,15 @@ func celASTReferencesIdentifier(ast *cel.Ast, identifier string) bool {
 	return celExprReferencesIdentifier(ast.NativeRep().Expr(), identifier, nil)
 }
 
+func celASTReferencesAnyIdentifier(ast *cel.Ast, identifiers ...string) bool {
+	for _, identifier := range identifiers {
+		if celASTReferencesIdentifier(ast, identifier) {
+			return true
+		}
+	}
+	return false
+}
+
 func celExprReferencesIdentifier(expr celast.Expr, identifier string, scopedIdents map[string]int) bool {
 	if expr == nil {
 		return false

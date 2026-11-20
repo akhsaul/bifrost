@@ -2468,7 +2468,10 @@
 				"request": "Solicitudes (%)",
 				"budgetUsed": "Presupuesto usado (%)",
 				"complexityTier": "Nivel de complejidad",
-				"queryParameter": "Parámetro de consulta"
+				"queryParameter": "Parámetro de consulta",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "p. ej., gpt-4, claude-3-sonnet",
@@ -2477,18 +2480,33 @@
 				"percentExample80": "p. ej., 80",
 				"percentExample50": "p. ej., 50",
 				"complexityTier": "Selecciona el nivel de complejidad",
-				"queryParameter": "p. ej., api_key, user_id"
+				"queryParameter": "p. ej., api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Filtra las reglas por el tipo de solicitud de API (chat, texto, embeddings, imágenes, audio, etc.). Las solicitudes con streaming y sin streaming son tipos distintos: selecciona ambos para cubrir todas las solicitudes de un mismo tipo.",
 				"tokensUsed": "Comprueba el uso de tokens como porcentaje. Se compara con el máximo de las configuraciones del modelo y del proveedor.",
 				"request": "Comprueba el uso de solicitudes como porcentaje. Se compara con el máximo de las configuraciones del modelo y del proveedor.",
-				"budgetUsed": "Comprueba el uso del presupuesto como porcentaje. Se compara con el máximo de las configuraciones del modelo y del proveedor."
+				"budgetUsed": "Comprueba el uso del presupuesto como porcentaje. Se compara con el máximo de las configuraciones del modelo y del proveedor.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "No hay proveedores configurados",
 			"providerLevel": "(nivel de proveedor)",
 			"scopeProvider": "{{provider}} (proveedor)",
-			"scopeModel": "{{model}} (modelo)"
+			"scopeModel": "{{model}} (modelo)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"modelRouters": {
 			"title": "Enrutadores",

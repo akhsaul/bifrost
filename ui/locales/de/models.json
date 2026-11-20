@@ -2468,7 +2468,10 @@
 				"request": "Anfrage (%)",
 				"budgetUsed": "Verbrauchtes Budget (%)",
 				"complexityTier": "Komplexitätsstufe",
-				"queryParameter": "Query-Parameter"
+				"queryParameter": "Query-Parameter",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "z. B. gpt-4, claude-3-sonnet",
@@ -2477,18 +2480,33 @@
 				"percentExample80": "z. B. 80",
 				"percentExample50": "z. B. 50",
 				"complexityTier": "Komplexitätsstufe auswählen",
-				"queryParameter": "z. B. api_key, user_id"
+				"queryParameter": "z. B. api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Regeln nach Art der API-Anfrage filtern (Chat, Text, Embeddings, Bilder, Audio usw.). Streaming- und Nicht-Streaming-Anfragen sind unterschiedliche Typen. Wähle beide aus, um alle Anfragen einer Art abzudecken.",
 				"tokensUsed": "Token-Nutzung als Prozentsatz prüfen. Verglichen mit dem höheren Wert aus Modell- und Anbieterkonfiguration.",
 				"request": "Anfragenutzung als Prozentsatz prüfen. Verglichen mit dem höheren Wert aus Modell- und Anbieterkonfiguration.",
-				"budgetUsed": "Budgetnutzung als Prozentsatz prüfen. Verglichen mit dem höheren Wert aus Modell- und Anbieterkonfiguration."
+				"budgetUsed": "Budgetnutzung als Prozentsatz prüfen. Verglichen mit dem höheren Wert aus Modell- und Anbieterkonfiguration.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "Keine Anbieter konfiguriert",
 			"providerLevel": "(Anbieterebene)",
 			"scopeProvider": "{{provider}} (Anbieter)",
-			"scopeModel": "{{model}} (Modell)"
+			"scopeModel": "{{model}} (Modell)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"modelRouters": {
 			"title": "Router",

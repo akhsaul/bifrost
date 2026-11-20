@@ -2444,7 +2444,10 @@
 				"request": "請求（%）",
 				"budgetUsed": "已用預算（%）",
 				"complexityTier": "複雜度層級",
-				"queryParameter": "查詢參數"
+				"queryParameter": "查詢參數",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "例如：gpt-4、claude-3-sonnet",
@@ -2453,18 +2456,33 @@
 				"percentExample80": "例如：80",
 				"percentExample50": "例如：50",
 				"complexityTier": "選擇複雜度層級",
-				"queryParameter": "例如：api_key、user_id"
+				"queryParameter": "例如：api_key、user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "依 API 請求類型（聊天、文字、嵌入、圖片、音訊等）篩選規則。串流與非串流請求是不同的類型：請同時選擇兩者，才能涵蓋同一種的所有請求。",
 				"tokensUsed": "以百分比檢查 token 用量。會與模型和供應商配置中的最大值比較。",
 				"request": "以百分比檢查請求用量。會與模型和供應商配置中的最大值比較。",
-				"budgetUsed": "以百分比檢查預算用量。會與模型和供應商配置中的最大值比較。"
+				"budgetUsed": "以百分比檢查預算用量。會與模型和供應商配置中的最大值比較。",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "尚未配置供應商",
 			"providerLevel": "（供應商層級）",
 			"scopeProvider": "{{provider}}（供應商）",
-			"scopeModel": "{{model}}（模型）"
+			"scopeModel": "{{model}}（模型）",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"treeIncomingRequest": "傳入請求",
 		"treeIncomingRequestFields": "供應商 · 模型 · 標頭 · 參數 · 限制",

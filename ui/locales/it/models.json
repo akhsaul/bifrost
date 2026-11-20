@@ -2468,7 +2468,10 @@
 				"request": "Richieste (%)",
 				"budgetUsed": "Budget utilizzato (%)",
 				"complexityTier": "Livello di complessità",
-				"queryParameter": "Parametro di query"
+				"queryParameter": "Parametro di query",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "es. gpt-4, claude-3-sonnet",
@@ -2477,18 +2480,33 @@
 				"percentExample80": "es. 80",
 				"percentExample50": "es. 50",
 				"complexityTier": "Seleziona il livello di complessità",
-				"queryParameter": "es. api_key, user_id"
+				"queryParameter": "es. api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Filtra le regole in base al tipo di richiesta API (chat, testo, embedding, immagini, audio, ecc.). Le richieste in streaming e non in streaming sono tipi distinti: selezionali entrambi per coprire tutte le richieste di un tipo.",
 				"tokensUsed": "Controlla l'utilizzo dei token in percentuale. Il controllo avviene rispetto al massimo tra le configurazioni del modello e del provider.",
 				"request": "Controlla l'utilizzo delle richieste in percentuale. Il controllo avviene rispetto al massimo tra le configurazioni del modello e del provider.",
-				"budgetUsed": "Controlla l'utilizzo del budget in percentuale. Il controllo avviene rispetto al massimo tra le configurazioni del modello e del provider."
+				"budgetUsed": "Controlla l'utilizzo del budget in percentuale. Il controllo avviene rispetto al massimo tra le configurazioni del modello e del provider.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "Nessun provider configurato",
 			"providerLevel": "(a livello di provider)",
 			"scopeProvider": "{{provider}} (provider)",
-			"scopeModel": "{{model}} (modello)"
+			"scopeModel": "{{model}} (modello)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"modelRouters": {
 			"title": "Router",

@@ -325,14 +325,6 @@ export function useNavItems(): NavItem[] {
 						hasAccess: hasGovernanceLegacyAccess,
 					},
 					{
-						id: "models.extra-detection",
-						title: "Extra Detection",
-						url: "/workspace/extra-detection",
-						icon: Tags,
-						description: "Pattern and token detection into headers",
-						hasAccess: hasRoutingRulesAccess,
-					},
-					{
 						id: "models.routers",
 						title: t("nav.routers"),
 						url: "/workspace/model-routers",

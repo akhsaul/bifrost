@@ -2446,7 +2446,10 @@
 				"request": "Request (%)",
 				"budgetUsed": "Budget Used (%)",
 				"complexityTier": "Complexity Tier",
-				"queryParameter": "Query Parameter"
+				"queryParameter": "Query Parameter",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "e.g., gpt-4, claude-3-sonnet",
@@ -2455,18 +2458,33 @@
 				"percentExample80": "e.g., 80",
 				"percentExample50": "e.g., 50",
 				"complexityTier": "Select complexity tier",
-				"queryParameter": "e.g., api_key, user_id"
+				"queryParameter": "e.g., api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Filter rules by the type of API request (chat, text, embeddings, images, audio, etc.). Streaming and non-streaming requests are distinct types: select both to cover all requests of a kind.",
 				"tokensUsed": "Check token usage as percentage. Checked against max of model and provider configs.",
 				"request": "Check request usage as percentage. Checked against max of model and provider configs.",
-				"budgetUsed": "Check budget usage as percentage. Checked against max of model and provider configs."
+				"budgetUsed": "Check budget usage as percentage. Checked against max of model and provider configs.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "No providers configured",
 			"providerLevel": "(provider-level)",
 			"scopeProvider": "{{provider}} (provider)",
-			"scopeModel": "{{model}} (model)"
+			"scopeModel": "{{model}} (model)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"treeIncomingRequest": "Incoming Request",
 		"treeIncomingRequestFields": "provider · model · headers · params · limits",

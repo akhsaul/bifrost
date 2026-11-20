@@ -2468,7 +2468,10 @@
 				"request": "Pedidos (%)",
 				"budgetUsed": "Orçamento utilizado (%)",
 				"complexityTier": "Nível de complexidade",
-				"queryParameter": "Parâmetro de consulta"
+				"queryParameter": "Parâmetro de consulta",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "ex.: gpt-4, claude-3-sonnet",
@@ -2477,18 +2480,33 @@
 				"percentExample80": "ex.: 80",
 				"percentExample50": "ex.: 50",
 				"complexityTier": "Selecionar nível de complexidade",
-				"queryParameter": "ex.: api_key, user_id"
+				"queryParameter": "ex.: api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Filtre as regras pelo tipo de pedido de API (chat, texto, embeddings, imagens, áudio, etc.). Os pedidos com e sem streaming são tipos distintos: selecione ambos para abranger todos os pedidos de um tipo.",
 				"tokensUsed": "Verifica a utilização de tokens em percentagem. Comparada com o máximo das configurações do modelo e do fornecedor.",
 				"request": "Verifica a utilização de pedidos em percentagem. Comparada com o máximo das configurações do modelo e do fornecedor.",
-				"budgetUsed": "Verifica a utilização do orçamento em percentagem. Comparada com o máximo das configurações do modelo e do fornecedor."
+				"budgetUsed": "Verifica a utilização do orçamento em percentagem. Comparada com o máximo das configurações do modelo e do fornecedor.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "Nenhum fornecedor configurado",
 			"providerLevel": "(ao nível do fornecedor)",
 			"scopeProvider": "{{provider}} (fornecedor)",
-			"scopeModel": "{{model}} (modelo)"
+			"scopeModel": "{{model}} (modelo)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"modelRouters": {
 			"title": "Roteadores",

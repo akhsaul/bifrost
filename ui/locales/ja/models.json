@@ -2466,7 +2466,10 @@
 				"request": "リクエスト（%）",
 				"budgetUsed": "予算使用率（%）",
 				"complexityTier": "複雑さの階層",
-				"queryParameter": "クエリパラメータ"
+				"queryParameter": "クエリパラメータ",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "例: gpt-4, claude-3-sonnet",
@@ -2475,18 +2478,33 @@
 				"percentExample80": "例: 80",
 				"percentExample50": "例: 50",
 				"complexityTier": "複雑さの階層を選択",
-				"queryParameter": "例: api_key, user_id"
+				"queryParameter": "例: api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "API リクエストの種類（チャット、テキスト、埋め込み、画像、音声など）でルールを絞り込みます。ストリーミングと非ストリーミングのリクエストは別の種類として扱われるため、同種のリクエストをすべて対象にするには両方を選択してください。",
 				"tokensUsed": "トークン使用量をパーセンテージで確認します。モデル設定とプロバイダー設定の最大値と比較されます。",
 				"request": "リクエスト使用量をパーセンテージで確認します。モデル設定とプロバイダー設定の最大値と比較されます。",
-				"budgetUsed": "予算使用量をパーセンテージで確認します。モデル設定とプロバイダー設定の最大値と比較されます。"
+				"budgetUsed": "予算使用量をパーセンテージで確認します。モデル設定とプロバイダー設定の最大値と比較されます。",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "プロバイダーが設定されていません",
 			"providerLevel": "（プロバイダーレベル）",
 			"scopeProvider": "{{provider}}（プロバイダー）",
-			"scopeModel": "{{model}}（モデル）"
+			"scopeModel": "{{model}}（モデル）",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"modelRouters": {
 			"title": "ルーター",

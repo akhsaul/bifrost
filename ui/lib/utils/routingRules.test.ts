@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { convertRuleGroupToCEL } from "./celConverterRouting";
 import {
 	denormalizeFallback,
 	formatTargetsTTFT,
@@ -141,5 +142,19 @@ describe("summarizeTTFTDisplay", () => {
 		expect(summarizeTTFTDisplay(mixed, "", true)).toEqual({ mixed: false, active: false });
 		expect(summarizeTTFTDisplay(mixed, "900", true)).toEqual({ mixed: false, active: true });
 		expect(summarizeTTFTDisplay(uniform, "abc", true)).toEqual({ mixed: false, active: false });
+	});
+});
+
+describe("convertRuleGroupToCEL with lazy routing fields", () => {
+	it("formats effort, integer total_tokens, and last_user_message", () => {
+		const cel = convertRuleGroupToCEL({
+			combinator: "and",
+			rules: [
+				{ field: "effort", operator: "=", value: "high" },
+				{ field: "total_tokens", operator: ">", value: "4000" },
+				{ field: "last_user_message", operator: "contains", value: "git commit" },
+			],
+		});
+		expect(cel).toBe('effort == "high" && total_tokens > 4000 && last_user_message.contains("git commit")');
 	});
 });

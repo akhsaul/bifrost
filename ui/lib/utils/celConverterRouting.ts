@@ -203,6 +203,16 @@ function convertRuleToCEL(rule: RuleType): string {
 		return `${field}.${celOperator}(${formattedValue})`;
 	}
 
+	// Handle integer fields (total_tokens)
+	if (field === "total_tokens") {
+		const thresholdValue = String(value).trim();
+		if (thresholdValue) {
+			const intValue = parseInt(thresholdValue, 10);
+			const actualValue = !isNaN(intValue) ? String(intValue) : thresholdValue;
+			return `${field} ${celOperator} ${actualValue}`;
+		}
+	}
+
 	// Handle tokens_used, request, and budget_used
 	// Structure: tokens_used > 80.0 or request >= 75.0 or budget_used > 50.0
 	// These are simple numeric comparisons against percent_used values from GetBudgetAndRateLimitStatus

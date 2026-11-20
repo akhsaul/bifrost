@@ -2748,6 +2748,12 @@ func (s *BifrostHTTPServer) ReloadPlugin(ctx context.Context, name string, path 
 	if routingDecisionPlugin, ok := plugin.(routing.DecisionExecutorSetter); ok {
 		routingDecisionPlugin.SetDecisionRequestExecutor(s.Client.DecisionRequest)
 	}
+	if routingCountTokensPlugin, ok := plugin.(routing.CountTokensExecutorSetter); ok {
+		routingCountTokensPlugin.SetCountTokensRequestExecutor(s.Client.CountTokensRequest)
+	}
+	if routingCatalogPlugin, ok := plugin.(routing.ModelCatalogSetter); ok {
+		routingCatalogPlugin.SetModelCatalog(s.Config.ModelCatalog)
+	}
 	if routingPlugin, ok := plugin.(*routing.RoutingPlugin); ok {
 		s.wireRoutingSuggestions(routingPlugin)
 	}
@@ -4075,6 +4081,8 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		routingPlugin.SetChatRequestExecutor(s.Client.ChatCompletionRequest)
 		routingPlugin.SetResponsesRequestExecutor(s.Client.ResponsesRequest)
 		routingPlugin.SetDecisionRequestExecutor(s.Client.DecisionRequest)
+		routingPlugin.SetCountTokensRequestExecutor(s.Client.CountTokensRequest)
+		routingPlugin.SetModelCatalog(s.Config.ModelCatalog)
 	} else {
 		go s.dropCapturesOfDisabledRouting(s.Ctx) // off the boot path
 	}

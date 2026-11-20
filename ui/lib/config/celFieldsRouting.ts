@@ -204,6 +204,57 @@ export const baseRoutingFields: CELFieldDefinition[] = [
 		},
 		{ label: "routing.cel.fields.queryParameter", placeholder: "routing.cel.placeholders.queryParameter" },
 	),
+	field(
+		{
+			name: "effort",
+			inputType: "select",
+			valueEditorType: (operator: string) => (operator === "null" || operator === "notNull" ? "text" : "select"),
+			operators: ["=", "!=", "in", "notIn", "null", "notNull"],
+			defaultOperator: "=",
+			values: [
+				opt("none", "routing.cel.efforts.none"),
+				opt("minimal", "routing.cel.efforts.minimal"),
+				opt("low", "routing.cel.efforts.low"),
+				opt("medium", "routing.cel.efforts.medium"),
+				opt("high", "routing.cel.efforts.high"),
+				opt("xhigh", "routing.cel.efforts.xhigh"),
+				opt("max", "routing.cel.efforts.max"),
+			],
+		},
+		{
+			label: "routing.cel.fields.effort",
+			placeholder: "routing.cel.placeholders.effort",
+			description: "routing.cel.descriptions.effort",
+		},
+	),
+	field(
+		{
+			name: "total_tokens",
+			inputType: "number",
+			valueEditorType: "number",
+			operators: ["=", "!=", ">", "<", ">=", "<="],
+			defaultOperator: ">",
+		},
+		{
+			label: "routing.cel.fields.totalTokens",
+			placeholder: "routing.cel.placeholders.totalTokens",
+			description: "routing.cel.descriptions.totalTokens",
+		},
+	),
+	field(
+		{
+			name: "last_user_message",
+			inputType: "text",
+			valueEditorType: "text",
+			operators: ["=", "!=", "contains", "beginsWith", "endsWith", "matches", "null", "notNull"],
+			defaultOperator: "contains",
+		},
+		{
+			label: "routing.cel.fields.lastUserMessage",
+			placeholder: "routing.cel.placeholders.lastUserMessage",
+			description: "routing.cel.descriptions.lastUserMessage",
+		},
+	),
 ];
 
 /**

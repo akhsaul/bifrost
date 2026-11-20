@@ -79,6 +79,9 @@ type EvaluationContext struct {
 	AdaptiveTargetSelector      func(targets []configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, bool)                          // Optional adaptive target selector
 	GroupAdaptiveTargetSelector func(ruleID string, targets []configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, []string, bool) // Optional group adaptive target selector
 	ComputeComplexity           func() *complexity.ComplexityResult                                                                                        // Lazy complexity computation; called at most once when a rule references "complexity_tier"
+	ComputeEffort               func() string                                                                                                              // Lazy effort extraction; called at most once when a rule references "effort"
+	ComputeLastUserMessage      func() string                                                                                                              // Lazy last user message extraction; called at most once when a rule references "last_user_message"
+	ComputeTotalTokens          func(provider schemas.ModelProvider, model string) (int64, bool)                                                           // Lazy token count; called at most once when a rule references "total_tokens"
 }
 
 type RoutingContext = EvaluationContext
@@ -179,6 +182,16 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 	var finalDecision *Decision
 	var complexityResult *complexity.ComplexityResult
 	ComputeComplexity := routingCtx.ComputeComplexity
+	var effortComputed bool
+	var effortValue string
+	ComputeEffort := routingCtx.ComputeEffort
+	var lastUserMsgComputed bool
+	var lastUserMsgValue string
+	ComputeLastUserMessage := routingCtx.ComputeLastUserMessage
+	var totalTokensComputed bool
+	var totalTokensAvailable bool
+	var totalTokensValue int64
+	ComputeTotalTokens := routingCtx.ComputeTotalTokens
 
 	for chainStep := 0; ; chainStep++ {
 		// TERMINATION 4: Chain exceeded configured max depth.
@@ -209,6 +222,15 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 		}
 		if complexityResult != nil {
 			variables["complexity_tier"] = complexityResult.Tier
+		}
+		if effortComputed {
+			variables["effort"] = effortValue
+		}
+		if lastUserMsgComputed {
+			variables["last_user_message"] = lastUserMsgValue
+		}
+		if totalTokensComputed && totalTokensAvailable {
+			variables["total_tokens"] = totalTokensValue
 		}
 
 		re.logger.Debug("[Engine] Chain Step: %d", chainStep)
@@ -241,6 +263,9 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 				re.logger.Debug("[Engine] Evaluating rule: name=%s, expression=%s", rule.Name, rule.CelExpression)
 
 				referencesComplexity := celExpressionReferencesIdentifier(rule.CelExpression, "complexity_tier")
+				referencesEffort := celExpressionReferencesIdentifier(rule.CelExpression, "effort")
+				referencesLastUserMsg := celExpressionReferencesIdentifier(rule.CelExpression, "last_user_message")
+				referencesTotalTokens := celExpressionReferencesIdentifier(rule.CelExpression, "total_tokens")
 
 				program, err := re.rules.GetProgram(ctx, rule)
 				if err != nil {
@@ -249,8 +274,41 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 					continue
 				}
 
+				uncomputedLazyUnknowns := func(targetIdent string) []string {
+					var idents []string
+					if referencesEffort && !effortComputed || targetIdent == "effort" {
+						idents = append(idents, "effort")
+					}
+					if referencesLastUserMsg && !lastUserMsgComputed || targetIdent == "last_user_message" {
+						idents = append(idents, "last_user_message")
+					}
+					if referencesComplexity && complexityResult == nil || targetIdent == "complexity_tier" {
+						idents = append(idents, "complexity_tier")
+					}
+					if referencesTotalTokens && (!totalTokensComputed || !totalTokensAvailable) || targetIdent == "total_tokens" {
+						idents = append(idents, "total_tokens")
+					}
+					return idents
+				}
+
+				// Lazy effort: extract only when the rule's outcome depends on effort and it hasn't been computed yet.
+				if !effortComputed && ComputeEffort != nil && referencesEffort && celOutcomeDependsOn(program, variables, uncomputedLazyUnknowns("effort")...) {
+					effortValue = ComputeEffort()
+					effortComputed = true
+					ComputeEffort = nil // compute at most once
+					variables["effort"] = effortValue
+				}
+
+				// Lazy last_user_message: extract only when the rule's outcome depends on last_user_message and it hasn't been computed yet.
+				if !lastUserMsgComputed && ComputeLastUserMessage != nil && referencesLastUserMsg && celOutcomeDependsOn(program, variables, uncomputedLazyUnknowns("last_user_message")...) {
+					lastUserMsgValue = ComputeLastUserMessage()
+					lastUserMsgComputed = true
+					ComputeLastUserMessage = nil // compute at most once
+					variables["last_user_message"] = lastUserMsgValue
+				}
+
 				// Lazy complexity: compute only when the rule's outcome depends on complexity and it hasn't been computed yet
-				if complexityResult == nil && ComputeComplexity != nil && referencesComplexity && celOutcomeDependsOn(program, variables, "complexity_tier") {
+				if complexityResult == nil && ComputeComplexity != nil && referencesComplexity && celOutcomeDependsOn(program, variables, uncomputedLazyUnknowns("complexity_tier")...) {
 					complexityResult = ComputeComplexity()
 					ComputeComplexity = nil // compute at most once
 					if complexityResult != nil {
@@ -258,9 +316,22 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 					}
 				}
 
+				// Lazy total_tokens: compute only when the rule's outcome depends on total_tokens and it hasn't been computed yet.
+				if !totalTokensComputed && ComputeTotalTokens != nil && referencesTotalTokens && celOutcomeDependsOn(program, variables, uncomputedLazyUnknowns("total_tokens")...) {
+					totalTokensValue, totalTokensAvailable = ComputeTotalTokens(currentProvider, currentModel)
+					totalTokensComputed = true
+					ComputeTotalTokens = nil // compute at most once
+					if totalTokensAvailable {
+						variables["total_tokens"] = totalTokensValue
+					}
+				}
+
 				var unknowns []*cel.AttributePatternType
 				if referencesComplexity && complexityResult == nil {
 					unknowns = append(unknowns, cel.AttributePattern("complexity_tier"))
+				}
+				if referencesTotalTokens && !totalTokensAvailable {
+					unknowns = append(unknowns, cel.AttributePattern("total_tokens"))
 				}
 
 				matched, err := evaluateCELExpression(program, variables, unknowns...)
@@ -491,12 +562,24 @@ func buildScopeChain(scope GovernanceScope) []ScopeLevel {
 	return append(chain, ScopeLevel{ScopeName: "global", ScopeID: ""})
 }
 
-// celOutcomeDependsOn reports whether the program's result is undecided with identifier
+// celOutcomeDependsOn reports whether the program's result is undecided with identifiers
 // marked unknown, so an expensive variable is only computed when the rule needs it
 // (e.g. model == "x" && complexity_tier == "SIMPLE" is already false for other models).
 // Evaluation errors report true, keeping the compute-then-evaluate path unchanged.
-func celOutcomeDependsOn(program cel.Program, variables map[string]any, identifier string) bool {
-	partial, err := cel.PartialVars(variables, cel.AttributePattern(identifier))
+func celOutcomeDependsOn(program cel.Program, variables map[string]any, identifiers ...string) bool {
+	if len(identifiers) == 0 {
+		return false
+	}
+	patterns := make([]*cel.AttributePatternType, 0, len(identifiers))
+	for _, identifier := range identifiers {
+		if identifier != "" {
+			patterns = append(patterns, cel.AttributePattern(identifier))
+		}
+	}
+	if len(patterns) == 0 {
+		return false
+	}
+	partial, err := cel.PartialVars(variables, patterns...)
 	if err != nil {
 		return true
 	}
@@ -602,10 +685,13 @@ func extractRoutingVariables(ctx *EvaluationContext) (map[string]interface{}, er
 		variables["request"] = 0.0
 	}
 
-	// Placeholder only: EvaluateRoutingRules fills this lazily when a rule
-	// actually references complexity_tier. If complexity is unavailable, it is
-	// evaluated as a CEL unknown so negative predicates do not accidentally match.
+	// Placeholder only: EvaluateRoutingRules fills these lazily when a rule
+	// actually references them. If complexity_tier or total_tokens is unavailable,
+	// it is evaluated as a CEL unknown so negative predicates do not accidentally match.
 	variables["complexity_tier"] = ""
+	variables["effort"] = ""
+	variables["total_tokens"] = int64(0)
+	variables["last_user_message"] = ""
 
 	return variables, nil
 }
@@ -751,5 +837,11 @@ func createCELEnvironment() (*cel.Env, error) {
 		// Complexity tier. When analysis is unavailable, evaluation marks this
 		// variable as CEL unknown so complexity-dependent predicates do not match.
 		cel.Variable("complexity_tier", cel.StringType),
+
+		// Lazy request-derived variables. Populated on demand only when an active
+		// rule depends on them.
+		cel.Variable("effort", cel.StringType),
+		cel.Variable("total_tokens", cel.IntType),
+		cel.Variable("last_user_message", cel.StringType),
 	)
 }

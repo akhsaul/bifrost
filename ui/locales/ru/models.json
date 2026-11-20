@@ -2558,7 +2558,10 @@
 				"request": "Запросы (%)",
 				"budgetUsed": "Использовано бюджета (%)",
 				"complexityTier": "Уровень сложности",
-				"queryParameter": "Параметр запроса"
+				"queryParameter": "Параметр запроса",
+				"effort": "Reasoning Effort",
+				"totalTokens": "Total Tokens",
+				"lastUserMessage": "Last User Message"
 			},
 			"placeholders": {
 				"model": "напр., gpt-4, claude-3-sonnet",
@@ -2567,18 +2570,33 @@
 				"percentExample80": "напр., 80",
 				"percentExample50": "напр., 50",
 				"complexityTier": "Выберите уровень сложности",
-				"queryParameter": "напр., api_key, user_id"
+				"queryParameter": "напр., api_key, user_id",
+				"effort": "Select reasoning effort",
+				"totalTokens": "e.g., 4000",
+				"lastUserMessage": "e.g., git commit"
 			},
 			"descriptions": {
 				"requestType": "Фильтрация правил по типу API-запроса (чат, текст, эмбеддинги, изображения, аудио и т. д.). Потоковые и непотоковые запросы — разные типы: выберите оба, чтобы охватить все запросы одного вида.",
 				"tokensUsed": "Проверка использования токенов в процентах. Сверяется с максимумом из конфигураций модели и провайдера.",
 				"request": "Проверка использования запросов в процентах. Сверяется с максимумом из конфигураций модели и провайдера.",
-				"budgetUsed": "Проверка использования бюджета в процентах. Сверяется с максимумом из конфигураций модели и провайдера."
+				"budgetUsed": "Проверка использования бюджета в процентах. Сверяется с максимумом из конфигураций модели и провайдера.",
+				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "Провайдеры не настроены",
 			"providerLevel": "(уровень провайдера)",
 			"scopeProvider": "{{provider}} (провайдер)",
-			"scopeModel": "{{model}} (модель)"
+			"scopeModel": "{{model}} (модель)",
+			"efforts": {
+				"none": "None",
+				"minimal": "Minimal",
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"xhigh": "XHigh",
+				"max": "Max"
+			}
 		},
 		"treeTargetCount_few": "{{count}} цели",
 		"treeTargetCount_many": "{{count}} целей",

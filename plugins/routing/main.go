@@ -19,6 +19,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/maximhq/bifrost/framework/vectorstore"
 	"github.com/maximhq/bifrost/plugins/routing/complexity"
 	"github.com/maximhq/bifrost/plugins/routing/rules"
@@ -78,6 +79,7 @@ type RoutingPlugin struct {
 	llmClassifier      *complexity.LLMClassifier
 	sessionStore       *complexitySessionStore
 	turnTierStore      *complexityTurnTierStore
+	tokenStore         *sessionTokenStore
 	sessionEnabled     atomic.Bool
 	// capture samples classified requests' vectors for phrase suggestions;
 	// see complexitycapture.go.
@@ -134,7 +136,9 @@ type RoutingPlugin struct {
 	// classification text is forwarded as it always was.
 	guardrailEvaluator atomic.Pointer[schemas.GuardrailTextEvaluator]
 
-	decisionRequestExecutor atomic.Pointer[DecisionRequestExecutor]
+	decisionRequestExecutor    atomic.Pointer[DecisionRequestExecutor]
+	countTokensRequestExecutor atomic.Pointer[CountTokensRequestExecutor]
+	modelCatalog               atomic.Pointer[modelcatalog.ModelCatalog]
 }
 
 // Init initializes and returns a routing plugin instance.
@@ -201,6 +205,7 @@ func InitFromStore(
 	if config != nil && config.KVStore != nil {
 		plugin.sessionStore = newComplexitySessionStore(config.KVStore, complexitySessionInactivityTTL)
 		plugin.turnTierStore = &complexityTurnTierStore{store: config.KVStore}
+		plugin.tokenStore = &sessionTokenStore{store: config.KVStore}
 		// Peers sharing a vector store otherwise embed the same phrases against
 		// the same namespace at the same time, because a configuration change
 		// reaches every node at once and the marker that would let a late node
@@ -635,6 +640,15 @@ func (p *RoutingPlugin) applyRoutingRules(ctx *schemas.BifrostContext, req *sche
 		AdaptiveTargetSelector:      adaptiveTargetSelector,
 		GroupAdaptiveTargetSelector: groupAdaptiveTargetSelector,
 		ComputeComplexity:           computeComplexity,
+		ComputeEffort: func() string {
+			return extractRequestEffort(req)
+		},
+		ComputeLastUserMessage: func() string {
+			return extractLastUserMessage(req)
+		},
+		ComputeTotalTokens: func(evalProvider schemas.ModelProvider, evalModel string) (int64, bool) {
+			return p.computeTotalTokens(ctx, req, evalProvider, evalModel)
+		},
 	}
 
 	p.logger.Debug("[Routing] Built routing context: provider=%s, model=%s, requestType=%s, vk=%s",
@@ -704,6 +718,7 @@ func (p *RoutingPlugin) PostLLMHook(ctx *schemas.BifrostContext, resp *schemas.B
 		}
 		if bifrostErr == nil && final {
 			p.persistComplexityTurnTier(ctx)
+			p.persistSessionTotalTokens(ctx, resp)
 		}
 	}
 	return resp, bifrostErr, nil
