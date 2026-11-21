@@ -669,7 +669,6 @@ func (provider *KiroProvider) doChatCompletionStream(
 					if evt.StopReason != "" {
 						mapped := mapKiroStopReason(evt.StopReason)
 						finishReason = &mapped
-						updateDimensions("kiro_stop_reason", evt.StopReason)
 					}
 					if evt.TokenUsage != nil {
 						promptTokens := evt.TokenUsage.UncachedInputTokens + evt.TokenUsage.CacheReadInputTokens + evt.TokenUsage.CacheWriteInputTokens

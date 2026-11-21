@@ -2168,9 +2168,7 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 
 	// Capture configured logging headers and x-bf-lh-* headers into metadata first
 	initialData.Metadata = mergeVirtualKeyMetadata(mergeRealtimeMetadata(p.captureLoggingHeaders(ctx), ctx), ctx)
-	if req.PassthroughRequest != nil {
-		initialData.Metadata = p.attachProxyHeaders(initialData.Metadata, ctx)
-	}
+	initialData.Metadata = p.attachProxyHeaders(initialData.Metadata, ctx)
 
 	// System entries are set after so they take precedence over dynamic header values
 	if isAsync, ok := ctx.Value(schemas.BifrostIsAsyncRequest).(bool); ok && isAsync {
@@ -2402,9 +2400,7 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			}
 			entry.ClientIP = optionalString(p.clientIPFromContext(ctx))
 			entry.MetadataParsed = mergeVirtualKeyMetadata(mergeLoadBalancerMetadata(mergeRealtimeMetadata(p.captureLoggingHeaders(ctx), ctx), ctx), ctx)
-			if requestType == schemas.PassthroughRequest || requestType == schemas.PassthroughStreamRequest {
-				entry.MetadataParsed = p.attachProxyHeaders(entry.MetadataParsed, ctx)
-			}
+			entry.MetadataParsed = p.attachProxyHeaders(entry.MetadataParsed, ctx)
 			if isAsync, ok := ctx.Value(schemas.BifrostIsAsyncRequest).(bool); ok && isAsync {
 				if entry.MetadataParsed == nil {
 					entry.MetadataParsed = make(map[string]interface{})

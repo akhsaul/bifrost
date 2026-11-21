@@ -48,7 +48,7 @@ import {
 	Status,
 } from "@/lib/constants/logs";
 import { getLogRoutingPanel } from "@/lib/registries/logs";
-import { useGetLogsQuery, useGetProvidersQuery, useGetUserAgentMappingsQuery } from "@/lib/store";
+import { useGetLogsQuery, useGetProvidersQuery, useGetUserAgentMappingsQuery, useLazyGetLogRevealMappingQuery } from "@/lib/store";
 import { COMPLEXITY_MECHANISM_LABELS } from "@/lib/types/complexityRouter";
 import {
 	BatchRequestCounts,
@@ -57,6 +57,7 @@ import {
 	LLMUsage,
 	LogEntry,
 	OutputCostDetails,
+	RedactionMapping,
 	ResponsesMessage,
 } from "@/lib/types/logs";
 import { cn } from "@/lib/utils";
@@ -69,7 +70,7 @@ import {
 	guardrailMatchActionHint,
 } from "@/lib/utils/guardrailMatchAction";
 import { formatCompactNumber } from "@/lib/utils/numbers";
-import { applyRedactionMapping, applyRedactionMappingToValue, hasRedactionMappingEntries } from "@/lib/utils/redaction";
+import { applyRedactionMapping, applyRedactionMappingToValue, hasRedactionMappingEntries, mergeRedactionMappings } from "@/lib/utils/redaction";
 import { isJson } from "@/lib/utils/validation";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import "@enterprise/lib/registrations/logs";
@@ -111,6 +112,7 @@ import {
 	isPassthroughLog,
 	passthroughLogParams,
 	showsPassthroughTag,
+	splitLogMetadataAndClientHeaders,
 } from "./logDetailView.utils";
 import LiveSessionView from "../views/liveSessionView";
 import {
@@ -722,15 +724,20 @@ export function LogDetailView({
 		errorMessage: t("logs.detail.copyRequestBodyFailed"),
 	});
 	const [showRevealedValues, setShowRevealedValues] = useState(false);
-	const revealMapping = log?.redaction_mapping;
-	const revealAvailable = canReveal && hasRedactionMappingEntries(revealMapping);
+	const [fetchedMapping, setFetchedMapping] = useState<RedactionMapping | undefined>(undefined);
+	const [triggerGetRevealMapping, { isFetching: isFetchingReveal }] = useLazyGetLogRevealMappingQuery();
+
+	const revealMapping = fetchedMapping || log?.redaction_mapping;
+	const revealAvailable = canReveal && Boolean(log?.has_redaction_mapping || hasRedactionMappingEntries(revealMapping));
 	const revealEnabled = revealAvailable && showRevealedValues;
-	const activeInputRevealMapping = revealEnabled ? revealMapping?.input : undefined;
-	const activeOutputRevealMapping = revealEnabled ? revealMapping?.output : undefined;
+	const mixedRevealMapping = revealEnabled ? mergeRedactionMappings(revealMapping) : undefined;
+	const activeInputRevealMapping = mixedRevealMapping ?? (revealEnabled ? revealMapping?.input : undefined);
+	const activeOutputRevealMapping = mixedRevealMapping ?? (revealEnabled ? revealMapping?.output : undefined);
 
 	useEffect(() => {
 		setShowRevealedValues(false);
-	}, [log?.id, revealAvailable]);
+		setFetchedMapping(undefined);
+	}, [log?.id]);
 
 	const allRoles = MESSAGE_ROLES;
 	// Kept in localStorage so a filter such as "reasoning only" survives reloads and new sessions.
@@ -748,8 +755,25 @@ export function LogDetailView({
 	const tabParam = embedded ? localTabParam : urlTabParam;
 	const setTabParam = embedded ? setLocalTabParam : setUrlTabParam;
 
-	const handleToggleReveal = (checked: boolean) => {
-		setShowRevealedValues(checked && revealAvailable);
+	const handleToggleReveal = async (checked: boolean) => {
+		if (!revealAvailable) return;
+		if (checked) {
+			if (!revealMapping && log?.id) {
+				try {
+					const res = await triggerGetRevealMapping(log.id).unwrap();
+					const mapping: RedactionMapping = res.redaction_mapping ?? { input: res.input, output: res.output };
+					setFetchedMapping(mapping);
+					setShowRevealedValues(true);
+				} catch (err) {
+					console.error("Failed to fetch reveal mapping", err);
+					toast.error("Failed to fetch secret values");
+				}
+			} else {
+				setShowRevealedValues(true);
+			}
+		} else {
+			setShowRevealedValues(false);
+		}
 	};
 
 	if (!log) return null;
@@ -1949,7 +1973,7 @@ export function LogDetailView({
 										.map(([key, value]) => <LogEntryDetailsView key={key} className="w-full" label={key} value={value} />)}
 							</div>
 						</div>
-						{log.status === "success" && !isContainer && !isPassthrough && (
+						{log.status === "success" && !isContainer && (!isPassthrough || (log.token_usage?.total_tokens ?? 0) > 0) && (
 							<>
 								<DottedSeparator />
 								<div className="space-y-4">
@@ -2584,28 +2608,60 @@ export function LogDetailView({
 							</>
 						)}
 						{!isContainer &&
-							!isPassthrough &&
 							log.metadata &&
-							Object.keys(log.metadata).some((k) => isShownMetadataKey(k, isRealtimeTurn)) && (
-								<>
-									<DottedSeparator />
-									<div className="space-y-4">
-										<BlockHeader title={t("mcpLogs.detail.metadata")} />
-										<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
-											{Object.entries(log.metadata)
-												.filter(([key]) => isShownMetadataKey(key, isRealtimeTurn))
-												.map(([key, value]) => (
-													<LogEntryDetailsView
-														key={key}
-														className="w-full"
-														label={key}
-														value={value == null ? "-" : typeof value === "object" ? JSON.stringify(value) : String(value)}
-													/>
-												))}
-										</div>
-									</div>
-								</>
-							)}
+							(() => {
+								const { metadataEntries, clientHeaders } = splitLogMetadataAndClientHeaders(log.metadata, isRealtimeTurn);
+								const outgoing = log.metadata?.outgoing_bifrost as { headers?: Record<string, string> } | undefined;
+								const outgoingHeaders = outgoing?.headers;
+								return (
+									<>
+										{metadataEntries.length > 0 && (
+											<>
+												<DottedSeparator />
+												<div className="space-y-4">
+													<BlockHeader title={t("mcpLogs.detail.metadata")} />
+													<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
+														{metadataEntries.map(([key, value]) => (
+															<LogEntryDetailsView
+																key={key}
+																className="w-full"
+																label={key}
+																value={value == null ? "-" : typeof value === "object" ? JSON.stringify(value) : String(value)}
+															/>
+														))}
+													</div>
+												</div>
+											</>
+										)}
+										{clientHeaders.length > 0 && (
+											<>
+												<DottedSeparator />
+												<div className="space-y-4">
+													<BlockHeader title={isPassthrough ? "PROXY HEADERS (INCOMING)" : "CLIENT HEADERS"} />
+													<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
+														{clientHeaders.map(([key, value]) => (
+															<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
+														))}
+													</div>
+												</div>
+											</>
+										)}
+										{outgoingHeaders && Object.keys(outgoingHeaders).length > 0 && (
+											<>
+												<DottedSeparator />
+												<div className="space-y-4">
+													<BlockHeader title={isPassthrough ? "PROXY HEADERS (OUTGOING)" : "OUTGOING BIFROST"} />
+													<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
+														{Object.entries(outgoingHeaders).map(([key, value]) => (
+															<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
+														))}
+													</div>
+												</div>
+											</>
+										)}
+									</>
+								);
+							})()}
 					</div>
 				</details>
 				<Tabs key={log.id} value={activeTab} onValueChange={setTabParam} className="gap-2">
@@ -3041,7 +3097,11 @@ export function LogDetailView({
 																<CollapsibleCode text={text} preview={3} lang={role === "system" ? "xml" : undefined} />
 															)
 														) : (
-															<LogChatMessageView message={message} audioFormat={audioFormat} />
+															<LogChatMessageView
+																message={message}
+																audioFormat={audioFormat}
+																redactionMapping={activeInputRevealMapping}
+															/>
 														)}
 														{text &&
 															Array.isArray(message.content) &&
@@ -3149,30 +3209,45 @@ export function LogDetailView({
 																	)}
 																</div>
 															) : text ? (
-																isJson(text) ? (
-																	<CodeEditor
-																		wrap
-																		code={(() => {
-																			try {
-																				return JSON.stringify(JSON.parse(text), null, 2);
-																			} catch {
-																				return text;
-																			}
-																		})()}
-																		lang="json"
-																		readonly
-																		autoResize
-																		options={{
-																			collapsibleBlocks: true,
-																			showIndentLines: false,
-																			disableHover: true,
-																		}}
-																	/>
-																) : (
-																	<CollapsibleCode text={text} preview={3} mono={false} />
-																)
+																<>
+																	{isJson(text) ? (
+																		<CodeEditor
+																			wrap
+																			code={(() => {
+																				try {
+																					return JSON.stringify(JSON.parse(text), null, 2);
+																				} catch {
+																					return text;
+																				}
+																			})()}
+																			lang="json"
+																			readonly
+																			autoResize
+																			options={{
+																				collapsibleBlocks: true,
+																				showIndentLines: false,
+																				disableHover: true,
+																			}}
+																		/>
+																	) : (
+																		<CollapsibleCode text={text} preview={3} mono={false} />
+																	)}
+																	{log.output_message.tool_calls && log.output_message.tool_calls.length > 0 && (
+																		<div className="mt-2">
+																			<LogChatMessageView
+																				message={{ role: "assistant", content: "", tool_calls: log.output_message.tool_calls }}
+																				audioFormat={audioFormat}
+																				redactionMapping={activeOutputRevealMapping}
+																			/>
+																		</div>
+																	)}
+																</>
 															) : (
-																<LogChatMessageView message={log.output_message} audioFormat={audioFormat} />
+																<LogChatMessageView
+																	message={log.output_message}
+																	audioFormat={audioFormat}
+																	redactionMapping={activeOutputRevealMapping}
+																/>
 															)}
 														</MessageRow>
 													) : null}
@@ -3461,6 +3536,21 @@ export function LogDetailView({
 					</TabsContent>
 
 					<TabsContent value="raw" className="space-y-3">
+						{revealAvailable && (
+							<div className="flex items-center justify-end gap-2 pb-1">
+								{isFetchingReveal && <Loader2 className="text-muted-foreground h-3 w-3 animate-spin" />}
+								<label htmlFor="logdetails-reveal-toggle" className="text-muted-foreground text-[11px] font-medium">
+									{t("mcpLogs.showOriginal")}
+								</label>
+								<Switch
+									id="logdetails-reveal-toggle"
+									checked={revealEnabled}
+									onCheckedChange={handleToggleReveal}
+									disabled={isFetchingReveal}
+									data-testid="logdetails-reveal-toggle"
+								/>
+							</div>
+						)}
 						{isParsedPassthrough && passthroughRequestBody && (
 							<PassthroughBodyBox
 								title={passthroughRequestTitle}

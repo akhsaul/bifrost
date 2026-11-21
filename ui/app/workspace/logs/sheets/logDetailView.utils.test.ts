@@ -19,6 +19,7 @@ import {
 	parseRoutingDecisionLine,
 	pickNextSessionLog,
 	resolveRawJsonNoticeState,
+	splitLogMetadataAndClientHeaders,
 } from "./logDetailView.utils";
 
 const base = {
@@ -316,8 +317,11 @@ describe("isShownMetadataKey", () => {
 		expect(isShownMetadataKey("team", true)).toBe(true);
 	});
 
-	it("hides the async marker", () => {
+	it("hides the async marker, outgoing_bifrost, proxy_headers, and kiro_stop_reason", () => {
 		expect(isShownMetadataKey("isAsyncRequest", false)).toBe(false);
+		expect(isShownMetadataKey("outgoing_bifrost", false)).toBe(false);
+		expect(isShownMetadataKey("proxy_headers", false)).toBe(false);
+		expect(isShownMetadataKey("kiro_stop_reason", false)).toBe(false);
 	});
 
 	it("hides a realtime turn's own keys only on a realtime turn, which shows them in its header", () => {
@@ -473,5 +477,64 @@ describe("formatGuardrailUsageUnits", () => {
 
 	it("is empty for no units", () => {
 		expect(formatGuardrailUsageUnits({})).toBe("");
+	});
+});
+
+describe("splitLogMetadataAndClientHeaders", () => {
+	it("separates metadata, proxy_headers, and outgoing_bifrost without duplicating client headers", () => {
+		const { metadataEntries, clientHeaders } = splitLogMetadataAndClientHeaders(
+			{
+				"accept-encoding": "gzip",
+				host: "127.0.0.1:2972",
+				"user-agent": "antigravity/cli",
+				"x-request-id": "req-1",
+				"kiro_credits_usage": "0.0006",
+				"kiro_stop_reason": "END_TURN",
+				tenant: "acme",
+				proxy_headers: {
+					"accept-encoding": "gzip",
+					host: "127.0.0.1:2972",
+					"user-agent": "antigravity/cli",
+				},
+				outgoing_bifrost: {
+					headers: {
+						"Content-Type": "application/json",
+					},
+				},
+			},
+			false,
+		);
+
+		expect(metadataEntries).toEqual([
+			["kiro_credits_usage", "0.0006"],
+			["tenant", "acme"],
+		]);
+		expect(clientHeaders).toEqual([
+			["accept-encoding", "gzip"],
+			["host", "127.0.0.1:2972"],
+			["user-agent", "antigravity/cli"],
+			["x-request-id", "req-1"],
+		]);
+	});
+
+	it("extracts legacy client headers from top-level metadata when proxy_headers is absent", () => {
+		const { metadataEntries, clientHeaders } = splitLogMetadataAndClientHeaders(
+			{
+				accept: "application/json",
+				"content-type": "application/json",
+				"user-agent": "OpenAI/Python 3.57.0",
+				"x-stainless-lang": "python",
+				"kiro_context_usage_(%)": "0.22",
+			},
+			false,
+		);
+
+		expect(metadataEntries).toEqual([["kiro_context_usage_(%)", "0.22"]]);
+		expect(clientHeaders).toEqual([
+			["accept", "application/json"],
+			["content-type", "application/json"],
+			["user-agent", "OpenAI/Python 3.57.0"],
+			["x-stainless-lang", "python"],
+		]);
 	});
 });

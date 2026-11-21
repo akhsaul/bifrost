@@ -57,8 +57,107 @@ const REALTIME_HEADER_METADATA_KEYS = new Set([
  */
 export function isShownMetadataKey(key: string, isRealtimeTurn: boolean): boolean {
 	if (key === "isAsyncRequest") return false;
+	if (key === "outgoing_bifrost") return false;
+	if (key === "proxy_headers") return false;
+	if (key === "kiro_stop_reason") return false;
 	if (isReservedMetadataKey(key)) return false;
 	return !(isRealtimeTurn && REALTIME_HEADER_METADATA_KEYS.has(key));
+}
+
+const LEGACY_CLIENT_HEADER_KEYS = new Set([
+	"accept",
+	"accept-charset",
+	"accept-encoding",
+	"accept-language",
+	"authorization",
+	"cache-control",
+	"connection",
+	"content-encoding",
+	"content-length",
+	"content-type",
+	"cookie",
+	"dnt",
+	"forwarded",
+	"host",
+	"keep-alive",
+	"origin",
+	"pragma",
+	"priority",
+	"proxy-authorization",
+	"referer",
+	"te",
+	"trailer",
+	"transfer-encoding",
+	"upgrade",
+	"upgrade-insecure-requests",
+	"user-agent",
+	"via",
+]);
+
+export function isClientHttpHeaderKey(key: string, proxyHeaders?: Record<string, string>): boolean {
+	const lower = key.toLowerCase();
+	if (proxyHeaders && Object.keys(proxyHeaders).some((k) => k.toLowerCase() === lower)) {
+		return true;
+	}
+	if (LEGACY_CLIENT_HEADER_KEYS.has(lower)) return true;
+	return (
+		lower.startsWith("sec-") ||
+		lower.startsWith("x-request-") ||
+		lower.startsWith("x-bifrost-") ||
+		lower.startsWith("x-forwarded-") ||
+		lower.startsWith("x-real-ip") ||
+		lower.startsWith("x-stainless-") ||
+		lower.startsWith("x-amzn-") ||
+		lower.startsWith("x-amz-") ||
+		lower.startsWith("x-goog-") ||
+		lower.startsWith("anthropic-") ||
+		lower.startsWith("openai-") ||
+		lower.startsWith("cf-")
+	);
+}
+
+export function splitLogMetadataAndClientHeaders(
+	metadata: Record<string, any> | undefined,
+	isRealtimeTurn: boolean,
+): {
+	metadataEntries: Array<[string, any]>;
+	clientHeaders: Array<[string, string]>;
+} {
+	if (!metadata) {
+		return { metadataEntries: [], clientHeaders: [] };
+	}
+
+	const rawProxyHeaders = metadata.proxy_headers;
+	const proxyHeaders =
+		rawProxyHeaders && typeof rawProxyHeaders === "object" && !Array.isArray(rawProxyHeaders)
+			? (rawProxyHeaders as Record<string, string>)
+			: undefined;
+
+	const clientHeaderMap = new Map<string, string>();
+	if (proxyHeaders) {
+		for (const [k, v] of Object.entries(proxyHeaders)) {
+			if (v != null) clientHeaderMap.set(k, String(v));
+		}
+	}
+
+	const metadataEntries: Array<[string, any]> = [];
+	for (const [key, value] of Object.entries(metadata)) {
+		if (!isShownMetadataKey(key, isRealtimeTurn)) continue;
+		if (isClientHttpHeaderKey(key, proxyHeaders)) {
+			const lower = key.toLowerCase();
+			const alreadyRecorded = Array.from(clientHeaderMap.keys()).some((existing) => existing.toLowerCase() === lower);
+			if (!alreadyRecorded && value != null) {
+				clientHeaderMap.set(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+			}
+			continue;
+		}
+		metadataEntries.push([key, value]);
+	}
+
+	return {
+		metadataEntries,
+		clientHeaders: Array.from(clientHeaderMap.entries()),
+	};
 }
 
 export interface RoutingDecisionLine {
