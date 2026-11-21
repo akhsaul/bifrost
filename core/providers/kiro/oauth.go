@@ -98,21 +98,36 @@ func StartOAuthFlow(
 	challenge := computeCodeChallengeS256(verifier)
 
 	var listener net.Listener
-	redirectURI := strings.TrimSpace(customRedirectURI)
-	if redirectURI == "" {
-		if l, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+	var port int
+	customURI := strings.TrimSpace(customRedirectURI)
+	if customURI == "" {
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", defaultRedirectPort)); err == nil {
 			listener = l
-			port := l.Addr().(*net.TCPAddr).Port
-			redirectURI = "http://localhost:" + strconv.Itoa(port) + oauthCallbackPath
+			port = defaultRedirectPort
+		} else if l, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+			listener = l
+			port = l.Addr().(*net.TCPAddr).Port
 		} else {
-			redirectURI = "http://localhost:" + strconv.Itoa(defaultRedirectPort) + oauthCallbackPath
+			port = defaultRedirectPort
 		}
+	}
+
+	var baseOrigin string
+	var callbackURI string
+	if customURI != "" {
+		trimmed := strings.TrimRight(customURI, "/")
+		baseOrigin = strings.TrimSuffix(trimmed, oauthCallbackPath)
+		baseOrigin = strings.TrimRight(baseOrigin, "/")
+		callbackURI = baseOrigin + oauthCallbackPath
+	} else {
+		baseOrigin = "http://localhost:" + strconv.Itoa(port)
+		callbackURI = baseOrigin + oauthCallbackPath
 	}
 
 	session := &kiroOAuthSession{
 		state:        state,
 		codeVerifier: verifier,
-		redirectURI:  redirectURI,
+		redirectURI:  callbackURI,
 		authBaseURL:  authBase,
 		mgmtBaseURL:  mgmtBase,
 		createdAt:    time.Now(),
@@ -125,17 +140,20 @@ func StartOAuthFlow(
 		go serveKiroOAuthCallback(session)
 	}
 
+	// Kiro portal (app.kiro.dev/signin) appends "/oauth/callback?login_option=<option>"
+	// to redirect_uri. We must pass only the base loopback origin to prevent duplicate
+	// "/oauth/callback/oauth/callback" path mismatch in Amazon Cognito.
 	authURL := portalBase + "/signin?state=" + url.QueryEscape(state) +
 		"&code_challenge=" + url.QueryEscape(challenge) +
 		"&code_challenge_method=S256" +
-		"&redirect_uri=" + url.QueryEscape(redirectURI) +
+		"&redirect_uri=" + url.QueryEscape(baseOrigin) +
 		"&redirect_from=kirocli"
 
 	return &KiroOAuthChallenge{
 		State:        state,
 		AuthURL:      authURL,
 		CodeVerifier: verifier,
-		RedirectURI:  redirectURI,
+		RedirectURI:  callbackURI,
 		ExpiresIn:    int(oauthSessionTTL.Seconds()),
 	}, nil
 }
@@ -358,6 +376,8 @@ func ExchangeOAuthCode(
 	}
 	if strings.TrimSpace(redirectURI) == "" {
 		redirectURI = "http://localhost:" + strconv.Itoa(defaultRedirectPort) + oauthCallbackPath
+	} else if !strings.Contains(redirectURI, oauthCallbackPath) {
+		redirectURI = strings.TrimRight(redirectURI, "/") + oauthCallbackPath
 	}
 
 	// Kiro /oauth/token expects redirect_uri to include ?login_option=<github|google>.
@@ -529,14 +549,14 @@ func FetchUsageLimits(
 	payload := KiroGetUsageLimitsRequest{
 		ProfileARN:      profileARN,
 		Origin:          DefaultOrigin,
-		IsEmailRequired: false,
+		IsEmailRequired: true,
 	}
 	body, err := sonic.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 
-	reqURL := mgmtBase + "/?profileArn=" + url.QueryEscape(profileARN) + "&origin=" + DefaultOrigin + "&isEmailRequired=false"
+	reqURL := mgmtBase + "/?profileArn=" + url.QueryEscape(profileARN) + "&origin=" + DefaultOrigin + "&isEmailRequired=true"
 	req := fasthttp.AcquireRequest()
 	resp := fasthttp.AcquireResponse()
 	defer fasthttp.ReleaseRequest(req)

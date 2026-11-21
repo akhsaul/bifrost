@@ -81,6 +81,7 @@ func TestStartOAuthFlowAndPollCallback(t *testing.T) {
 
 	mgmtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" && r.Header.Get("X-Amz-Target") == TargetGetUsageLimits {
+			assert.Equal(t, "true", r.URL.Query().Get("isEmailRequired"))
 			assert.Equal(t, "Bearer aoa-access-1", r.Header.Get("Authorization"))
 			w.Header().Set("Content-Type", "application/json")
 			_ = sonic.ConfigDefault.NewEncoder(w).Encode(KiroGetUsageLimitsResponse{
@@ -104,8 +105,19 @@ func TestStartOAuthFlowAndPollCallback(t *testing.T) {
 	assert.Contains(t, challenge.AuthURL, "code_challenge_method=S256")
 	assert.Contains(t, challenge.AuthURL, "redirect_from=kirocli")
 	assert.Contains(t, challenge.RedirectURI, "http://localhost:")
+	assert.True(t, strings.HasSuffix(challenge.RedirectURI, oauthCallbackPath))
+	// Ensure the portal redirect_uri parameter has NO /oauth/callback to avoid Cognito duplicate path mismatch.
+	assert.NotContains(t, challenge.AuthURL, "oauth%2Fcallback")
+	assert.NotContains(t, challenge.AuthURL, "oauth/callback")
 
-	// Simulate browser redirect back to the ephemeral loopback listener.
+	// Verify custom redirect URI handling strips callback from portal AuthURL and retains it on RedirectURI.
+	customChallenge, customErr := StartOAuthFlow(context.Background(), "", authSrv.URL, mgmtSrv.URL, "http://localhost:9999/oauth/callback")
+	require.Nil(t, customErr)
+	require.NotNil(t, customChallenge)
+	assert.Contains(t, customChallenge.AuthURL, "redirect_uri=http%3A%2F%2Flocalhost%3A9999&")
+	assert.Equal(t, "http://localhost:9999/oauth/callback", customChallenge.RedirectURI)
+
+	// Simulate browser redirect back to the loopback listener.
 	cbURL := challenge.RedirectURI + "?code=auth-code-123&state=" + url.QueryEscape(challenge.State) + "&login_option=github"
 	resp, err := http.Get(cbURL)
 	require.NoError(t, err)
@@ -248,13 +260,37 @@ func TestToKiroChatRequest(t *testing.T) {
 	kiroReq, err := ToKiroChatRequest(ctx, req, "arn:aws:codewhisperer:us-east-1:123:profile/p1")
 	require.NoError(t, err)
 	assert.Equal(t, "arn:aws:codewhisperer:us-east-1:123:profile/p1", kiroReq.ProfileARN)
-	require.Len(t, kiroReq.ConversationState.History, 2)
+	// Approach B synthetic turn: history has synthetic user (0), synthetic assistant (1),
+	// followed by user "Check weather in Jakarta" (2), and assistant tool call (3).
+	require.Len(t, kiroReq.ConversationState.History, 4)
 	require.NotNil(t, kiroReq.ConversationState.History[0].UserInputMessage)
-	assert.Contains(t, kiroReq.ConversationState.History[0].UserInputMessage.Content, "Be concise.")
-	assert.Contains(t, kiroReq.ConversationState.History[0].UserInputMessage.Content, "Check weather in Jakarta")
+	assert.Equal(t, "Be concise.", kiroReq.ConversationState.History[0].UserInputMessage.Content)
 	require.NotNil(t, kiroReq.ConversationState.History[1].AssistantResponseMessage)
-	require.Len(t, kiroReq.ConversationState.History[1].AssistantResponseMessage.ToolUses, 1)
-	assert.Equal(t, "get_weather", kiroReq.ConversationState.History[1].AssistantResponseMessage.ToolUses[0].Name)
+	assert.Equal(t, DefaultSyntheticAssistantResponse, kiroReq.ConversationState.History[1].AssistantResponseMessage.Content)
+
+	require.NotNil(t, kiroReq.ConversationState.History[2].UserInputMessage)
+	assert.Equal(t, "Check weather in Jakarta", kiroReq.ConversationState.History[2].UserInputMessage.Content)
+	require.NotNil(t, kiroReq.ConversationState.History[3].AssistantResponseMessage)
+	require.Len(t, kiroReq.ConversationState.History[3].AssistantResponseMessage.ToolUses, 1)
+	assert.Equal(t, "get_weather", kiroReq.ConversationState.History[3].AssistantResponseMessage.ToolUses[0].Name)
+
+	// Test default system prompt when client sends no system prompt
+	reqNoSystem := &schemas.BifrostChatRequest{
+		Provider: schemas.Kiro,
+		Model:    "claude-sonnet-4.5",
+		Input: []schemas.ChatMessage{
+			{
+				Role:    schemas.ChatMessageRoleUser,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hello")},
+			},
+		},
+	}
+	kiroReqNoSys, err := ToKiroChatRequest(ctx, reqNoSystem, "")
+	require.NoError(t, err)
+	require.Len(t, kiroReqNoSys.ConversationState.History, 2)
+	assert.Equal(t, DefaultSystemPrompt, kiroReqNoSys.ConversationState.History[0].UserInputMessage.Content)
+	assert.Equal(t, DefaultSyntheticAssistantResponse, kiroReqNoSys.ConversationState.History[1].AssistantResponseMessage.Content)
+	assert.Equal(t, "Hello", kiroReqNoSys.ConversationState.CurrentMessage.UserInputMessage.Content)
 
 	// CurrentMessage should hold the pending tool result.
 	cur := kiroReq.ConversationState.CurrentMessage.UserInputMessage
@@ -382,8 +418,9 @@ func TestListModels(t *testing.T) {
 	require.NoError(t, err)
 
 	key := schemas.Key{
-		ID:    "key-models",
-		Value: *schemas.NewSecretVar("static-access-token"),
+		ID:     "key-models",
+		Value:  *schemas.NewSecretVar("static-access-token"),
+		Models: schemas.WhiteList{"*"},
 	}
 	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	res, bErr := provider.ListModels(ctx, []schemas.Key{key}, &schemas.BifrostListModelsRequest{Provider: schemas.Kiro})
@@ -391,6 +428,20 @@ func TestListModels(t *testing.T) {
 	require.NotNil(t, res)
 	require.Len(t, res.Data, 1)
 	assert.True(t, strings.HasSuffix(res.Data[0].ID, "claude-sonnet-4.5"))
+	require.Len(t, res.KeyStatuses, 1)
+	assert.Equal(t, "key-models", res.KeyStatuses[0].KeyID)
+	assert.Equal(t, schemas.KeyStatusSuccess, res.KeyStatuses[0].Status)
+	assert.Equal(t, schemas.Kiro, res.KeyStatuses[0].Provider)
+
+	// Test failure KeyStatuses reporting
+	badKey := schemas.Key{
+		ID: "bad-key",
+	}
+	_, badErr := provider.ListModels(ctx, []schemas.Key{badKey}, &schemas.BifrostListModelsRequest{Provider: schemas.Kiro})
+	require.NotNil(t, badErr)
+	require.Len(t, badErr.ExtraFields.KeyStatuses, 1)
+	assert.Equal(t, "bad-key", badErr.ExtraFields.KeyStatuses[0].KeyID)
+	assert.Equal(t, schemas.KeyStatusListModelsFailed, badErr.ExtraFields.KeyStatuses[0].Status)
 }
 
 func BenchmarkToKiroChatRequest(b *testing.B) {

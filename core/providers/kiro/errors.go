@@ -49,6 +49,11 @@ func ParseKiroError(resp *fasthttp.Response, requestType schemas.RequestType, mo
 		msg = fmt.Sprintf("%s: %s", errType, msg)
 	}
 
+	lower := strings.ToLower(errType + " " + msg)
+	if strings.Contains(lower, "accessdenied") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "invalid token") || strings.Contains(lower, "invalidtoken") || strings.Contains(lower, "expiredtoken") {
+		statusCode = http.StatusUnauthorized
+	}
+
 	bErr := &schemas.BifrostError{
 		IsBifrostError: false,
 		StatusCode:     schemas.Ptr(statusCode),

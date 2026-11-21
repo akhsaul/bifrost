@@ -135,7 +135,24 @@ func kiroCacheKey(key schemas.Key, refreshToken string) string {
 }
 
 func isUnauthorizedError(bErr *schemas.BifrostError) bool {
-	return bErr != nil && bErr.StatusCode != nil && (*bErr.StatusCode == fasthttp.StatusUnauthorized || *bErr.StatusCode == fasthttp.StatusForbidden)
+	if bErr == nil {
+		return false
+	}
+	if bErr.StatusCode != nil && (*bErr.StatusCode == fasthttp.StatusUnauthorized || *bErr.StatusCode == fasthttp.StatusForbidden) {
+		return true
+	}
+	if bErr.Error != nil {
+		msg := strings.ToLower(bErr.Error.Message)
+		errType := ""
+		if bErr.Error.Type != nil {
+			errType = strings.ToLower(*bErr.Error.Type)
+		}
+		combined := msg + " " + errType
+		if strings.Contains(combined, "accessdenied") || strings.Contains(combined, "invalid token") || strings.Contains(combined, "unauthorized") || strings.Contains(combined, "expiredtoken") {
+			return true
+		}
+	}
+	return false
 }
 
 // invalidateAccessToken evicts a cached OAuth access token after an upstream 401/403

@@ -621,7 +621,7 @@ func (a *Accumulator) processChatStreamingResponse(ctx *schemas.BifrostContext, 
 			}
 		}
 		// Extract token usage
-		if result.TextCompletionResponse.Usage != nil && result.TextCompletionResponse.Usage.TotalTokens > 0 {
+		if result.TextCompletionResponse.Usage != nil && (result.TextCompletionResponse.Usage.TotalTokens > 0 || result.TextCompletionResponse.Usage.PromptTokens > 0 || result.TextCompletionResponse.Usage.CompletionTokens > 0 || (result.TextCompletionResponse.Usage.Cost != nil && result.TextCompletionResponse.Usage.Cost.TotalCost > 0)) {
 			chunk.TokenUsage = result.TextCompletionResponse.Usage
 		}
 		chunk.ChunkIndex = result.TextCompletionResponse.ExtraFields.ChunkIndex
@@ -649,7 +649,7 @@ func (a *Accumulator) processChatStreamingResponse(ctx *schemas.BifrostContext, 
 			}
 		}
 		// Extract token usage
-		if result.ChatResponse.Usage != nil && result.ChatResponse.Usage.TotalTokens > 0 {
+		if result.ChatResponse.Usage != nil && (result.ChatResponse.Usage.TotalTokens > 0 || result.ChatResponse.Usage.PromptTokens > 0 || result.ChatResponse.Usage.CompletionTokens > 0 || (result.ChatResponse.Usage.Cost != nil && result.ChatResponse.Usage.Cost.TotalCost > 0)) {
 			chunk.TokenUsage = result.ChatResponse.Usage
 		}
 		if result.ChatResponse.ServiceTier != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,28 +202,32 @@ func ToKiroChatRequest(
 		}
 	}
 
-	// Prepend system instructions to the first user message in history (or currentMessage if history is empty).
-	if systemPrefix != "" {
-		attached := false
-		for i := range history {
-			if history[i].UserInputMessage != nil {
-				if history[i].UserInputMessage.Content != "" {
-					history[i].UserInputMessage.Content = systemPrefix + "\n\n" + history[i].UserInputMessage.Content
-				} else {
-					history[i].UserInputMessage.Content = systemPrefix
-				}
-				attached = true
-				break
-			}
-		}
-		if !attached {
-			if currentUserMsg.Content != "" {
-				currentUserMsg.Content = systemPrefix + "\n\n" + currentUserMsg.Content
-			} else {
-				currentUserMsg.Content = systemPrefix
-			}
-		}
+	// Approach B: Synthetic Turn for System Instructions.
+	// When client provides a system prompt, keep it as-is without modification.
+	// When client does not provide a system prompt, fallback to DefaultSystemPrompt.
+	// In both cases, prepend synthetic [userInputMessage, assistantResponseMessage] turns to history.
+	effectiveSystemPrompt := strings.TrimSpace(systemPrefix)
+	if effectiveSystemPrompt == "" {
+		effectiveSystemPrompt = DefaultSystemPrompt
+	} else {
+		effectiveSystemPrompt = systemPrefix
 	}
+
+	syntheticTurn := []KiroHistoryMessage{
+		{
+			UserInputMessage: &KiroUserInputMessage{
+				Content: effectiveSystemPrompt,
+				Origin:  DefaultOrigin,
+				ModelID: modelID,
+			},
+		},
+		{
+			AssistantResponseMessage: &KiroAssistantResponseMessage{
+				Content: DefaultSyntheticAssistantResponse,
+			},
+		},
+	}
+	history = append(syntheticTurn, history...)
 
 	if len(tools) > 0 {
 		if currentUserMsg.UserInputMessageContext == nil {
@@ -440,7 +445,8 @@ func (provider *KiroProvider) doChatCompletionStream(
 		return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostUpstreamConnectionError(schemas.ErrProviderDoRequest, doErr), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
-	ctx.SetValue(schemas.BifrostContextKeyProviderResponseHeaders, providerUtils.ExtractProviderResponseHeaders(resp))
+	respHeaders := providerUtils.ExtractProviderResponseHeaders(resp)
+	ctx.SetValue(schemas.BifrostContextKeyProviderResponseHeaders, respHeaders)
 
 	if resp.StatusCode() != fasthttp.StatusOK {
 		defer providerUtils.ReleaseStreamingResponse(ctx, resp)
@@ -488,6 +494,17 @@ func (provider *KiroProvider) doChatCompletionStream(
 		toolIndices := make(map[string]uint16)
 		var nextToolIndex uint16
 		sawToolUse := false
+		var rawPayloads []string
+
+		updateDimensions := func(key, val string) {
+			dims, _ := ctx.Value(schemas.BifrostContextKeyDimensions).(map[string]string)
+			newDims := make(map[string]string, len(dims)+1)
+			for k, v := range dims {
+				newDims[k] = v
+			}
+			newDims[key] = val
+			ctx.SetValue(schemas.BifrostContextKeyDimensions, newDims)
+		}
 
 		for {
 			if ctx.Err() != nil {
@@ -533,6 +550,9 @@ func (provider *KiroProvider) doChatCompletionStream(
 				if err := sonic.Unmarshal(msg.Payload, &initEvt); err == nil && strings.TrimSpace(initEvt.ConversationID) != "" {
 					streamID = initEvt.ConversationID
 				}
+				if sendBackRawResponse {
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+				}
 
 			case "assistantResponseEvent":
 				var evt KiroAssistantResponseEvent
@@ -550,8 +570,13 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
 				chunkResp.ExtraFields.ChunkIndex = chunkIndex
 				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+				if respHeaders != nil {
+					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
+				}
 				if sendBackRawResponse {
-					chunkResp.ExtraFields.RawResponse = string(msg.Payload)
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+					rawPayloads = nil
 				}
 				lastChunkTime = time.Now()
 				chunkIndex++
@@ -573,8 +598,13 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
 				chunkResp.ExtraFields.ChunkIndex = chunkIndex
 				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+				if respHeaders != nil {
+					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
+				}
 				if sendBackRawResponse {
-					chunkResp.ExtraFields.RawResponse = string(msg.Payload)
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+					rawPayloads = nil
 				}
 				lastChunkTime = time.Now()
 				chunkIndex++
@@ -621,8 +651,13 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
 				chunkResp.ExtraFields.ChunkIndex = chunkIndex
 				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+				if respHeaders != nil {
+					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
+				}
 				if sendBackRawResponse {
-					chunkResp.ExtraFields.RawResponse = string(msg.Payload)
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+					rawPayloads = nil
 				}
 				lastChunkTime = time.Now()
 				chunkIndex++
@@ -630,30 +665,60 @@ func (provider *KiroProvider) doChatCompletionStream(
 
 			case "metadataEvent", "messageMetadataEvent":
 				var evt KiroMetadataEvent
-				if err := sonic.Unmarshal(msg.Payload, &evt); err != nil {
-					continue
-				}
-				if evt.StopReason != "" {
-					mapped := mapKiroStopReason(evt.StopReason)
-					finishReason = &mapped
-				}
-				if evt.TokenUsage != nil {
-					promptTokens := evt.TokenUsage.UncachedInputTokens + evt.TokenUsage.CacheReadInputTokens + evt.TokenUsage.CacheWriteInputTokens
-					completionTokens := evt.TokenUsage.OutputTokens
-					totalTokens := evt.TokenUsage.TotalTokens
-					if totalTokens == 0 {
-						totalTokens = promptTokens + completionTokens
+				if err := sonic.Unmarshal(msg.Payload, &evt); err == nil {
+					if evt.StopReason != "" {
+						mapped := mapKiroStopReason(evt.StopReason)
+						finishReason = &mapped
+						updateDimensions("kiro_stop_reason", evt.StopReason)
 					}
-					trackedUsage.PromptTokens = promptTokens
-					trackedUsage.CompletionTokens = completionTokens
-					trackedUsage.TotalTokens = totalTokens
-					if evt.TokenUsage.CacheReadInputTokens > 0 || evt.TokenUsage.CacheWriteInputTokens > 0 {
-						trackedUsage.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
-							CachedReadTokens:  evt.TokenUsage.CacheReadInputTokens,
-							CachedWriteTokens: evt.TokenUsage.CacheWriteInputTokens,
+					if evt.TokenUsage != nil {
+						promptTokens := evt.TokenUsage.UncachedInputTokens + evt.TokenUsage.CacheReadInputTokens + evt.TokenUsage.CacheWriteInputTokens
+						completionTokens := evt.TokenUsage.OutputTokens
+						totalTokens := evt.TokenUsage.TotalTokens
+						if totalTokens == 0 {
+							totalTokens = promptTokens + completionTokens
 						}
+						trackedUsage.PromptTokens = promptTokens
+						trackedUsage.CompletionTokens = completionTokens
+						trackedUsage.TotalTokens = totalTokens
+						if evt.TokenUsage.CacheReadInputTokens > 0 || evt.TokenUsage.CacheWriteInputTokens > 0 {
+							trackedUsage.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
+								CachedReadTokens:  evt.TokenUsage.CacheReadInputTokens,
+								CachedWriteTokens: evt.TokenUsage.CacheWriteInputTokens,
+							}
+						}
+						streamUsage = trackedUsage
+						updateDimensions("kiro_prompt_tokens", fmt.Sprintf("%d", promptTokens))
+						updateDimensions("kiro_completion_tokens", fmt.Sprintf("%d", completionTokens))
+						updateDimensions("kiro_total_tokens", fmt.Sprintf("%d", totalTokens))
 					}
+				}
+				if sendBackRawResponse {
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+				}
+
+			case "contextUsageEvent":
+				var evt KiroContextUsageEvent
+				if err := sonic.Unmarshal(msg.Payload, &evt); err == nil {
+					updateDimensions("kiro_context_usage_(%)", fmt.Sprintf("%.2f", evt.ContextUsagePercentage))
+				}
+				if sendBackRawResponse {
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+				}
+
+			case "meteringEvent":
+				var evt KiroMeteringEvent
+				if err := sonic.Unmarshal(msg.Payload, &evt); err == nil {
+					if trackedUsage.Cost == nil {
+						trackedUsage.Cost = &schemas.BifrostCost{}
+					}
+					trackedUsage.Cost.TotalCost = evt.Usage
 					streamUsage = trackedUsage
+
+					updateDimensions("kiro_credits_usage", strconv.FormatFloat(evt.Usage, 'f', -1, 64))
+				}
+				if sendBackRawResponse {
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
 				}
 
 			case "invalidStateEvent":
@@ -661,6 +726,11 @@ func (provider *KiroProvider) doChatCompletionStream(
 				streamErr := ParseKiroEventStreamException("InvalidStateEvent", msg.Payload, schemas.ChatCompletionStreamRequest, request.Model)
 				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, msg.Payload, sendBackRawRequest, sendBackRawResponse, time.Since(startTime)), responseChan, provider.logger, postHookSpanFinalizer)
 				return
+
+			default:
+				if sendBackRawResponse {
+					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
+				}
 			}
 		}
 
@@ -672,12 +742,22 @@ func (provider *KiroProvider) doChatCompletionStream(
 			}
 		}
 
+		if streamUsage == nil && trackedUsage != nil && (trackedUsage.Cost != nil || trackedUsage.TotalTokens > 0) {
+			streamUsage = trackedUsage
+		}
+
 		finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, streamUsage, finishReason, chunkIndex, request.Model, int(startTime.Unix()))
 		finalChunk.ExtraFields.Provider = schemas.Kiro
 		finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
 		finalChunk.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+		if respHeaders != nil {
+			finalChunk.ExtraFields.ProviderResponseHeaders = respHeaders
+		}
 		if sendBackRawRequest {
 			providerUtils.ParseAndSetRawRequest(&finalChunk.ExtraFields, jsonBody)
+		}
+		if sendBackRawResponse && len(rawPayloads) > 0 {
+			finalChunk.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
 		}
 		ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 		providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, finalChunk, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
@@ -898,4 +978,19 @@ func (provider *KiroProvider) ResponsesStream(
 		return nil, err
 	}
 	return provider.ChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, key, request.ToChatRequest())
+}
+
+func formatEventStreamFrame(msg *eventstream.Message) string {
+	if msg == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, h := range msg.Headers {
+		sb.WriteString(h.Name)
+		sb.WriteString(": ")
+		sb.WriteString(h.Value.String())
+		sb.WriteByte('\n')
+	}
+	sb.Write(msg.Payload)
+	return sb.String()
 }
