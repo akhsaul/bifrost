@@ -738,6 +738,13 @@ func (g *GenericRouter) handleAntigravityProxy(
 	}
 
 	if convMeta != nil {
+		if convMeta.ClientModel != "" {
+			bifrostCtx.SetValue(schemas.BifrostContextKeyRequestedModel, convMeta.ClientModel)
+		}
+		bifrostCtx.SetValue(schemas.BifrostContextKeyRequestedEffort, strings.ToLower(strings.TrimSpace(convMeta.ClientEffort)))
+		if convMeta.FinalEffort != "" {
+			bifrostCtx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(convMeta.FinalEffort)))
+		}
 		proxyScope := bifrostCtx.WithPluginScope(schemas.Ptr("proxy-rules"))
 		clientModel := convMeta.ClientModel
 		if clientModel == "" {

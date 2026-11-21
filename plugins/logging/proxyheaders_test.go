@@ -62,3 +62,45 @@ func TestCaptureProxyHeaders_RespectsConfigRedactionAndRequestIDOrigin(t *testin
 		assert.Equal(t, "antigravity/2.1.1", got["user-agent"])
 	})
 }
+
+func TestAttachModelAndEffortMetadata(t *testing.T) {
+	t.Run("includes requested and resolved model and effort when client provides effort", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyRequestedModel, "bifrost-smart")
+		ctx.SetValue(schemas.BifrostContextKeyRequestedEffort, "xhigh")
+		ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, "high")
+
+		got := attachModelAndEffortMetadata(nil, ctx, "bifrost-smart", "gpt-5.2")
+		require.NotNil(t, got)
+		assert.Equal(t, "bifrost-smart", got["requested_model"])
+		assert.Equal(t, "gpt-5.2", got["resolved_model"])
+		assert.Equal(t, "xhigh", got["requested_effort"])
+		assert.Equal(t, "high", got["resolved_effort"])
+	})
+
+	t.Run("omits requested_effort when client did not provide effort", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyRequestedModel, "gemini-4-argon-medium")
+		ctx.SetValue(schemas.BifrostContextKeyRequestedEffort, "")
+		ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, "low")
+
+		got := attachModelAndEffortMetadata(map[string]interface{}{"requested_effort": "stale"}, ctx, "gemini-4-argon-medium", "deepseek-v4.1")
+		require.NotNil(t, got)
+		assert.Equal(t, "gemini-4-argon-medium", got["requested_model"])
+		assert.Equal(t, "deepseek-v4.1", got["resolved_model"])
+		assert.NotContains(t, got, "requested_effort")
+		assert.Equal(t, "low", got["resolved_effort"])
+	})
+
+	t.Run("omits both effort keys when neither requested nor resolved effort exists", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyRequestedModel, "gpt-4o-mini")
+
+		got := attachModelAndEffortMetadata(nil, ctx, "gpt-4o-mini", "gpt-4o-mini")
+		require.NotNil(t, got)
+		assert.Equal(t, "gpt-4o-mini", got["requested_model"])
+		assert.Equal(t, "gpt-4o-mini", got["resolved_model"])
+		assert.NotContains(t, got, "requested_effort")
+		assert.NotContains(t, got, "resolved_effort")
+	})
+}

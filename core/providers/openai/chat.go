@@ -148,6 +148,9 @@ func ToOpenAIChatRequest(ctx *schemas.BifrostContext, bifrostReq *schemas.Bifros
 	switch bifrostReq.Provider {
 	case schemas.OpenAI, schemas.Azure:
 		openaiReq.normalizeReasoningEffort(caps)
+		if ctx != nil && openaiReq.ChatParameters.Reasoning != nil && openaiReq.ChatParameters.Reasoning.Effort != nil {
+			ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(*openaiReq.ChatParameters.Reasoning.Effort)))
+		}
 		openaiReq.stripUnsupportedSamplingParams(caps)
 		// URL-sourced documents are NOT inlined here. Chat Completions rejects file_url, so they
 		// still have to be resolved before the request goes out - but that is a network fetch that
@@ -191,6 +194,9 @@ func ToOpenAIChatRequest(ctx *schemas.BifrostContext, bifrostReq *schemas.Bifros
 	case schemas.Mistral:
 		openaiReq.filterOpenAISpecificParameters(caps)
 		openaiReq.applyMistralCompatibility(caps)
+		if ctx != nil && openaiReq.ChatParameters.Reasoning != nil && openaiReq.ChatParameters.Reasoning.Effort != nil {
+			ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(*openaiReq.ChatParameters.Reasoning.Effort)))
+		}
 		return openaiReq
 	case schemas.MiniMax:
 		openaiReq.filterOpenAISpecificParameters(caps)

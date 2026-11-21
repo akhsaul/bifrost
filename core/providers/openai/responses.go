@@ -1142,6 +1142,9 @@ func ToOpenAIResponsesRequest(ctx *schemas.BifrostContext, bifrostReq *schemas.B
 				!caps.CanDisableReasoning(defaultCanDisableReasoning(capModel)) {
 				req.ResponsesParameters.Reasoning.Effort = schemas.Ptr(caps.NormalizeReasoningEffort(schemas.ReasoningEffortMinimal, defaultEffortControl(req.Provider, capModel)))
 			}
+			if ctx != nil && req.ResponsesParameters.Reasoning.Effort != nil {
+				ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(*req.ResponsesParameters.Reasoning.Effort)))
+			}
 
 			// summary:"none" is Anthropic-specific (maps to display:"omitted"); strip it for OpenAI.
 			if req.ResponsesParameters.Reasoning.Summary != nil && *req.ResponsesParameters.Reasoning.Summary == "none" {

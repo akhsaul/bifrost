@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unsafe"
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
@@ -421,6 +422,13 @@ func BuildAnthropicResponsesRequestBody(ctx *schemas.BifrostContext, request *sc
 		// model-level strip. The raw path above already uses capModel.
 		stripUnsupportedAnthropicFields(reqBody, cfg.Provider, capModel)
 		applyDefaultEagerInputStreaming(reqBody, cfg.Provider, capModel)
+		if ctx != nil {
+			if reqBody.OutputConfig != nil && reqBody.OutputConfig.Effort != nil {
+				ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(*reqBody.OutputConfig.Effort)))
+			} else if reqBody.Thinking == nil {
+				ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, "")
+			}
+		}
 
 		// stripUnsupportedAnthropicFields above rewrites thinking for the whole
 		// adaptive-only family one pass AFTER the conversion, so a
@@ -764,6 +772,13 @@ func BuildAnthropicChatRequestBody(ctx *schemas.BifrostContext, request *schemas
 		// Anthropic model names, not Bifrost aliases.
 		stripUnsupportedAnthropicFields(reqBody, cfg.Provider, capModel)
 		applyDefaultEagerInputStreaming(reqBody, cfg.Provider, capModel)
+		if ctx != nil {
+			if reqBody.OutputConfig != nil && reqBody.OutputConfig.Effort != nil {
+				ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(*reqBody.OutputConfig.Effort)))
+			} else if reqBody.Thinking == nil {
+				ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, "")
+			}
+		}
 
 		AddMissingBetaHeadersToContext(ctx, reqBody, cfg.Provider)
 

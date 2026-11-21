@@ -2076,6 +2076,53 @@ func (p *LoggerPlugin) attachProxyHeaders(metadata map[string]interface{}, ctx *
 	return metadata
 }
 
+// attachModelAndEffortMetadata records requested_model, resolved_model,
+// requested_effort, and resolved_effort in log metadata for both passthrough
+// and non-passthrough requests. requested_effort is omitted when the caller
+// did not supply any effort.
+func attachModelAndEffortMetadata(
+	metadata map[string]interface{},
+	ctx *schemas.BifrostContext,
+	fallbackRequestedModel string,
+	resolvedModel string,
+) map[string]interface{} {
+	var requestedModel, requestedEffort, resolvedEffort string
+	if ctx != nil {
+		requestedModel = bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyRequestedModel)
+		requestedEffort = strings.ToLower(strings.TrimSpace(bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyRequestedEffort)))
+		resolvedEffort = strings.ToLower(strings.TrimSpace(bifrost.GetStringFromContext(ctx, schemas.BifrostContextKeyResolvedEffort)))
+	}
+	if requestedModel == "" {
+		requestedModel = fallbackRequestedModel
+	}
+	if resolvedModel == "" {
+		resolvedModel = requestedModel
+	}
+	if requestedModel == "" && resolvedModel == "" && requestedEffort == "" && resolvedEffort == "" {
+		return metadata
+	}
+	if metadata == nil {
+		metadata = make(map[string]interface{}, 4)
+	}
+	if requestedModel != "" {
+		metadata["requested_model"] = requestedModel
+	}
+	if resolvedModel != "" {
+		metadata["resolved_model"] = resolvedModel
+	}
+	if requestedEffort != "" {
+		metadata["requested_effort"] = requestedEffort
+	} else {
+		delete(metadata, "requested_effort")
+	}
+	if resolvedEffort != "" {
+		metadata["resolved_effort"] = resolvedEffort
+	} else {
+		delete(metadata, "resolved_effort")
+	}
+	return metadata
+}
+
 // PreRequestHook implements schemas.LLMPlugin (no-op — required for plugin indexing).
 func (p *LoggerPlugin) PreRequestHook(_ *schemas.BifrostContext, _ *schemas.BifrostRequest) error {
 	return nil
@@ -2169,6 +2216,7 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 	// Capture configured logging headers and x-bf-lh-* headers into metadata first
 	initialData.Metadata = mergeVirtualKeyMetadata(mergeRealtimeMetadata(p.captureLoggingHeaders(ctx), ctx), ctx)
 	initialData.Metadata = p.attachProxyHeaders(initialData.Metadata, ctx)
+	initialData.Metadata = attachModelAndEffortMetadata(initialData.Metadata, ctx, model, model)
 
 	// System entries are set after so they take precedence over dynamic header values
 	if isAsync, ok := ctx.Value(schemas.BifrostIsAsyncRequest).(bool); ok && isAsync {
@@ -2415,6 +2463,7 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 			}
 			applyModelAlias(entry, originalModelRequested, resolvedModelUsed)
 			applyResolvedAliasInfo(entry, resolvedKeyAlias)
+			entry.MetadataParsed = attachModelAndEffortMetadata(entry.MetadataParsed, ctx, originalModelRequested, entry.Model)
 			// A passthrough call still gets its tag; with no pending entry there is no route or
 			// captured content, so it keeps its passthrough type and is never parsed.
 			tagPassthroughEntry(ctx, entry, nil, false)
@@ -2675,6 +2724,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 		p.applyErrorBillingFromBilledUsage(ctx, entry, bifrostErr.ExtraFields.BilledUsage, requestType)
 		p.applyInternalCallCosts(ctx, entry, guardrailMetadata)
 		applyLargePayloadPreviewsToEntry(ctx, entry, contentLoggingEnabled)
+		if !pending.EvictedPartial {
+			entry.MetadataParsed = attachModelAndEffortMetadata(entry.MetadataParsed, ctx, originalModelRequested, entry.Model)
+		}
 		p.persistCompletedEntry(ctx, entry, pending.EvictedPartial)
 		p.scheduleDeferredUsageUpdate(ctx, requestID, entry.TokenUsageParsed != nil)
 		return result, bifrostErr, nil
@@ -2798,6 +2850,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 		p.attachCostBreakdown(ctx, entry, result)
 		if !contentLoggingEnabled {
 			clearEntryContent(entry)
+		}
+		if !pending.EvictedPartial {
+			entry.MetadataParsed = attachModelAndEffortMetadata(entry.MetadataParsed, ctx, originalModelRequested, entry.Model)
 		}
 		p.persistCompletedEntry(ctx, entry, pending.EvictedPartial)
 		p.scheduleDeferredUsageUpdate(ctx, requestID, entry.TokenUsageParsed != nil)
@@ -2930,6 +2985,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 	}
 	if !contentLoggingEnabled {
 		clearEntryContent(entry)
+	}
+	if !pending.EvictedPartial {
+		entry.MetadataParsed = attachModelAndEffortMetadata(entry.MetadataParsed, ctx, originalModelRequested, entry.Model)
 	}
 	p.persistCompletedEntry(ctx, entry, pending.EvictedPartial)
 	p.scheduleDeferredUsageUpdate(ctx, requestID, entry.TokenUsageParsed != nil)

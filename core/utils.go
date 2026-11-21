@@ -17,6 +17,7 @@ import (
 	"github.com/maximhq/bifrost/core/mcp"
 	"github.com/maximhq/bifrost/core/network"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/tidwall/gjson"
 )
 
 // Aliases; canonical definitions live in schemas so EffectiveHTTPStatus can match them.
@@ -511,8 +512,177 @@ func stampRequestedRoute(ctx *schemas.BifrostContext, requested schemas.Route) {
 			model = metadata.Model
 		}
 	}
+	if isProxy, _ := ctx.Value(schemas.BifrostContextKeyIsProxyRequest).(bool); isProxy {
+		if existing, _ := ctx.Value(schemas.BifrostContextKeyRequestedModel).(string); existing != "" {
+			model = existing
+		}
+	}
 	ctx.SetValue(schemas.BifrostContextKeyRequestedProvider, requested.Provider)
 	ctx.SetValue(schemas.BifrostContextKeyRequestedModel, model)
+}
+
+// ExtractRequestEffort extracts the reasoning effort level from either a typed
+// request (Chat/Responses) or a raw passthrough request body. Returns "" when
+// the caller did not specify an effort.
+func ExtractRequestEffort(req *schemas.BifrostRequest) string {
+	if req == nil {
+		return ""
+	}
+	if req.ChatRequest != nil && req.ChatRequest.Params != nil && req.ChatRequest.Params.Reasoning != nil {
+		if req.ChatRequest.Params.Reasoning.Effort != nil {
+			return strings.ToLower(strings.TrimSpace(*req.ChatRequest.Params.Reasoning.Effort))
+		}
+	}
+	if req.ResponsesRequest != nil {
+		for i := len(req.ResponsesRequest.Input) - 1; i >= 0; i-- {
+			msg := req.ResponsesRequest.Input[i]
+			if msg.OutputConfig != nil && msg.OutputConfig.Effort != nil {
+				if effort := strings.ToLower(strings.TrimSpace(*msg.OutputConfig.Effort)); effort != "" {
+					return effort
+				}
+			}
+		}
+		if req.ResponsesRequest.Params != nil && req.ResponsesRequest.Params.Reasoning != nil && req.ResponsesRequest.Params.Reasoning.Effort != nil {
+			return strings.ToLower(strings.TrimSpace(*req.ResponsesRequest.Params.Reasoning.Effort))
+		}
+	}
+	if req.PassthroughRequest != nil {
+		return ExtractPassthroughEffort(req.PassthroughRequest.Body)
+	}
+	return ""
+}
+
+// ExtractPassthroughEffort extracts the reasoning effort from a raw passthrough
+// JSON request body across Antigravity, Gemini/Vertex, OpenAI/Codex, and Anthropic
+// payload shapes. Returns "" when no effort/thinking configuration is present.
+func ExtractPassthroughEffort(body []byte) string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return ""
+	}
+	root := gjson.ParseBytes(body)
+	if !root.IsObject() {
+		return ""
+	}
+
+	// 1. Antigravity envelope: request.generationConfig.thinkingConfig
+	if tc := root.Get("request.generationConfig.thinkingConfig"); tc.Exists() && tc.IsObject() {
+		if effort := effortFromThinkingConfig(tc); effort != "" {
+			return effort
+		}
+	}
+
+	// 2. Gemini / Vertex native: generationConfig.thinkingConfig
+	if tc := root.Get("generationConfig.thinkingConfig"); tc.Exists() && tc.IsObject() {
+		if effort := effortFromThinkingConfig(tc); effort != "" {
+			return effort
+		}
+	}
+
+	// 3. OpenAI / Azure / ChatGPT Codex native: reasoning.effort or reasoning_effort
+	if eff := root.Get("reasoning.effort"); eff.Type == gjson.String {
+		if v := strings.ToLower(strings.TrimSpace(eff.String())); v != "" {
+			return v
+		}
+	}
+	if eff := root.Get("reasoning_effort"); eff.Type == gjson.String {
+		if v := strings.ToLower(strings.TrimSpace(eff.String())); v != "" {
+			return v
+		}
+	}
+
+	// 4. Anthropic native: output_config.effort, per-message output_config.effort, or thinking
+	if eff := root.Get("output_config.effort"); eff.Type == gjson.String {
+		if v := strings.ToLower(strings.TrimSpace(eff.String())); v != "" {
+			return v
+		}
+	}
+	if msgs := root.Get("messages"); msgs.IsArray() {
+		arr := msgs.Array()
+		for i := len(arr) - 1; i >= 0; i-- {
+			if eff := arr[i].Get("output_config.effort"); eff.Type == gjson.String {
+				if v := strings.ToLower(strings.TrimSpace(eff.String())); v != "" {
+					return v
+				}
+			}
+		}
+	}
+	if thinking := root.Get("thinking"); thinking.Exists() && thinking.IsObject() {
+		thinkingType := strings.ToLower(strings.TrimSpace(thinking.Get("type").String()))
+		switch thinkingType {
+		case "disabled":
+			return schemas.ReasoningEffortNone
+		case "enabled":
+			if bt := thinking.Get("budget_tokens"); bt.Exists() && (bt.Type == gjson.Number) {
+				return effortFromThinkingBudget(bt.Int())
+			}
+		case "adaptive":
+			if bt := thinking.Get("budget_tokens"); bt.Exists() && (bt.Type == gjson.Number) {
+				return effortFromThinkingBudget(bt.Int())
+			}
+			return schemas.ReasoningEffortHigh
+		}
+	}
+
+	return ""
+}
+
+func effortFromThinkingConfig(tc gjson.Result) string {
+	if level := tc.Get("thinkingLevel"); level.Type == gjson.String {
+		if v := strings.ToLower(strings.TrimSpace(level.String())); v != "" {
+			return v
+		}
+	}
+	if budget := tc.Get("thinkingBudget"); budget.Exists() && budget.Type == gjson.Number {
+		return effortFromThinkingBudget(budget.Int())
+	}
+	return ""
+}
+
+func effortFromThinkingBudget(budget int64) string {
+	switch {
+	case budget == 0:
+		return schemas.ReasoningEffortNone
+	case budget < 0:
+		return schemas.ReasoningEffortMedium
+	case budget <= 1024:
+		return schemas.ReasoningEffortLow
+	case budget <= 8192:
+		return schemas.ReasoningEffortMedium
+	default:
+		return schemas.ReasoningEffortHigh
+	}
+}
+
+// stampRequestedEffort records the caller's requested reasoning effort before any
+// PreRequestHook, compat plugin, or provider normalization alters it.
+func stampRequestedEffort(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) {
+	if ctx == nil {
+		return
+	}
+	if isProxy, _ := ctx.Value(schemas.BifrostContextKeyIsProxyRequest).(bool); isProxy {
+		if _, ok := ctx.Value(schemas.BifrostContextKeyRequestedEffort).(string); ok {
+			return
+		}
+	}
+	ctx.SetValue(schemas.BifrostContextKeyRequestedEffort, ExtractRequestEffort(req))
+}
+
+// stampResolvedEffort records the effective reasoning effort for the current attempt
+// after PreRequestHooks, PreLLMHooks (compat), and key-alias model resolution.
+func stampResolvedEffort(ctx *schemas.BifrostContext, provider schemas.ModelProvider, model string, req *schemas.BifrostRequest) {
+	if ctx == nil {
+		return
+	}
+	effort := ExtractRequestEffort(req)
+	if effort != "" && req != nil && !isPassthroughRequestType(req.RequestType) {
+		baseProvider := schemas.ResolveBaseProvider(ctx, provider)
+		canonicalModel := schemas.ResolveCanonicalModel(ctx, model)
+		caps := schemas.ResolveModelCaps(baseProvider, canonicalModel)
+		if rec := caps.Record(); rec != nil && (len(rec.ReasoningEffortLevels) > 0 || len(rec.ReasoningEffortRenames) > 0) {
+			effort = caps.NormalizeReasoningEffort(effort, nil)
+		}
+	}
+	ctx.SetValue(schemas.BifrostContextKeyResolvedEffort, effort)
 }
 
 // agentContinuationRoute returns the route that served the first turn of the MCP agent loop
@@ -580,6 +750,7 @@ func clearCtxForFallback(ctx *schemas.BifrostContext) {
 	// inherit it. Cleared here, not when the invoke method returns, because the
 	// in-flight stream still reads it asynchronously (#6825).
 	ctx.ClearValue(schemas.BifrostContextKeySSEReaderFactory)
+	ctx.ClearValue(schemas.BifrostContextKeyResolvedEffort)
 }
 
 // restoreProviderResponseHeaders puts headers, the primary attempt's provider response headers,
@@ -677,6 +848,8 @@ func ClearContextForInternalRequest(ctx *schemas.BifrostContext) {
 	ctx.ClearValue(schemas.BifrostContextKeyExtraHeaders)
 	ctx.ClearValue(schemas.BifrostContextKeyPassthroughHeaders)
 	ctx.ClearValue(schemas.BifrostContextKeyURLPath)
+	ctx.ClearValue(schemas.BifrostContextKeyRequestedEffort)
+	ctx.ClearValue(schemas.BifrostContextKeyResolvedEffort)
 }
 
 // PrepareContextForInternalRequest marks ctx as an internal sub-request issued

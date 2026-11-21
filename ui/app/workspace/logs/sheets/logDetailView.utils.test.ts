@@ -537,4 +537,36 @@ describe("splitLogMetadataAndClientHeaders", () => {
 			["x-stainless-lang", "python"],
 		]);
 	});
+
+	it("keeps requested/resolved model and effort in metadataEntries and omits requested_effort when absent", () => {
+		const withEffort = splitLogMetadataAndClientHeaders(
+			{
+				requested_model: "bifrost-smart",
+				resolved_model: "gpt-5.2",
+				requested_effort: "xhigh",
+				resolved_effort: "high",
+			},
+			false,
+		);
+		expect(withEffort.metadataEntries).toEqual([
+			["requested_model", "bifrost-smart"],
+			["resolved_model", "gpt-5.2"],
+			["requested_effort", "xhigh"],
+			["resolved_effort", "high"],
+		]);
+		expect(withEffort.clientHeaders).toEqual([]);
+
+		const withoutEffort = splitLogMetadataAndClientHeaders(
+			{
+				requested_model: "gpt-4o-mini",
+				resolved_model: "gpt-4o-mini",
+			},
+			false,
+		);
+		expect(withoutEffort.metadataEntries).toEqual([
+			["requested_model", "gpt-4o-mini"],
+			["resolved_model", "gpt-4o-mini"],
+		]);
+		expect(withoutEffort.clientHeaders).toEqual([]);
+	});
 });

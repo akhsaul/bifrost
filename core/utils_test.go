@@ -405,6 +405,8 @@ func TestClearCtxForFallback(t *testing.T) {
 		schemas.BifrostContextKeyLoadBalancerAttempt,
 		// A fallback model decides its own structured-output path.
 		schemas.BifrostContextKeyStructuredOutputGrammarRetry,
+		// Resolved effort can differ per fallback attempt's model/provider.
+		schemas.BifrostContextKeyResolvedEffort,
 	}
 	// The next attempt resolves its own limits, which needs the same credential and caller.
 	preserved := []schemas.BifrostContextKey{
@@ -413,6 +415,7 @@ func TestClearCtxForFallback(t *testing.T) {
 		// What the caller sent is the same for every attempt of the request.
 		schemas.BifrostContextKeyRequestedProvider,
 		schemas.BifrostContextKeyRequestedModel,
+		schemas.BifrostContextKeyRequestedEffort,
 	}
 
 	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
@@ -1353,5 +1356,80 @@ func TestWrapConvertedStreamPostHookRunner_ToolCallIndexes(t *testing.T) {
 			added(3, schemas.ResponsesMessageTypeFunctionCall, "b"), argsDelta(3, "b"),
 		)
 		assert.Equal(t, []uint16{0, 0, 1, 1}, got)
+	})
+}
+
+func TestExtractRequestAndPassthroughEffort(t *testing.T) {
+	t.Run("non-passthrough chat request with effort", func(t *testing.T) {
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Params: &schemas.ChatParameters{
+					Reasoning: &schemas.ChatReasoning{
+						Effort: schemas.Ptr("HIGH"),
+					},
+				},
+			},
+		}
+		assert.Equal(t, "high", ExtractRequestEffort(req))
+	})
+
+	t.Run("non-passthrough chat request without effort", func(t *testing.T) {
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Params: &schemas.ChatParameters{},
+			},
+		}
+		assert.Equal(t, "", ExtractRequestEffort(req))
+	})
+
+	t.Run("non-passthrough responses request prefers trailing output_config effort", func(t *testing.T) {
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ResponsesRequest,
+			ResponsesRequest: &schemas.BifrostResponsesRequest{
+				Input: []schemas.ResponsesMessage{
+					{OutputConfig: &schemas.ResponsesMessageOutputConfig{Effort: schemas.Ptr("low")}},
+				},
+				Params: &schemas.ResponsesParameters{
+					Reasoning: &schemas.ResponsesParametersReasoning{Effort: schemas.Ptr("medium")},
+				},
+			},
+		}
+		assert.Equal(t, "low", ExtractRequestEffort(req))
+	})
+
+	t.Run("passthrough bodies across dialects", func(t *testing.T) {
+		assert.Equal(t, "medium", ExtractPassthroughEffort([]byte(`{"model":"gemini-4-argon-medium","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}}}`)))
+		assert.Equal(t, "minimal", ExtractPassthroughEffort([]byte(`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}`)))
+		assert.Equal(t, "high", ExtractPassthroughEffort([]byte(`{"model":"gpt-5.4","reasoning":{"effort":"HIGH"}}`)))
+		assert.Equal(t, "low", ExtractPassthroughEffort([]byte(`{"model":"o3","reasoning_effort":"low"}`)))
+		assert.Equal(t, "max", ExtractPassthroughEffort([]byte(`{"model":"claude-opus-4-6","output_config":{"effort":"MAX"}}`)))
+		assert.Equal(t, "", ExtractPassthroughEffort([]byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)))
+	})
+}
+
+func TestStampRequestedAndResolvedEffort(t *testing.T) {
+	t.Run("non-proxy stamps effort and proxy preserves client effort", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Model:  "gpt-5.4",
+				Params: &schemas.ChatParameters{Reasoning: &schemas.ChatReasoning{Effort: schemas.Ptr("high")}},
+			},
+		}
+		stampRequestedEffort(ctx, req)
+		assert.Equal(t, "high", ctx.Value(schemas.BifrostContextKeyRequestedEffort))
+
+		// Proxy request with empty client effort keeps "" even if target req has effort
+		proxyCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		proxyCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
+		proxyCtx.SetValue(schemas.BifrostContextKeyRequestedModel, "gemini-4-argon-medium")
+		proxyCtx.SetValue(schemas.BifrostContextKeyRequestedEffort, "")
+		stampRequestedRoute(proxyCtx, schemas.Route{Provider: schemas.OpenAI, Model: "gpt-5.4"})
+		stampRequestedEffort(proxyCtx, req)
+		assert.Equal(t, "gemini-4-argon-medium", proxyCtx.Value(schemas.BifrostContextKeyRequestedModel))
+		assert.Equal(t, "", proxyCtx.Value(schemas.BifrostContextKeyRequestedEffort))
 	})
 }

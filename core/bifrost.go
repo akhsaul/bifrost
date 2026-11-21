@@ -6201,6 +6201,7 @@ func (bifrost *Bifrost) handleRequest(ctx *schemas.BifrostContext, req *schemas.
 	}()
 	if continuation == nil {
 		stampRequestedRoute(ctx, requested)
+		stampRequestedEffort(ctx, req)
 	}
 
 	// Reset first: bifrost.ctx is shared across every nil-ctx caller. A later agent turn
@@ -6449,6 +6450,7 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 		bifrost.observeSessionOutcome(ctx, requested, served, servedFallback, directKey, bifrostErr)
 	}()
 	stampRequestedRoute(ctx, requested)
+	stampRequestedEffort(ctx, req)
 
 	ctx.ResetUpstreamLatency()
 	ctx.ResetStreamOverhead()
@@ -6713,6 +6715,7 @@ func (bifrost *Bifrost) tryRequest(ctx *schemas.BifrostContext, req *schemas.Bif
 	// "miscellaneous" phase: field re-read + channel-message setup before enqueue.
 	preEnqueueSpan := bifrost.startCoreSpan(ctx, "miscellaneous")
 	provider, model, _ = preReq.GetRequestFields()
+	stampResolvedEffort(ctx, provider, model, preReq)
 
 	msg := bifrost.getChannelMessage(*preReq)
 	msg.Context = ctx
@@ -7107,6 +7110,7 @@ func (bifrost *Bifrost) tryStreamRequest(ctx *schemas.BifrostContext, req *schem
 	// "miscellaneous" phase: field re-read + channel-message setup before enqueue.
 	preEnqueueSpan := bifrost.startCoreSpan(ctx, "miscellaneous")
 	provider, model, _ = preReq.GetRequestFields()
+	stampResolvedEffort(ctx, provider, model, preReq)
 
 	msg := bifrost.getChannelMessage(*preReq)
 	msg.Context = ctx
@@ -8685,6 +8689,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 				injectedTools = clearAnthropicPassthroughForInjectedTools(req.Context, injectedTools, &req.BifrostRequest)
 				applyRawCaptureSignals(req.Context, config)
 				applyProviderProxySignal(req.Context, config)
+				stampResolvedEffort(req.Context, provider.GetProviderKey(), resolvedModel, &req.BifrostRequest)
 				// Snapshot per-attempt so postHookRunner doesn't observe a later retry's
 				// alias while this attempt's provider goroutine is still emitting chunks.
 				attemptResolvedModel := resolvedModel
@@ -8828,6 +8833,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 				clearGenAIPassthroughForNonGoogleProvider(req.Context, baseProvider, req.RequestType, resolvedModel)
 				injectedTools := bifrost.injectedToolsForAttempt(req.Context, config, &req.BifrostRequest, baseProvider, resolvedModel)
 				injectedTools = clearAnthropicPassthroughForInjectedTools(req.Context, injectedTools, &req.BifrostRequest)
+				stampResolvedEffort(req.Context, provider.GetProviderKey(), resolvedModel, &req.BifrostRequest)
 				applyRawCaptureSignals(req.Context, config)
 				applyProviderProxySignal(req.Context, config)
 				attemptRoutingInfo = schemas.BuildRoutingInfo(req.Context, provider.GetProviderKey(), originalModelRequested, k)
