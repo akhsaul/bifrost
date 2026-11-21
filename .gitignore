@@ -268,8 +268,8 @@ tests/e2e/clis/reports
 # Local assistant output, never committed
 Claude outputs/
 
-# graphify files
-graphify-out/
+# ignore cache & backup from graphify
+graphify-out/*/
 
 # debug files
 *.mitm
