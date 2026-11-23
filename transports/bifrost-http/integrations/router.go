@@ -66,6 +66,7 @@ import (
 	"github.com/fasthttp/router"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/bedrock"
+	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/logstore"
@@ -735,7 +736,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 	if convErr != nil {
 		cancel()
 		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
-			return err
+			return gemini.ToGeminiError(err)
 		}, newBifrostErrorWithCode(convErr, convErr.Error(), fasthttp.StatusBadRequest))
 		return true
 	}
@@ -799,7 +800,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 	if bifrostErr != nil {
 		cancel()
 		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
-			return err
+			return gemini.ToGeminiError(err)
 		}, bifrostErr)
 		return true
 	}

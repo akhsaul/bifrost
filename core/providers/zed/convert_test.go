@@ -550,6 +550,128 @@ func TestOpenAIInnerOmitsReasoningWithoutEffort(t *testing.T) {
 	}
 }
 
+func TestZedOpenAIResponsesInputSetsMessageTypeWhenOmitted(t *testing.T) {
+	provider := zedTestProvider(t)
+	req := &schemas.BifrostResponsesRequest{
+		Provider: schemas.Zed,
+		Model:    "gpt-6-luna",
+		Input: []schemas.ResponsesMessage{
+			{
+				// Matches convertGeminiSystemInstructionToResponsesMessage: Role set, Type nil.
+				Role: ptrRole(schemas.ResponsesInputMessageRoleSystem),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr("You are a helpful assistant."),
+				},
+			},
+			{
+				Role: ptrRole(schemas.ResponsesInputMessageRoleUser),
+				Content: &schemas.ResponsesMessageContent{
+					ContentBlocks: []schemas.ResponsesMessageContentBlock{{
+						Type: schemas.ResponsesInputMessageContentBlockTypeText,
+						Text: schemas.Ptr("hi"),
+					}},
+				},
+			},
+		},
+	}
+
+	env := provider.BuildResponsesEnvelopeForTest(testCtx(), req)
+	if env == nil {
+		t.Fatal("nil envelope")
+	}
+	raw, err := json.Marshal(env.ProviderRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inner struct {
+		Input []map[string]interface{} `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &inner); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.Input) != 2 {
+		t.Fatalf("input len = %d, want 2", len(inner.Input))
+	}
+	for i, item := range inner.Input {
+		if item["type"] != "message" {
+			t.Errorf("input[%d].type = %v, want %q", i, item["type"], "message")
+		}
+	}
+}
+
+func TestZedAnthropicToolResultSetsIsErrorFalseWhenOmitted(t *testing.T) {
+	provider := zedTestProvider(t)
+	chatReq := &schemas.BifrostChatRequest{
+		Provider: schemas.Zed,
+		Model:    "claude-haiku-5-5",
+		Input: []schemas.ChatMessage{
+			{
+				Role:    schemas.ChatMessageRoleSystem,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are helpful.")},
+			},
+			{
+				Role:    schemas.ChatMessageRoleUser,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("check status")},
+			},
+			{
+				Role: schemas.ChatMessageRoleAssistant,
+				ChatAssistantMessage: &schemas.ChatAssistantMessage{
+					ToolCalls: []schemas.ChatAssistantMessageToolCall{
+						{
+							ID:   schemas.Ptr("call_1"),
+							Type: schemas.Ptr("function"),
+							Function: schemas.ChatAssistantMessageToolCallFunction{
+								Name:      schemas.Ptr("get_status"),
+								Arguments: `{}`,
+							},
+						},
+					},
+				},
+			},
+			{
+				Role:    schemas.ChatMessageRoleTool,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("ok")},
+				ChatToolMessage: &schemas.ChatToolMessage{
+					ToolCallID: schemas.Ptr("call_1"),
+				},
+			},
+		},
+	}
+
+	env := provider.BuildEnvelopeForTest(testCtx(), chatReq, zed.ZedInnerAnthropic)
+	if env == nil {
+		t.Fatal("nil envelope")
+	}
+	raw, err := json.Marshal(env.ProviderRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inner struct {
+		Messages []struct {
+			Role    string                   `json:"role"`
+			Content []map[string]interface{} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &inner); err != nil {
+		t.Fatal(err)
+	}
+	var checked int
+	for _, msg := range inner.Messages {
+		for _, block := range msg.Content {
+			if block["type"] == "tool_result" {
+				checked++
+				val, ok := block["is_error"].(bool)
+				if !ok || val {
+					t.Fatalf("tool_result.is_error = %#v (present=%v), want false", block["is_error"], ok)
+				}
+			}
+		}
+	}
+	if checked != 1 {
+		t.Fatalf("checked %d tool_result blocks, want 1", checked)
+	}
+}
+
 func ptrRole(r schemas.ResponsesMessageRoleType) *schemas.ResponsesMessageRoleType {
 	return &r
 }

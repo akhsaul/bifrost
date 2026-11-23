@@ -30,7 +30,25 @@ func toInnerAnthropicRequest(ctx *schemas.BifrostContext, request *schemas.Bifro
 	// The wire model is the Zed model id (e.g. "claude-haiku-4-5"), not the
 	// versioned upstream id — Zed resolves it server-side.
 	inner.Model = request.Model
+	normalizeZedAnthropicMessages(inner)
 	return inner, nil
+}
+
+// normalizeZedAnthropicMessages fills fields Zed's Anthropic request parser
+// treats as required even when Anthropic's own API marks them optional
+// (e.g. tool_result.is_error defaults to false rather than being omitted).
+func normalizeZedAnthropicMessages(inner *anthropic.AnthropicMessageRequest) {
+	if inner == nil {
+		return
+	}
+	for mi := range inner.Messages {
+		blocks := inner.Messages[mi].Content.ContentBlocks
+		for bi := range blocks {
+			if blocks[bi].Type == anthropic.AnthropicContentBlockTypeToolResult && blocks[bi].IsError == nil {
+				blocks[bi].IsError = schemas.Ptr(false)
+			}
+		}
+	}
 }
 
 // toInnerGeminiRequest converts a Bifrost chat request to the Gemini
@@ -221,6 +239,12 @@ func responsesMessageHasRenderableContent(content *schemas.ResponsesMessageConte
 func normalizeZedResponsesInput(request *schemas.BifrostResponsesRequest) {
 	for i := range request.Input {
 		msg := &request.Input[i]
+		// Zed's Responses parser deserializes input[] items via a tagged enum on
+		// "type", so role-bearing messages (e.g. system instructions from Gemini/
+		// Antigravity conversion with Type == nil) must carry type:"message".
+		if msg.Type == nil && msg.Role != nil {
+			msg.Type = schemas.Ptr(schemas.ResponsesMessageTypeMessage)
+		}
 		if msg.Content == nil || msg.Content.ContentStr == nil || *msg.Content.ContentStr == "" {
 			continue
 		}
