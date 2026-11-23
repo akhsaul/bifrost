@@ -178,8 +178,14 @@ func (provider *ZedProvider) openCompletionsStream(
 			return forwarder.feedLine(ctx, line, sendBackRawResponse)
 		})
 		if streamErr != nil {
+			var rawRespBytes []byte
+			if sendBackRawResponse {
+				if partial := forwarder.drainPendingRawFrames(); partial != "" {
+					rawRespBytes = []byte(partial)
+				}
+			}
 			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, provider.logger, postHookSpanFinalizer)
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, rawRespBytes, sendBackRawRequest, sendBackRawResponse, latency), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
 		if ctx.Err() != nil {

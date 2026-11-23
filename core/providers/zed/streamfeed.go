@@ -107,5 +107,5 @@ func feedSawTerminal(line []byte) bool {
 	if err := sonic.Unmarshal(line, &parsed); err != nil {
 		return false
 	}
-	return parsed.Status != nil && *parsed.Status == ZedStreamEnded
+	return parsed.isStreamEnded()
 }

@@ -34,21 +34,46 @@ func toInnerAnthropicRequest(ctx *schemas.BifrostContext, request *schemas.Bifro
 	return inner, nil
 }
 
+const geminiSkipThoughtSignatureBase64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+
 // normalizeZedAnthropicMessages fills fields Zed's Anthropic request parser
 // treats as required even when Anthropic's own API marks them optional
-// (e.g. tool_result.is_error defaults to false rather than being omitted).
+// (tool_result.is_error defaults to false and tool_result.content defaults to
+// ""), and strips Gemini's skip_thought_signature_validator bypass sentinel so
+// it is never replayed to Anthropic inside a redacted_thinking block.
 func normalizeZedAnthropicMessages(inner *anthropic.AnthropicMessageRequest) {
 	if inner == nil {
 		return
 	}
+	keptMsgs := inner.Messages[:0]
 	for mi := range inner.Messages {
-		blocks := inner.Messages[mi].Content.ContentBlocks
-		for bi := range blocks {
-			if blocks[bi].Type == anthropic.AnthropicContentBlockTypeToolResult && blocks[bi].IsError == nil {
-				blocks[bi].IsError = schemas.Ptr(false)
+		msg := inner.Messages[mi]
+		if msg.Content.ContentBlocks != nil {
+			keptBlocks := msg.Content.ContentBlocks[:0]
+			for bi := range msg.Content.ContentBlocks {
+				block := msg.Content.ContentBlocks[bi]
+				if block.Type == anthropic.AnthropicContentBlockTypeRedactedThinking && block.Data != nil &&
+					(*block.Data == geminiSkipThoughtSignatureBase64 || *block.Data == "skip_thought_signature_validator") {
+					continue
+				}
+				if block.Type == anthropic.AnthropicContentBlockTypeToolResult {
+					if block.IsError == nil {
+						block.IsError = schemas.Ptr(false)
+					}
+					if block.Content == nil {
+						block.Content = &anthropic.AnthropicContent{ContentStr: schemas.Ptr("")}
+					}
+				}
+				keptBlocks = append(keptBlocks, block)
+			}
+			msg.Content.ContentBlocks = keptBlocks
+			if msg.Content.ContentStr == nil && len(msg.Content.ContentBlocks) == 0 {
+				continue
 			}
 		}
+		keptMsgs = append(keptMsgs, msg)
 	}
+	inner.Messages = keptMsgs
 }
 
 // toInnerGeminiRequest converts a Bifrost chat request to the Gemini

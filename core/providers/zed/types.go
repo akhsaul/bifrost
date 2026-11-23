@@ -1,7 +1,11 @@
 package zed
 
 import (
+	"encoding/json"
+	"strings"
+
 	"github.com/bytedance/sonic"
+	"github.com/maximhq/bifrost/core/schemas"
 )
 
 // Zed API endpoints and identity defaults. The user-agent doubles as the
@@ -39,10 +43,73 @@ type ZedCompletionsEnvelope struct {
 
 // ZedStreamLine is one NDJSON line of a /completions response. Exactly one
 // of Event / Status is present: {"event": ...} carries an inner-family
-// stream event, {"status":"stream_ended"} terminates the stream.
+// stream event, {"status":"stream_ended"} terminates the stream, and
+// {"status":{"failed":{...}}} reports a mid-stream failure.
 type ZedStreamLine struct {
 	Event  *ZedStreamEvent `json:"event,omitempty"`
-	Status *string         `json:"status,omitempty"`
+	Status json.RawMessage `json:"status,omitempty"`
+}
+
+// isStreamEnded reports whether Status carries the terminal "stream_ended" marker.
+func (l *ZedStreamLine) isStreamEnded() bool {
+	if len(l.Status) == 0 {
+		return false
+	}
+	var s string
+	return sonic.Unmarshal(l.Status, &s) == nil && s == ZedStreamEnded
+}
+
+// statusError extracts a BifrostError when Status carries {"failed": {...}}.
+// Returns nil for non-failure statuses ("started", "keep_alive", "stream_ended",
+// {"queued": ...}).
+func (l *ZedStreamLine) statusError() *schemas.BifrostError {
+	if len(l.Status) == 0 {
+		return nil
+	}
+	var wrapper struct {
+		Failed *struct {
+			Code       string   `json:"code"`
+			Message    string   `json:"message"`
+			RequestID  string   `json:"request_id"`
+			RetryAfter *float64 `json:"retry_after"`
+		} `json:"failed"`
+	}
+	if err := sonic.Unmarshal(l.Status, &wrapper); err != nil || wrapper.Failed == nil {
+		return nil
+	}
+	f := wrapper.Failed
+	msg := strings.TrimSpace(f.Message)
+	if msg == "" {
+		msg = "zed: stream failed"
+		if f.Code != "" {
+			msg = "zed: stream failed (" + f.Code + ")"
+		}
+	}
+	statusCode := 502
+	lowerCode := strings.ToLower(f.Code)
+	switch {
+	case strings.Contains(lowerCode, "rate_limit") || strings.Contains(lowerCode, "too_many") || f.RetryAfter != nil:
+		statusCode = 429
+	case strings.Contains(lowerCode, "invalid") || strings.Contains(lowerCode, "bad_request") || strings.Contains(lowerCode, "context_length"):
+		statusCode = 400
+	case strings.Contains(lowerCode, "unauthorized") || strings.Contains(lowerCode, "forbidden") || strings.Contains(lowerCode, "payment"):
+		statusCode = 403
+	}
+	bErr := &schemas.BifrostError{
+		IsBifrostError: false,
+		StatusCode:     schemas.Ptr(statusCode),
+		Error: &schemas.ErrorField{
+			Message: msg,
+		},
+	}
+	if f.Code != "" {
+		bErr.Error.Type = schemas.Ptr(f.Code)
+		bErr.Error.Code = schemas.Ptr(f.Code)
+	}
+	if f.RetryAfter != nil {
+		bErr.ExtraFields.RetryAfter = int64(*f.RetryAfter * 1000)
+	}
+	return bErr
 }
 
 // ZedStreamEvent is the opaque inner-family event payload. It is decoded

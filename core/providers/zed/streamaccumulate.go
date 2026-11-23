@@ -210,11 +210,12 @@ func (a *chatAccumulator) feedLine(ctx *schemas.BifrostContext, line []byte) *sc
 	if err := sonic.Unmarshal(line, &parsed); err != nil {
 		return nil // skip undecodable lines; the terminal marker still ends the stream
 	}
-	if parsed.Status != nil {
-		if *parsed.Status == ZedStreamEnded {
+	if len(parsed.Status) > 0 {
+		if parsed.isStreamEnded() {
 			a.sawTerminal = true
+			return nil
 		}
-		return nil
+		return parsed.statusError()
 	}
 	if parsed.Event == nil {
 		return nil

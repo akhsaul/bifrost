@@ -629,6 +629,71 @@ func TestZed_ResponsesStream_Cancellation(t *testing.T) {
 	}
 }
 
+func TestZed_ResponsesStream_StatusFailed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-fail"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"anthropic","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprintln(w, `{"status":"started"}`)
+			_, _ = fmt.Fprintln(w, `{"status":{"failed":{"code":"rate_limit_exceeded","message":"too many requests","request_id":"req_1","retry_after":2.5}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewZedProvider: %v", err)
+	}
+	key := schemas.Key{
+		ID: "zed-fail-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-fail"),
+			AccessToken:    *schemas.NewSecretVar("tok-fail"),
+			OrganizationID: schemas.NewSecretVar("org-fail"),
+		},
+	}
+	req := &schemas.BifrostResponsesRequest{
+		Model: "claude-haiku-4-5",
+		Input: []schemas.ResponsesMessage{
+			{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	stream, bErr := provider.ResponsesStream(testContext(), noopPostHookRunner, nil, key, req)
+	if bErr != nil {
+		t.Fatalf("ResponsesStream: %v", bErr.Error)
+	}
+
+	var gotErr *schemas.BifrostError
+	for chunk := range stream {
+		if chunk.BifrostError != nil {
+			gotErr = chunk.BifrostError
+		}
+	}
+	if gotErr == nil || gotErr.Error == nil {
+		t.Fatal("expected BifrostError from status.failed")
+	}
+	if gotErr.Error.Message != "too many requests" {
+		t.Errorf("error message = %q, want %q", gotErr.Error.Message, "too many requests")
+	}
+	if gotErr.StatusCode == nil || *gotErr.StatusCode != 429 {
+		t.Errorf("status code = %v, want 429", gotErr.StatusCode)
+	}
+	if gotErr.ExtraFields.RetryAfter != 2500 {
+		t.Errorf("retry_after = %d, want 2500", gotErr.ExtraFields.RetryAfter)
+	}
+}
+
 func BenchmarkZed_ResponsesStream(b *testing.B) {
 	fixtureBytes, err := os.ReadFile(filepath.Join("testdata", "zed-resp-anthropic.json"))
 	if err != nil {

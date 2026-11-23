@@ -91,7 +91,10 @@ func (f *chatForwarder) feedLine(ctx *schemas.BifrostContext, line []byte, sendB
 	if err := sonic.Unmarshal(line, &parsed); err != nil {
 		return nil
 	}
-	if parsed.Status != nil || parsed.Event == nil {
+	if len(parsed.Status) > 0 {
+		return parsed.statusError()
+	}
+	if parsed.Event == nil {
 		return nil
 	}
 	foldForwarderUsage(f.usage, f.innerProvider, parsed.Event.Raw)

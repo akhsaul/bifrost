@@ -672,6 +672,92 @@ func TestZedAnthropicToolResultSetsIsErrorFalseWhenOmitted(t *testing.T) {
 	}
 }
 
+func TestZedAnthropicStripsGeminiSkipThoughtSignatureSentinel(t *testing.T) {
+	provider := zedTestProvider(t)
+	chatReq := &schemas.BifrostChatRequest{
+		Provider: schemas.Zed,
+		Model:    "claude-haiku-5-5",
+		Input: []schemas.ChatMessage{
+			{
+				Role:    schemas.ChatMessageRoleSystem,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are helpful.")},
+			},
+			{
+				Role:    schemas.ChatMessageRoleUser,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("check status")},
+			},
+			{
+				Role: schemas.ChatMessageRoleAssistant,
+				ChatAssistantMessage: &schemas.ChatAssistantMessage{
+					ReasoningDetails: []schemas.ChatReasoningDetails{
+						{
+							Type: schemas.BifrostReasoningDetailsTypeEncrypted,
+							Data: schemas.Ptr("c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="),
+						},
+					},
+					ToolCalls: []schemas.ChatAssistantMessageToolCall{
+						{
+							ID:   schemas.Ptr("call_1"),
+							Type: schemas.Ptr("function"),
+							Function: schemas.ChatAssistantMessageToolCallFunction{
+								Name:      schemas.Ptr("get_status"),
+								Arguments: `{}`,
+							},
+						},
+					},
+				},
+			},
+			{
+				Role: schemas.ChatMessageRoleTool,
+				ChatToolMessage: &schemas.ChatToolMessage{
+					ToolCallID: schemas.Ptr("call_1"),
+				},
+			},
+		},
+	}
+
+	env := provider.BuildEnvelopeForTest(testCtx(), chatReq, zed.ZedInnerAnthropic)
+	if env == nil {
+		t.Fatal("nil envelope")
+	}
+	raw, err := json.Marshal(env.ProviderRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I=") || strings.Contains(string(raw), "redacted_thinking") {
+		t.Fatalf("expected Gemini skip_thought_signature_validator sentinel stripped, got %s", raw)
+	}
+	var inner struct {
+		Messages []struct {
+			Role    string                   `json:"role"`
+			Content []map[string]interface{} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &inner); err != nil {
+		t.Fatal(err)
+	}
+	var sawToolUse, sawToolResult bool
+	for _, msg := range inner.Messages {
+		for _, block := range msg.Content {
+			switch block["type"] {
+			case "tool_use":
+				sawToolUse = true
+			case "tool_result":
+				sawToolResult = true
+				if _, ok := block["is_error"]; !ok {
+					t.Fatal("tool_result missing is_error")
+				}
+				if _, ok := block["content"]; !ok {
+					t.Fatal("tool_result missing content")
+				}
+			}
+		}
+	}
+	if !sawToolUse || !sawToolResult {
+		t.Fatalf("sawToolUse=%v sawToolResult=%v, want both true", sawToolUse, sawToolResult)
+	}
+}
+
 func ptrRole(r schemas.ResponsesMessageRoleType) *schemas.ResponsesMessageRoleType {
 	return &r
 }

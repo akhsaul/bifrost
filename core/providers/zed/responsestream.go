@@ -97,7 +97,10 @@ func (provider *ZedProvider) openResponsesStream(
 			if err := sonic.Unmarshal(line, &parsed); err != nil {
 				return nil
 			}
-			if parsed.Status != nil || parsed.Event == nil {
+			if len(parsed.Status) > 0 {
+				return parsed.statusError()
+			}
+			if parsed.Event == nil {
 				return nil
 			}
 			eventBytes, err := sonic.Marshal(parsed.Event.Raw)
