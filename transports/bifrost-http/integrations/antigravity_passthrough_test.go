@@ -1,13 +1,18 @@
 package integrations
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"strings"
 	"testing"
 
+	"github.com/bytedance/sonic"
 	"github.com/fasthttp/router"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -167,4 +172,50 @@ func TestAntigravityPassthroughRouter_ProxyInterception(t *testing.T) {
 		handled := passthroughRouter.handleAntigravityProxy(ctx, "/v1internal:streamGenerateContent", body)
 		assert.False(t, handled)
 	})
+}
+
+func TestSSEReaderStreamWriter_NoBufferAliasingUnderBufio(t *testing.T) {
+	reader := lib.NewSSEStreamReader()
+	streamChan := make(chan *schemas.BifrostStreamChunk, 128)
+	for i := 0; i < 120; i++ {
+		delta := "chunk-payload-text-for-antigravity-stream-"
+		streamChan <- &schemas.BifrostStreamChunk{
+			BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+				Type:  schemas.ResponsesStreamResponseTypeOutputTextDelta,
+				Delta: &delta,
+			},
+		}
+	}
+	close(streamChan)
+
+	go func() {
+		defer reader.Done()
+		writer := bufio.NewWriter(&sseReaderStreamWriter{reader: reader})
+		err := proxy.StreamBifrostResponsesToAntigravitySSE(writer, streamChan, "claude-haiku-5-5", nil)
+		assert.NoError(t, err)
+		_ = writer.Flush()
+	}()
+
+	var raw strings.Builder
+	buf := make([]byte, 256)
+	for {
+		n, err := reader.Read(buf)
+		if n > 0 {
+			raw.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+	}
+
+	frames := strings.Split(strings.TrimSpace(raw.String()), "\n\n")
+	require.Len(t, frames, 120)
+	for _, frame := range frames {
+		require.True(t, strings.HasPrefix(frame, "data: "), "frame = %q", frame)
+		payload := strings.TrimPrefix(frame, "data: ")
+		var parsed map[string]any
+		require.NoError(t, sonic.Unmarshal([]byte(payload), &parsed), "corrupted JSON frame: %s", payload)
+		assert.Contains(t, parsed, "response")
+	}
 }

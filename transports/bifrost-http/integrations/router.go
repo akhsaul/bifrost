@@ -674,7 +674,10 @@ type sseReaderStreamWriter struct {
 }
 
 func (w *sseReaderStreamWriter) Write(p []byte) (int, error) {
-	if !w.reader.Send(p) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !w.reader.Send(append([]byte(nil), p...)) {
 		return 0, io.ErrClosedPipe
 	}
 	return len(p), nil

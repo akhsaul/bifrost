@@ -113,8 +113,13 @@ func (provider *ZedProvider) openResponsesStream(
 			}
 			if streamResp.Type == schemas.ResponsesStreamResponseTypeCompleted ||
 				streamResp.Type == schemas.ResponsesStreamResponseTypeIncomplete {
+				streamResp.ExtraFields.Provider = schemas.Zed
+				streamResp.ExtraFields.RequestType = schemas.ResponsesStreamRequest
 				if sendBackRawRequest {
 					providerUtils.ParseAndSetRawRequest(&streamResp.ExtraFields, jsonBody)
+				}
+				if sendBackRawResponse {
+					streamResp.ExtraFields.RawResponse = string(line)
 				}
 				streamResp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
@@ -123,6 +128,8 @@ func (provider *ZedProvider) openResponsesStream(
 				sawCompleted = true
 				return nil
 			}
+			streamResp.ExtraFields.Provider = schemas.Zed
+			streamResp.ExtraFields.RequestType = schemas.ResponsesStreamRequest
 			streamResp.ExtraFields.ChunkIndex = streamResp.SequenceNumber
 			streamResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
 			lastChunkTime = now()
@@ -136,6 +143,9 @@ func (provider *ZedProvider) openResponsesStream(
 		if streamErr != nil {
 			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, provider.logger, postHookSpanFinalizer)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		if !sawCompleted {

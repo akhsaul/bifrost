@@ -172,13 +172,17 @@ func (provider *ZedProvider) openCompletionsStream(
 			return
 		}
 
-		forwarder := newChatForwarder(ctx, postHookRunner, responseChan, requestModel, innerProvider, jsonBody, startTime)
+		forwarder := newChatForwarder(ctx, postHookRunner, responseChan, requestModel, innerProvider, jsonBody, startTime, sendBackRawResponse)
+		defer forwarder.close()
 		streamErr := readZedStream(ctx, resp, func(line []byte) *schemas.BifrostError {
 			return forwarder.feedLine(ctx, line, sendBackRawResponse)
 		})
 		if streamErr != nil {
 			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, provider.logger, postHookSpanFinalizer)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		forwarder.finish(ctx, startTime, sendBackRawRequest)

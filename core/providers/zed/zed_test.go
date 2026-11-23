@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -395,6 +397,312 @@ func BenchmarkZed_ChatCompletion(b *testing.B) {
 			ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
 			if _, bErr := provider.ChatCompletion(ctx, key, req); bErr != nil {
 				b.Fatal(bErr)
+			}
+		}
+	})
+}
+
+func noopPostHookRunner(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+	return resp, err
+}
+
+func TestZed_ResponsesStream_AnthropicFallback(t *testing.T) {
+	fixtureBytes, err := os.ReadFile(filepath.Join("testdata", "zed-resp-anthropic.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := strings.TrimSpace(string(fixtureBytes))
+	wantLines := strings.Split(fixture, "\n")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-resp-fallback"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"anthropic","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprint(w, fixture+"\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewZedProvider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "zed-resp-fallback-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-resp"),
+			AccessToken:    *schemas.NewSecretVar("tok-resp"),
+			OrganizationID: schemas.NewSecretVar("org-resp"),
+		},
+	}
+
+	ctx := testContext()
+	ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+	ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+	ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+	ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+
+	req := &schemas.BifrostResponsesRequest{
+		Model: "claude-haiku-4-5",
+		Input: []schemas.ResponsesMessage{
+			{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	var hookRawReq any
+	var hookRawRespLines []string
+	capturingHook := func(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		if resp != nil && resp.ResponsesStreamResponse != nil {
+			ef := resp.ResponsesStreamResponse.ExtraFields
+			if ef.RawRequest != nil {
+				hookRawReq = ef.RawRequest
+			}
+			if rawStr, ok := ef.RawResponse.(string); ok && rawStr != "" {
+				hookRawRespLines = append(hookRawRespLines, strings.Split(rawStr, "\n")...)
+			}
+		}
+		return resp, bErr
+	}
+
+	stream, bErr := provider.ResponsesStream(ctx, capturingHook, nil, key, req)
+	if bErr != nil {
+		t.Fatalf("ResponsesStream: %v", bErr.Error)
+	}
+
+	var completedCount int
+	var hasTextDelta, hasReasoningDelta bool
+	var finalUsage *schemas.ResponsesResponseUsage
+
+	for chunk := range stream {
+		if chunk.BifrostError != nil {
+			t.Fatalf("unexpected stream error: %+v", chunk.BifrostError)
+		}
+		if chunk.BifrostChatResponse != nil {
+			t.Fatalf("expected BifrostResponsesStreamResponse on fallback, got BifrostChatResponse")
+		}
+		if chunk.BifrostResponsesStreamResponse == nil {
+			continue
+		}
+		sr := chunk.BifrostResponsesStreamResponse
+		if sr.ExtraFields.Provider != schemas.Zed {
+			t.Errorf("ExtraFields.Provider = %q, want %q", sr.ExtraFields.Provider, schemas.Zed)
+		}
+		if sr.ExtraFields.RequestType != schemas.ResponsesStreamRequest {
+			t.Errorf("ExtraFields.RequestType = %q, want %q", sr.ExtraFields.RequestType, schemas.ResponsesStreamRequest)
+		}
+		if sr.ExtraFields.ConvertedRequestType != schemas.ChatCompletionRequest {
+			t.Errorf("ExtraFields.ConvertedRequestType = %q, want %q", sr.ExtraFields.ConvertedRequestType, schemas.ChatCompletionRequest)
+		}
+		if sr.ExtraFields.RawRequest != nil || sr.ExtraFields.RawResponse != nil {
+			t.Errorf("expected client chunk raw fields dropped under DropRaw*FromClient, got req=%v resp=%v", sr.ExtraFields.RawRequest, sr.ExtraFields.RawResponse)
+		}
+		switch sr.Type {
+		case schemas.ResponsesStreamResponseTypeReasoningSummaryTextDelta:
+			hasReasoningDelta = true
+		case schemas.ResponsesStreamResponseTypeOutputTextDelta:
+			hasTextDelta = true
+		case schemas.ResponsesStreamResponseTypeCompleted:
+			completedCount++
+			if sr.Response != nil {
+				finalUsage = sr.Response.Usage
+			}
+		}
+	}
+
+	if !hasReasoningDelta {
+		t.Error("expected reasoning summary delta on fallback ResponsesStream")
+	}
+	if !hasTextDelta {
+		t.Error("expected output_text delta on fallback ResponsesStream")
+	}
+	if completedCount != 1 {
+		t.Errorf("completed event count = %d, want 1", completedCount)
+	}
+	if hookRawReq == nil {
+		t.Error("expected RawRequest delivered to postHookRunner on terminal ResponsesStream chunk")
+	}
+	if len(hookRawRespLines) != len(wantLines) {
+		t.Errorf("captured raw response lines = %d, want %d", len(hookRawRespLines), len(wantLines))
+	}
+	if finalUsage == nil || finalUsage.InputTokens != 31973 || finalUsage.OutputTokens != 265 {
+		t.Errorf("final usage = %+v, want input=31973 output=265", finalUsage)
+	}
+}
+
+func TestZed_ResponsesStream_Cancellation(t *testing.T) {
+	firstChunkSent := make(chan struct{})
+	releaseServer := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-cancel"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"anthropic","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			flusher, _ := w.(http.Flusher)
+			_, _ = fmt.Fprintln(w, `{"event":{"type":"message_start","message":{"id":"msg_cancel","type":"message","role":"assistant","content":[],"model":"claude-haiku-4-5","usage":{"input_tokens":5,"output_tokens":1}}}}`)
+			_, _ = fmt.Fprintln(w, `{"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}`)
+			_, _ = fmt.Fprintln(w, `{"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}}`)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			close(firstChunkSent)
+			<-releaseServer
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer close(releaseServer)
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewZedProvider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "zed-cancel-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-cancel"),
+			AccessToken:    *schemas.NewSecretVar("tok-cancel"),
+			OrganizationID: schemas.NewSecretVar("org-cancel"),
+		},
+	}
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := schemas.NewBifrostContext(baseCtx, time.Time{})
+	req := &schemas.BifrostResponsesRequest{
+		Model: "claude-haiku-4-5",
+		Input: []schemas.ResponsesMessage{
+			{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	var hookCompleted, hookCancelled bool
+	cancelHook := func(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		if resp != nil && resp.ResponsesStreamResponse != nil && resp.ResponsesStreamResponse.Type == schemas.ResponsesStreamResponseTypeCompleted {
+			hookCompleted = true
+		}
+		if bErr != nil && bErr.Error != nil && bErr.Error.Type != nil && *bErr.Error.Type == schemas.RequestCancelled {
+			hookCancelled = true
+		}
+		return resp, bErr
+	}
+
+	stream, bErr := provider.ResponsesStream(ctx, cancelHook, nil, key, req)
+	if bErr != nil {
+		t.Fatalf("ResponsesStream: %v", bErr.Error)
+	}
+
+	<-firstChunkSent
+	// Read until at least one chunk arrives before cancelling.
+	<-stream
+	cancel()
+
+	for range stream {
+	}
+	if hookCompleted {
+		t.Fatal("cancelled stream must not emit response.completed")
+	}
+	if !hookCancelled {
+		t.Fatal("cancelled stream must deliver RequestCancelled error to postHookRunner")
+	}
+}
+
+func BenchmarkZed_ResponsesStream(b *testing.B) {
+	fixtureBytes, err := os.ReadFile(filepath.Join("testdata", "zed-resp-anthropic.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	payload := strings.TrimSpace(string(fixtureBytes)) + "\n"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/client/llm_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"llm-tok-bench-stream"}`))
+		case "/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"provider":"anthropic","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}`))
+		case "/completions":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = fmt.Fprint(w, payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := zed.NewZedProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: server.URL},
+	}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := schemas.Key{
+		ID: "zed-bench-stream-key",
+		ZedKeyConfig: &schemas.ZedKeyConfig{
+			UserID:         *schemas.NewSecretVar("uid-bs"),
+			AccessToken:    *schemas.NewSecretVar("tok-bs"),
+			OrganizationID: schemas.NewSecretVar("org-bs"),
+		},
+	}
+	req := &schemas.BifrostResponsesRequest{
+		Model: "claude-haiku-4-5",
+		Input: []schemas.ResponsesMessage{
+			{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+
+	b.Run("AnthropicFallback_NoCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			stream, bErr := provider.ResponsesStream(ctx, noopPostHookRunner, nil, key, req)
+			if bErr != nil {
+				b.Fatal(bErr)
+			}
+			for range stream {
+			}
+		}
+	})
+
+	b.Run("AnthropicFallback_WithCapture", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			ctx := testContext()
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, true)
+			ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+			ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+			stream, bErr := provider.ResponsesStream(ctx, noopPostHookRunner, nil, key, req)
+			if bErr != nil {
+				b.Fatal(bErr)
+			}
+			for range stream {
 			}
 		}
 	})
