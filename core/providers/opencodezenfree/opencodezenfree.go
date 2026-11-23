@@ -158,31 +158,6 @@ func systemPromptText(msg schemas.ResponsesMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-// isTitleGenerationResponsesRequest reports whether the responses request
-// carries a session-title generation system prompt. Checks the top-level
-// instructions (post-hoist) and any system-role input items not yet hoisted
-// (when instructions were explicitly set, extractSystemPromptToInstructions
-// leaves input items in place).
-func isTitleGenerationResponsesRequest(request *schemas.BifrostResponsesRequest) bool {
-	if request == nil {
-		return false
-	}
-	if request.Params != nil && request.Params.Instructions != nil {
-		if isTitleGenerationPrompt(*request.Params.Instructions) {
-			return true
-		}
-	}
-	for _, msg := range request.Input {
-		if msg.Role == nil || (*msg.Role != schemas.ResponsesInputMessageRoleSystem && *msg.Role != schemas.ResponsesInputMessageRoleDeveloper) {
-			continue
-		}
-		if isTitleGenerationPrompt(responsesMessageText(msg)) {
-			return true
-		}
-	}
-	return false
-}
-
 // responsesMessageText extracts the readable text of a Responses input
 // message, handling both plain string content and text content blocks.
 func responsesMessageText(msg schemas.ResponsesMessage) string {
@@ -336,11 +311,7 @@ func ensureOpencodeZenFreeDefaults(request *schemas.BifrostResponsesRequest, ses
 	if !hasReasoningInclude {
 		request.Params.Include = append(request.Params.Include, opencodeIncludeReasoningEncryptedContent)
 	}
-	// Session-title generation prompts are plain single prompts with no
-	// tools; attaching the dummy edit/read/shell placeholders breaks them.
-	if !isTitleGenerationResponsesRequest(request) {
-		ensureOpencodeZenFreeTools(request.Params)
-	}
+	ensureOpencodeZenFreeTools(request.Params)
 }
 
 // extractChatSystemPrompts gathers text from system and developer messages in a chat request.

@@ -41,27 +41,6 @@ func chatToolName(tool schemas.ChatTool) string {
 	return ""
 }
 
-// titleGenerationPhrases are case-insensitive substrings identifying a
-// session-title generation prompt. The agent sends these as plain single
-// prompts (no tools); attaching the dummy edit/read/shell placeholders
-// breaks them, so defaults skip the tool fill when any of these match.
-var titleGenerationPhrases = []string{"title generator", "conversation title", "generate title"}
-
-// isTitleGenerationPrompt reports whether text looks like a session-title
-// generation prompt (case-insensitive substring match).
-func isTitleGenerationPrompt(text string) bool {
-	if text == "" {
-		return false
-	}
-	lower := strings.ToLower(text)
-	for _, phrase := range titleGenerationPhrases {
-		if strings.Contains(lower, phrase) {
-			return true
-		}
-	}
-	return false
-}
-
 // chatMessageText extracts the readable text of a chat message, handling
 // both plain string content and text content blocks.
 func chatMessageText(msg schemas.ChatMessage) string {
@@ -81,21 +60,6 @@ func chatMessageText(msg schemas.ChatMessage) string {
 		}
 	}
 	return strings.Join(parts, "\n")
-}
-
-// isTitleGenerationChatRequest reports whether the chat input carries a
-// session-title generation system prompt. Only system/developer messages
-// are inspected; user and tool messages never opt out of the dummy tools.
-func isTitleGenerationChatRequest(input []schemas.ChatMessage) bool {
-	for _, msg := range input {
-		if msg.Role != schemas.ChatMessageRoleSystem && msg.Role != schemas.ChatMessageRoleDeveloper {
-			continue
-		}
-		if isTitleGenerationPrompt(chatMessageText(msg)) {
-			return true
-		}
-	}
-	return false
 }
 
 // hasChatSystemPrompt reports whether the chat input already carries a
@@ -183,7 +147,6 @@ func ensureChatEnvTag(input []schemas.ChatMessage) {
 //   - a leading system message (DefaultInstructions) when no system prompt exists
 //   - appending OpencodeEnvTag to existing system prompt if missing <env>
 //   - a dummy placeholder for each of edit/read/shell the client did not send
-//     (skipped for session-title generation prompts, which must carry no tools)
 //   - store=false when unset
 func ensureOpencodeZenFreeChatDefaults(request *schemas.BifrostChatRequest) {
 	if request == nil {
@@ -214,9 +177,6 @@ func ensureOpencodeZenFreeChatDefaults(request *schemas.BifrostChatRequest) {
 			(*request.Params.Reasoning.Effort == "auto" && len(levels) > 0 && !slices.Contains(levels, "auto")) {
 			request.Params.Reasoning.Effort = schemas.Ptr(defaultEffort)
 		}
-	}
-	if isTitleGenerationChatRequest(request.Input) {
-		return
 	}
 	present := make(map[string]bool, len(request.Params.Tools))
 	for _, tool := range request.Params.Tools {

@@ -1541,9 +1541,9 @@ func TestOpencodeZenFreeChatDefaults(t *testing.T) {
 	}
 }
 
-func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
-	// Each title-generation phrase must suppress the dummy tool fill while
-	// keeping the other defaults (system prompt preserved, store=false).
+func TestOpencodeZenFreeChatTitleGenerationPreservesDummyTools(t *testing.T) {
+	// Title generation requests must still receive dummy tools (edit/read/shell)
+	// while keeping the other defaults (system prompt preserved, store=false).
 	for _, prompt := range []string{
 		"You are a title generator for chat sessions.",
 		"Generate a conversation title from the messages below.",
@@ -1558,8 +1558,8 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 			},
 		}
 		ensureOpencodeZenFreeChatDefaults(req)
-		if len(req.Params.Tools) != 0 {
-			t.Errorf("prompt %q: expected no dummy tools, got %+v", prompt, req.Params.Tools)
+		if len(req.Params.Tools) != 3 {
+			t.Errorf("prompt %q: expected 3 dummy tools, got %+v", prompt, req.Params.Tools)
 		}
 		if req.Params.Store == nil || *req.Params.Store != false {
 			t.Errorf("prompt %q: expected store=false, got %+v", prompt, req.Params)
@@ -1570,7 +1570,7 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 		}
 	}
 
-	// Title prompt already carrying <env> must skip tools and keep prompt untouched.
+	// Title prompt already carrying <env> must still get dummy tools and keep prompt untouched.
 	alreadyEnvTitle := &schemas.BifrostChatRequest{
 		Model: "space-bunny-free",
 		Input: []schemas.ChatMessage{
@@ -1578,14 +1578,14 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 		},
 	}
 	ensureOpencodeZenFreeChatDefaults(alreadyEnvTitle)
-	if len(alreadyEnvTitle.Params.Tools) != 0 {
-		t.Errorf("expected no dummy tools for title prompt with env, got %+v", alreadyEnvTitle.Params.Tools)
+	if len(alreadyEnvTitle.Params.Tools) != 3 {
+		t.Errorf("expected 3 dummy tools for title prompt with env, got %+v", alreadyEnvTitle.Params.Tools)
 	}
 	if *alreadyEnvTitle.Input[0].Content.ContentStr != "title generator\n<env>Working directory: /foo</env>" {
 		t.Errorf("title prompt with env must be preserved as-is, got %q", *alreadyEnvTitle.Input[0].Content.ContentStr)
 	}
 
-	// Content-block system prompt with a title phrase must also skip tools.
+	// Content-block system prompt with a title phrase must also get dummy tools.
 	blockReq := &schemas.BifrostChatRequest{
 		Model: "space-bunny-free",
 		Input: []schemas.ChatMessage{{
@@ -1597,11 +1597,11 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 		}},
 	}
 	ensureOpencodeZenFreeChatDefaults(blockReq)
-	if len(blockReq.Params.Tools) != 0 {
-		t.Errorf("expected no dummy tools for block content title prompt, got %+v", blockReq.Params.Tools)
+	if len(blockReq.Params.Tools) != 3 {
+		t.Errorf("expected 3 dummy tools for block content title prompt, got %+v", blockReq.Params.Tools)
 	}
 
-	// Title phrase in a user message must NOT suppress the dummy tools.
+	// Title phrase in a user message must still get the dummy tools.
 	userReq := &schemas.BifrostChatRequest{
 		Model: "space-bunny-free",
 		Input: []schemas.ChatMessage{
@@ -1611,7 +1611,7 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 	}
 	ensureOpencodeZenFreeChatDefaults(userReq)
 	if len(userReq.Params.Tools) != 3 {
-		t.Errorf("user-message title phrase must not skip tools, got %+v", userReq.Params.Tools)
+		t.Errorf("user-message title phrase must get 3 dummy tools, got %+v", userReq.Params.Tools)
 	}
 
 	// Client-sent tools on a title request must be preserved as-is.
@@ -1628,13 +1628,13 @@ func TestOpencodeZenFreeChatTitleGenerationSkipsDummyTools(t *testing.T) {
 		},
 	}
 	ensureOpencodeZenFreeChatDefaults(clientTools)
-	if len(clientTools.Params.Tools) != 1 || clientTools.Params.Tools[0].Function.Name != "mytool" {
-		t.Errorf("client tools must be preserved on title requests, got %+v", clientTools.Params.Tools)
+	if len(clientTools.Params.Tools) != 4 || clientTools.Params.Tools[0].Function.Name != "mytool" {
+		t.Errorf("client tools must be preserved on title requests with missing dummy tools appended, got %+v", clientTools.Params.Tools)
 	}
 }
 
-func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
-	// Title phrase in top-level instructions must suppress the dummy tools.
+func TestOpencodeZenFreeResponsesTitleGenerationPreservesDummyTools(t *testing.T) {
+	// Title phrase in top-level instructions must still receive dummy tools.
 	for _, instructions := range []string{
 		"You are a title generator for chat sessions.",
 		"Generate a conversation title from the messages below.",
@@ -1651,8 +1651,8 @@ func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
 			}},
 		}
 		ensureOpencodeZenFreeDefaults(req, "ses_test")
-		if len(req.Params.Tools) != 0 {
-			t.Errorf("instructions %q: expected no dummy tools, got %+v", instructions, req.Params.Tools)
+		if len(req.Params.Tools) != 3 {
+			t.Errorf("instructions %q: expected 3 dummy tools, got %+v", instructions, req.Params.Tools)
 		}
 		if req.Params.Store == nil || *req.Params.Store != false {
 			t.Errorf("instructions %q: expected store=false, got %+v", instructions, req.Params)
@@ -1660,7 +1660,7 @@ func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
 	}
 
 	// Title phrase in a system input item (hoisted to instructions) must
-	// also suppress the dummy tools.
+	// also receive dummy tools.
 	hoistReq := &schemas.BifrostResponsesRequest{
 		Model: "muse-spark",
 		Input: []schemas.ResponsesMessage{
@@ -1675,15 +1675,15 @@ func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
 		},
 	}
 	ensureOpencodeZenFreeDefaults(hoistReq, "ses_test")
-	if len(hoistReq.Params.Tools) != 0 {
-		t.Errorf("expected no dummy tools for hoisted title prompt, got %+v", hoistReq.Params.Tools)
+	if len(hoistReq.Params.Tools) != 3 {
+		t.Errorf("expected 3 dummy tools for hoisted title prompt, got %+v", hoistReq.Params.Tools)
 	}
 	wantTitle := "you are a conversation title assistant\n" + OpencodeEnvTag
 	if hoistReq.Params.Instructions == nil || *hoistReq.Params.Instructions != wantTitle {
 		t.Errorf("title system prompt must be hoisted to instructions with env tag, got %+v, want %q", hoistReq.Params.Instructions, wantTitle)
 	}
 
-	// Hoisted title prompt that already has <env> must remain untouched.
+	// Hoisted title prompt that already has <env> must remain untouched and receive dummy tools.
 	alreadyEnvHoistReq := &schemas.BifrostResponsesRequest{
 		Model: "muse-spark",
 		Input: []schemas.ResponsesMessage{
@@ -1698,8 +1698,8 @@ func TestOpencodeZenFreeResponsesTitleGenerationSkipsDummyTools(t *testing.T) {
 		},
 	}
 	ensureOpencodeZenFreeDefaults(alreadyEnvHoistReq, "ses_test")
-	if len(alreadyEnvHoistReq.Params.Tools) != 0 {
-		t.Errorf("expected no dummy tools for already-env hoisted title prompt, got %+v", alreadyEnvHoistReq.Params.Tools)
+	if len(alreadyEnvHoistReq.Params.Tools) != 3 {
+		t.Errorf("expected 3 dummy tools for already-env hoisted title prompt, got %+v", alreadyEnvHoistReq.Params.Tools)
 	}
 	if *alreadyEnvHoistReq.Params.Instructions != "you are a conversation title assistant\n<env>Working directory: /my/dir</env>" {
 		t.Errorf("already-env title prompt must be preserved as-is, got %q", *alreadyEnvHoistReq.Params.Instructions)
