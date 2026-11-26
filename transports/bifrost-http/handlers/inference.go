@@ -837,6 +837,10 @@ var PathToTypeMapping = map[string]schemas.RequestType{
 	"/v1/audio/transcriptions":   schemas.TranscriptionRequest,
 	"/v1/images/generations":     schemas.ImageGenerationRequest,
 	"/v1/responses/input_tokens": schemas.CountTokensRequest,
+	"/v1/count_tokens":           schemas.CountTokensRequest,
+	"/v1/counttokens":            schemas.CountTokensRequest,
+	"/count_tokens":              schemas.CountTokensRequest,
+	"/counttokens":               schemas.CountTokensRequest,
 	"/v1/responses/compact":      schemas.CompactionRequest,
 	"/v1/images/edits":           schemas.ImageEditRequest,
 	"/v1/images/variations":      schemas.ImageVariationRequest,
@@ -899,6 +903,10 @@ func (h *CompletionHandler) RegisterRoutes(r *router.Router, middlewares ...sche
 	r.POST("/v1/audio/transcriptions", lib.ChainMiddlewares(h.transcription, baseMiddlewares...))
 	r.POST("/v1/images/generations", lib.ChainMiddlewares(h.imageGeneration, baseMiddlewares...))
 	r.POST("/v1/responses/input_tokens", lib.ChainMiddlewares(h.countTokens, baseMiddlewares...))
+	r.POST("/v1/count_tokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
+	r.POST("/v1/counttokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
+	r.POST("/count_tokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
+	r.POST("/counttokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
 	r.POST("/v1/responses/compact", lib.ChainMiddlewares(h.compaction, baseMiddlewares...))
 	r.POST("/v1/images/edits", lib.ChainMiddlewares(h.imageEdit, baseMiddlewares...))
 	r.POST("/v1/images/variations", lib.ChainMiddlewares(h.imageVariation, baseMiddlewares...))
