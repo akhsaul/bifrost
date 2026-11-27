@@ -13,6 +13,7 @@ import { RuleGroupType } from "react-querybuilder";
 interface CELRuleBuilderProps {
 	onChange?: (celExpression: string, query: RuleGroupType) => void;
 	initialQuery?: RuleGroupType;
+	providers?: string[];
 	models?: string[];
 	allowCustomModels?: boolean;
 	isLoading?: boolean;
@@ -26,6 +27,7 @@ interface CELRuleBuilderProps {
 export function CELRuleBuilder({
 	onChange,
 	initialQuery,
+	providers = [],
 	models = [],
 	isLoading = false,
 	allowCustomModels = true,
@@ -35,7 +37,7 @@ export function CELRuleBuilder({
 	onModeChange,
 	celError = null,
 }: CELRuleBuilderProps) {
-	const fields = useMemo(() => getProxyFields(models), [models]);
+	const fields = useMemo(() => getProxyFields(providers, models), [providers, models]);
 
 	return (
 		<BaseCELRuleBuilder

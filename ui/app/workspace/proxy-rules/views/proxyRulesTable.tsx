@@ -1,6 +1,6 @@
 /**
  * Proxy Rules Table
- * Displays all proxy rules with CRUD actions and inline enable/disable toggle
+ * Displays all proxy rules with CRUD actions, strategy/scope/multi-target summaries, and inline enable/disable toggle
  */
 
 import {
@@ -21,7 +21,6 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PIN_SHADOW_RIGHT } from "@/components/table/columnPinning";
 import { ProviderIconType, RenderProviderIcon } from "@/lib/constants/icons";
-import { getProviderLabel } from "@/lib/constants/logs";
 import { getErrorMessage } from "@/lib/store";
 import { useDeleteProxyRuleMutation, useUpdateProxyRuleMutation } from "@/lib/store/apis/proxyRulesApi";
 import { ProxyRule } from "@/lib/types/proxyRules";
@@ -29,6 +28,7 @@ import { getPriorityBadgeClass, truncateCELExpression } from "@/lib/utils/routin
 import { Edit, MoreHorizontal, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { formatProxyTargetLabel, matchesProxyRuleSearch, resolveProxyRuleTargets } from "../proxyRules.utils";
 
 function ProxyRuleActionsMenu({
 	rule,
@@ -130,18 +130,7 @@ export function ProxyRulesTable({
 		}
 	};
 
-	const filteredRules = (rules || []).filter((rule) => {
-		if (!search.trim()) return true;
-		const s = search.toLowerCase();
-		return (
-			rule.name.toLowerCase().includes(s) ||
-			(rule.description && rule.description.toLowerCase().includes(s)) ||
-			rule.target_provider.toLowerCase().includes(s) ||
-			(rule.target_model && rule.target_model.toLowerCase().includes(s)) ||
-			rule.cel_expression.toLowerCase().includes(s)
-		);
-	});
-
+	const filteredRules = (rules || []).filter((rule) => matchesProxyRuleSearch(rule, search));
 	const ruleToDelete = rules?.find((r) => r.id === deleteRuleId);
 
 	if (isLoading) {
@@ -152,7 +141,9 @@ export function ProxyRulesTable({
 						<TableRow>
 							<TableHead className="w-20">Priority</TableHead>
 							<TableHead>Name</TableHead>
-							<TableHead>Target Destination</TableHead>
+							<TableHead>Scope</TableHead>
+							<TableHead>Strategy</TableHead>
+							<TableHead>Targets</TableHead>
 							<TableHead>Expression</TableHead>
 							<TableHead className="w-24">Enabled</TableHead>
 							<TableHead className="w-16 text-right">Actions</TableHead>
@@ -166,6 +157,12 @@ export function ProxyRulesTable({
 								</TableCell>
 								<TableCell>
 									<div className="bg-muted h-4 w-32 animate-pulse rounded" />
+								</TableCell>
+								<TableCell>
+									<div className="bg-muted h-4 w-20 animate-pulse rounded" />
+								</TableCell>
+								<TableCell>
+									<div className="bg-muted h-4 w-20 animate-pulse rounded" />
 								</TableCell>
 								<TableCell>
 									<div className="bg-muted h-4 w-28 animate-pulse rounded" />
@@ -203,7 +200,9 @@ export function ProxyRulesTable({
 						<TableRow>
 							<TableHead className="w-20">Priority</TableHead>
 							<TableHead>Name</TableHead>
-							<TableHead>Target Destination</TableHead>
+							<TableHead>Scope</TableHead>
+							<TableHead>Strategy</TableHead>
+							<TableHead>Targets</TableHead>
 							<TableHead>Expression</TableHead>
 							<TableHead className="w-24">Enabled</TableHead>
 							<TableHead className="w-16 text-right">Actions</TableHead>
@@ -212,77 +211,117 @@ export function ProxyRulesTable({
 					<TableBody>
 						{filteredRules.length === 0 ? (
 							<TableRow>
-								<TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-sm">
+								<TableCell colSpan={8} className="text-muted-foreground py-8 text-center text-sm">
 									{search ? "No proxy rules match your search." : "No proxy rules configured."}
 								</TableCell>
 							</TableRow>
 						) : (
-							filteredRules.map((rule) => (
-								<TableRow
-									key={rule.id}
-									className="group hover:bg-muted/50 cursor-pointer"
-									onClick={() => (onRowClick ? onRowClick(rule) : onEdit(rule))}
-								>
-									<TableCell>
-										<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>{rule.priority}</div>
-									</TableCell>
-									<TableCell>
-										<div className="flex flex-col">
-											<span className="text-sm font-medium">{rule.name}</span>
-											{rule.description && <span className="text-muted-foreground line-clamp-1 text-xs">{rule.description}</span>}
-										</div>
-									</TableCell>
-									<TableCell>
-										<div className="flex items-center gap-2">
-											<RenderProviderIcon provider={rule.target_provider as ProviderIconType} size="sm" className="h-4 w-4 shrink-0" />
-											<span className="text-sm font-medium">{getProviderLabel(rule.target_provider)}</span>
-											{rule.target_model && <span className="text-muted-foreground font-mono text-xs">/ {rule.target_model}</span>}
-										</div>
-									</TableCell>
-									<TableCell>
-										<span className="text-muted-foreground block max-w-xs truncate font-mono text-xs" title={rule.cel_expression}>
-											{truncateCELExpression(rule.cel_expression)}
-										</span>
-									</TableCell>
-									<TableCell onClick={(e) => e.stopPropagation()}>
-										<Switch
-											data-testid={`proxy-rule-enabled-${rule.id}-switch`}
-											checked={rule.enabled ?? true}
-											size="md"
-											disabled={!canUpdate}
-											onAsyncCheckedChange={async (checked) => {
-												await updateProxyRule({
-													id: rule.id,
-													data: { enabled: checked },
-												})
-													.unwrap()
-													.then(() => {
-														toast.success(`Rule ${checked ? "enabled" : "disabled"} successfully`);
-													})
-													.catch((err) => {
-														toast.error("Failed to update rule", {
-															description: getErrorMessage(err),
-														});
-													});
-											}}
-										/>
-									</TableCell>
-									<TableCell
-										className={`group-hover:bg-muted dark:bg-card dark:group-hover:bg-muted sticky right-0 z-20 bg-white text-right ${PIN_SHADOW_RIGHT}`}
-										onClick={(e) => e.stopPropagation()}
+							filteredRules.map((rule) => {
+								const targets = resolveProxyRuleTargets(rule);
+								const primary = targets[0];
+								return (
+									<TableRow
+										key={rule.id}
+										className="group hover:bg-muted/50 cursor-pointer"
+										onClick={() => (onRowClick ? onRowClick(rule) : onEdit(rule))}
 									>
-										<div className="flex items-center justify-end">
-											<ProxyRuleActionsMenu
-												rule={rule}
-												canUpdate={canUpdate}
-												canDelete={canDelete}
-												onEdit={onEdit}
-												onDelete={setDeleteRuleId}
+										<TableCell>
+											<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>{rule.priority}</div>
+										</TableCell>
+										<TableCell>
+											<div className="flex flex-col">
+												<span className="text-sm font-medium">{rule.name}</span>
+												{rule.description && <span className="text-muted-foreground line-clamp-1 text-xs">{rule.description}</span>}
+											</div>
+										</TableCell>
+										<TableCell>
+											<div className="flex flex-col gap-0.5">
+												<Badge variant="outline" className="w-fit text-[11px]">
+													{rule.scope || "global"}
+												</Badge>
+												{rule.scope_id && (
+													<span className="text-muted-foreground max-w-28 truncate font-mono text-[10px]" title={rule.scope_id}>
+														{rule.scope_id}
+													</span>
+												)}
+											</div>
+										</TableCell>
+										<TableCell>
+											<div className="flex items-center gap-1.5">
+												<Badge variant="secondary" className="text-[11px]">
+													{rule.strategy || "weighted"}
+												</Badge>
+												{rule.chain_rule && (
+													<Badge variant="outline" className="text-[10px]">
+														chain
+													</Badge>
+												)}
+											</div>
+										</TableCell>
+										<TableCell>
+											{primary ? (
+												<div className="flex items-center gap-2">
+													{primary.provider && (
+														<RenderProviderIcon provider={primary.provider as ProviderIconType} size="sm" className="h-4 w-4 shrink-0" />
+													)}
+													<span className="max-w-44 truncate text-xs font-medium" title={targets.map(formatProxyTargetLabel).join(", ")}>
+														{formatProxyTargetLabel(primary)}
+													</span>
+													{targets.length > 1 && (
+														<Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+															+{targets.length - 1}
+														</Badge>
+													)}
+												</div>
+											) : (
+												<span className="text-muted-foreground text-xs">—</span>
+											)}
+										</TableCell>
+										<TableCell>
+											<span className="text-muted-foreground block max-w-xs truncate font-mono text-xs" title={rule.cel_expression}>
+												{truncateCELExpression(rule.cel_expression)}
+											</span>
+										</TableCell>
+										<TableCell onClick={(e) => e.stopPropagation()}>
+											<Switch
+												data-testid={`proxy-rule-enabled-${rule.id}-switch`}
+												checked={rule.enabled ?? true}
+												size="md"
+												disabled={!canUpdate}
+												onAsyncCheckedChange={async (checked) => {
+													await updateProxyRule({
+														id: rule.id,
+														data: { enabled: checked },
+													})
+														.unwrap()
+														.then(() => {
+															toast.success(`Rule ${checked ? "enabled" : "disabled"} successfully`);
+														})
+														.catch((err) => {
+															toast.error("Failed to update rule", {
+																description: getErrorMessage(err),
+															});
+														});
+												}}
 											/>
-										</div>
-									</TableCell>
-								</TableRow>
-							))
+										</TableCell>
+										<TableCell
+											className={`group-hover:bg-muted dark:bg-card dark:group-hover:bg-muted sticky right-0 z-20 bg-white text-right ${PIN_SHADOW_RIGHT}`}
+											onClick={(e) => e.stopPropagation()}
+										>
+											<div className="flex items-center justify-end">
+												<ProxyRuleActionsMenu
+													rule={rule}
+													canUpdate={canUpdate}
+													canDelete={canDelete}
+													onEdit={onEdit}
+													onDelete={setDeleteRuleId}
+												/>
+											</div>
+										</TableCell>
+									</TableRow>
+								);
+							})
 						)}
 					</TableBody>
 				</Table>

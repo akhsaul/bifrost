@@ -141,7 +141,7 @@ func TestAntigravityPassthroughRouter_ProxyInterception(t *testing.T) {
 			Enabled:        bifrost.Ptr(true),
 			Priority:       1,
 			CelExpression:  `system_prompt.contains("research agent")`,
-			TargetProvider: "zed",
+			TargetProvider: bifrost.Ptr("zed"),
 			TargetModel:    bifrost.Ptr("gpt-5-nano"),
 		},
 	}
@@ -159,7 +159,7 @@ func TestAntigravityPassthroughRouter_ProxyInterception(t *testing.T) {
 		assert.False(t, handled)
 	})
 
-	t.Run("chat endpoint without matching rule returns false (falls through)", func(t *testing.T) {
+	t.Run("streamGenerateContent without matching rule denies with 403", func(t *testing.T) {
 		ctx := &fasthttp.RequestCtx{}
 		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
 		body := []byte(`{
@@ -170,7 +170,39 @@ func TestAntigravityPassthroughRouter_ProxyInterception(t *testing.T) {
 			}
 		}`)
 		handled := passthroughRouter.handleAntigravityProxy(ctx, "/v1internal:streamGenerateContent", body)
-		assert.False(t, handled)
+		assert.True(t, handled)
+		assert.Equal(t, fasthttp.StatusForbidden, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "no proxy rule matched")
+	})
+
+	t.Run("generateContent with zero enabled rules denies with 403", func(t *testing.T) {
+		emptyEngine, err := proxy.NewEngine(&mockProxyRuleProvider{}, nil)
+		require.NoError(t, err)
+		emptyRouter := NewAntigravityPassthroughRouter(nil, &mockHandlerStore{}, nil, &testLogger{})
+		emptyRouter.SetProxyEngine(emptyEngine)
+
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		body := []byte(`{"model": "gemini-2.5-flash", "request": {"contents": [{"parts": [{"text": "hi"}]}]}}`)
+		handled := emptyRouter.handleAntigravityProxy(ctx, "/v1internal:generateContent", body)
+		assert.True(t, handled)
+		assert.Equal(t, fasthttp.StatusForbidden, ctx.Response.StatusCode())
+	})
+
+	t.Run("conflicting envelope model and request.model returns 400", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		body := []byte(`{"model": "gemini-2.5-flash", "request": {"model": "gemini-2.5-pro", "contents": []}}`)
+		handled := passthroughRouter.handleAntigravityProxy(ctx, "/v1internal:generateContent", body)
+		assert.True(t, handled)
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "conflicting model fields")
+	})
+
+	t.Run("request.model fallback extracted when top-level model omitted", func(t *testing.T) {
+		model, err := extractAntigravityModel([]byte(`{"request": {"model": "gemini-2.5-flash"}}`))
+		require.NoError(t, err)
+		assert.Equal(t, "gemini-2.5-flash", model)
 	})
 }
 

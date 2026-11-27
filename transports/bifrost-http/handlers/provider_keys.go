@@ -360,6 +360,11 @@ func (h *ProviderHandler) updateProviderKey(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	h.rearmComplexitySemanticClassifier(provider)
+	if h.cbPluginResolver != nil {
+		if cb := h.cbPluginResolver(); cb != nil {
+			cb.GetStore().ResetKey(keyID, provider)
+		}
+	}
 
 	redactedKey, err := h.inMemoryStore.GetProviderKeyRedacted(provider, keyID)
 	if err != nil {

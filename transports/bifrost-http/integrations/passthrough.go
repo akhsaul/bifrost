@@ -327,6 +327,7 @@ func NewAntigravityPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.H
 				strings.Contains(path, "fetchAvailableModels") ||
 				strings.Contains(path, "retrieveUserQuotaSummary")
 		},
+		BodyModelPaths:       []string{"request.model"},
 		PreserveProxyHeaders: true,
 	})
 }

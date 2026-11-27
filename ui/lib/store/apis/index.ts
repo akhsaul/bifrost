@@ -10,6 +10,7 @@ export * from "./featureFlagsApi";
 export * from "./devApi";
 export * from "./governanceApi";
 export * from "./adaptiveRoutingApi";
+export * from "./circuitBreakerApi";
 export * from "./logsApi";
 export * from "./mcpApi";
 export * from "./mcpLogsApi";

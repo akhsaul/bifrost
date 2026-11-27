@@ -17175,6 +17175,7 @@ func TestUpdateGovernanceConfigInStore_RejectsSharedGovernanceIDs(t *testing.T) 
 			nil, nil, // teams
 			nil, nil, // virtual keys
 			nil, nil, nil, // routing rules (add, update, delete)
+			nil, nil, nil, // proxy rules (add, update, delete)
 			nil, nil, // pricing overrides
 			modelAdds, modelUpdates,
 			providerAdds, providerUpdates,
@@ -27983,4 +27984,101 @@ func TestIgnoreBudgetBusinessUnitIDs(t *testing.T) {
 
 	ignoreBudgetBusinessUnitIDs(nil, func(string, ...any) { t.Fatal("no warning for a nil config") })
 	ignoreBudgetBusinessUnitIDs(&ConfigData{}, func(string, ...any) { t.Fatal("no warning without governance") })
+}
+
+func TestLoadConfig_ProxyRulesSyncAndPruning(t *testing.T) {
+	initTestLogger()
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	writeConfig := func(proxyRulesJSON string) {
+		cfg := fmt.Sprintf(`{
+  "source_of_truth": "config.json",
+  "governance": {
+    "proxy_rules": %s
+  }
+}`, proxyRulesJSON)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0o600))
+	}
+
+	writeConfig(`[
+  {
+    "id": "proxy-r1",
+    "name": "Group Adaptive Proxy",
+    "cel_expression": "agent == \"subagent\"",
+    "strategy": "group_adaptive",
+    "chain_rule": true,
+    "targets": [
+      {
+        "provider": "antigravity",
+        "weight": 1.0,
+        "reasoning_effort": "low",
+        "models": [
+          {"model": "gemini-3-flash", "priority": 1},
+          {"model": "gemini-3-pro", "priority": 2}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "proxy-r2",
+    "name": "Legacy Scalar Proxy",
+    "cel_expression": "true",
+    "target_provider": "openai",
+    "target_model": "gpt-4o"
+  }
+]`)
+
+	cfg, err := LoadConfig(ctx, dir)
+	require.NoError(t, err)
+	rules, err := cfg.ConfigStore.GetProxyRules(ctx)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	byID := map[string]configstoreTables.TableProxyRule{}
+	for _, r := range rules {
+		byID[r.ID] = r
+	}
+	require.Len(t, byID["proxy-r1"].Targets, 2)
+	assert.Equal(t, "low", *byID["proxy-r1"].Targets[0].ReasoningEffort)
+	require.Len(t, byID["proxy-r2"].Targets, 1)
+	assert.Equal(t, "openai", *byID["proxy-r2"].Targets[0].Provider)
+	assert.Equal(t, "gpt-4o", *byID["proxy-r2"].Targets[0].Model)
+	cfg.Close(ctx)
+
+	// Prune proxy-r2 when omitted under source_of_truth=config.json.
+	writeConfig(`[
+  {
+    "id": "proxy-r1",
+    "name": "Group Adaptive Proxy",
+    "cel_expression": "agent == \"subagent\"",
+    "strategy": "group_adaptive",
+    "chain_rule": true,
+    "targets": [
+      {
+        "provider": "antigravity",
+        "weight": 1.0,
+        "reasoning_effort": "low",
+        "models": [
+          {"model": "gemini-3-flash", "priority": 1},
+          {"model": "gemini-3-pro", "priority": 2}
+        ]
+      }
+    ]
+  }
+]`)
+
+	cfg2, err := LoadConfig(ctx, dir)
+	require.NoError(t, err)
+	defer cfg2.Close(ctx)
+	rulesAfterPrune, err := cfg2.ConfigStore.GetProxyRules(ctx)
+	require.NoError(t, err)
+	require.Len(t, rulesAfterPrune, 1)
+	assert.Equal(t, "proxy-r1", rulesAfterPrune[0].ID)
+
+	govCfg, err := cfg2.ConfigStore.GetGovernanceConfig(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, govCfg)
+	require.Len(t, govCfg.ProxyRules, 1)
+	require.Len(t, govCfg.ProxyRules[0].Targets, 2)
 }

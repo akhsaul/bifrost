@@ -618,6 +618,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_search_tables"}, run: migrationAddSearchTables},
 	{IDs: []string{"add_proxy_rules_table"}, run: migrationAddProxyRulesTable},
 	{IDs: []string{"add_proxy_rules_query_column"}, run: migrationAddProxyRulesQueryColumn},
+	{IDs: []string{"upgrade_proxy_rules_parity"}, run: migrationUpgradeProxyRulesParity},
 	{IDs: []string{"add_kiro_key_config_columns"}, run: migrationAddKiroKeyConfigColumns},
 	{IDs: []string{"add_model_router_semantic_warmup_column"}, run: migrationAddModelRouterSemanticWarmupColumn},
 	{IDs: []string{"add_count_token_rules_table"}, run: migrationAddCountTokenRulesTable},
@@ -1376,6 +1377,156 @@ func migrationAddProxyRulesQueryColumn(ctx context.Context, db *gorm.DB, logger 
 		},
 		Rollback: func(tx *gorm.DB) error {
 			return dropColumnIfExists(tx.WithContext(ctx), logger, &tables.TableProxyRule{}, "query")
+		},
+	})
+}
+
+func migrationUpgradeProxyRulesParity(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "upgrade_proxy_rules_parity"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			mg := tx.Migrator()
+			if tx.Dialector.Name() == "sqlite" {
+				if mg.HasTable(&tables.TableProxyRule{}) {
+					type pragmaCol struct {
+						Name    string `gorm:"column:name"`
+						NotNull int    `gorm:"column:notnull"`
+					}
+					var cols []pragmaCol
+					if err := tx.Raw(`PRAGMA table_info("proxy_rules")`).Scan(&cols).Error; err != nil {
+						return fmt.Errorf("failed to inspect proxy_rules schema: %w", err)
+					}
+					hasStrategy, hasScope, hasChainRule, targetProviderNotNull := false, false, false, false
+					existingCols := make([]string, 0, len(cols))
+					for _, col := range cols {
+						existingCols = append(existingCols, col.Name)
+						switch col.Name {
+						case "strategy":
+							hasStrategy = true
+						case "scope":
+							hasScope = true
+						case "chain_rule":
+							hasChainRule = true
+						case "target_provider":
+							targetProviderNotNull = col.NotNull != 0
+						}
+					}
+					needsRebuild := !hasStrategy || !hasScope || !hasChainRule || targetProviderNotNull || mg.HasIndex(&tables.TableProxyRule{}, "idx_proxy_rule_name")
+					if needsRebuild && len(existingCols) > 0 {
+						quotedCols := make([]string, 0, len(existingCols))
+						for _, colName := range existingCols {
+							quotedCols = append(quotedCols, quoteSQLiteIdentifier(colName))
+						}
+						colList := strings.Join(quotedCols, ", ")
+						if err := tx.Exec(`DROP TABLE IF EXISTS "proxy_rules__dump"`).Error; err != nil {
+							return fmt.Errorf("failed to clean dump table: %w", err)
+						}
+						if err := tx.Exec(fmt.Sprintf(`CREATE TABLE "proxy_rules__dump" AS SELECT %s FROM "proxy_rules"`, colList)).Error; err != nil {
+							return fmt.Errorf("failed to dump proxy_rules: %w", err)
+						}
+						if err := tx.Exec(`DROP TABLE "proxy_rules"`).Error; err != nil {
+							return fmt.Errorf("failed to drop proxy_rules for schema upgrade: %w", err)
+						}
+						if err := mg.CreateTable(&tables.TableProxyRule{}); err != nil {
+							return fmt.Errorf("failed to recreate proxy_rules table: %w", err)
+						}
+						if err := tx.Exec(fmt.Sprintf(`INSERT INTO "proxy_rules" (%s) SELECT %s FROM "proxy_rules__dump"`, colList, colList)).Error; err != nil {
+							return fmt.Errorf("failed to restore proxy_rules rows: %w", err)
+						}
+						if err := tx.Exec(`DROP TABLE "proxy_rules__dump"`).Error; err != nil {
+							return fmt.Errorf("failed to drop proxy_rules dump table: %w", err)
+						}
+					}
+				} else {
+					if err := mg.CreateTable(&tables.TableProxyRule{}); err != nil {
+						return fmt.Errorf("failed to create proxy_rules table: %w", err)
+					}
+				}
+				if err := tx.AutoMigrate(&tables.TableProxyTarget{}); err != nil {
+					return fmt.Errorf("failed to auto-migrate proxy_targets: %w", err)
+				}
+			} else {
+				if mg.HasIndex(&tables.TableProxyRule{}, "idx_proxy_rule_name") {
+					if err := mg.DropIndex(&tables.TableProxyRule{}, "idx_proxy_rule_name"); err != nil {
+						return fmt.Errorf("failed to drop legacy idx_proxy_rule_name: %w", err)
+					}
+				}
+				if err := tx.AutoMigrate(&tables.TableProxyRule{}, &tables.TableProxyTarget{}); err != nil {
+					return fmt.Errorf("failed to auto-migrate proxy_rules and proxy_targets: %w", err)
+				}
+				if mg.HasColumn(&tables.TableProxyRule{}, "target_provider") {
+					if err := mg.AlterColumn(&tables.TableProxyRule{}, "TargetProvider"); err != nil {
+						return fmt.Errorf("failed to relax target_provider nullability: %w", err)
+					}
+				}
+			}
+			if err := tx.Model(&tables.TableProxyRule{}).Where("strategy IS NULL OR strategy = ''").Update("strategy", "weighted").Error; err != nil {
+				return fmt.Errorf("failed to backfill proxy_rules strategy: %w", err)
+			}
+			if err := tx.Model(&tables.TableProxyRule{}).Where("scope IS NULL OR scope = ''").Update("scope", "global").Error; err != nil {
+				return fmt.Errorf("failed to backfill proxy_rules scope: %w", err)
+			}
+			type legacyProxyRow struct {
+				ID                    string
+				TargetProvider        *string
+				TargetModel           *string
+				TargetKeyID           *string
+				TargetReasoningEffort *string
+			}
+			var legacyRows []legacyProxyRow
+			if err := tx.Table("proxy_rules").
+				Select("id, target_provider, target_model, target_key_id, target_reasoning_effort").
+				Scan(&legacyRows).Error; err != nil {
+				return fmt.Errorf("failed to scan proxy_rules for target backfill: %w", err)
+			}
+			for _, row := range legacyRows {
+				var count int64
+				if err := tx.Table("proxy_targets").Where("rule_id = ?", row.ID).Count(&count).Error; err != nil {
+					return fmt.Errorf("failed to count proxy_targets for rule %s: %w", row.ID, err)
+				}
+				if count > 0 {
+					continue
+				}
+				provider := ""
+				if row.TargetProvider != nil {
+					provider = strings.TrimSpace(*row.TargetProvider)
+				}
+				model := ""
+				if row.TargetModel != nil {
+					model = strings.TrimSpace(*row.TargetModel)
+				}
+				if provider == "" && model == "" {
+					continue
+				}
+				target := tables.TableProxyTarget{
+					ID:     uuid.NewString(),
+					RuleID: row.ID,
+					Weight: 1.0,
+				}
+				if provider != "" {
+					target.Provider = &provider
+				}
+				if model != "" {
+					target.Model = &model
+				}
+				if row.TargetKeyID != nil && strings.TrimSpace(*row.TargetKeyID) != "" {
+					k := strings.TrimSpace(*row.TargetKeyID)
+					target.KeyID = &k
+				}
+				if row.TargetReasoningEffort != nil && strings.TrimSpace(*row.TargetReasoningEffort) != "" {
+					re := strings.TrimSpace(*row.TargetReasoningEffort)
+					target.ReasoningEffort = &re
+				}
+				if err := tx.Create(&target).Error; err != nil {
+					return fmt.Errorf("failed to backfill proxy_target for rule %s: %w", row.ID, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: dropping proxy_targets would discard multi-target proxy rule configurations", migrationName)
 		},
 	})
 }

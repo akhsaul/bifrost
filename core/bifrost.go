@@ -7426,6 +7426,21 @@ func executeRequestWithRetries[T any](
 	model string,
 	req *schemas.BifrostRequest,
 	logger schemas.Logger,
+) (T, *schemas.BifrostError) {
+	return executeRequestWithPoolRetries(ctx, config, requestHandler, keyProvider, requestType, providerKey, model, req, logger, 0)
+}
+
+func executeRequestWithPoolRetries[T any](
+	ctx *schemas.BifrostContext,
+	config *schemas.ProviderConfig,
+	requestHandler func(key schemas.Key) (T, *schemas.BifrostError),
+	keyProvider func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error),
+	requestType schemas.RequestType,
+	providerKey schemas.ModelProvider,
+	model string,
+	req *schemas.BifrostRequest,
+	logger schemas.Logger,
+	rotatablePoolSize int,
 ) (result T, bifrostError *schemas.BifrostError) {
 	var attempts int
 	isStreamRequest := IsStreamRequestType(requestType)
@@ -7468,10 +7483,11 @@ func executeRequestWithRetries[T any](
 	// kinds are in the pool.
 	var deadKeyClasses map[string]schemas.FailureClass
 	var lastModelOrRegionError *schemas.BifrostError
-	// Attempts granted for permanent per-key failures, as opposed to the encrypted-
-	// reasoning strip: subtracting them from extraAttempts gives the budget the loop
+	// Attempts granted for permanent per-key failures and bounded rate-limit pool
+	// rotations: subtracting them from extraAttempts gives the budget the loop
 	// would have had without any key walk.
 	permanentGrants := 0
+	rateLimitGrants := 0
 	lastWasPerKeyFailure := false
 	// True iff the previous attempt failed with a *permanent* per-key error. Used to
 	// suppress backoff on the next attempt only when we genuinely rotated to a different
@@ -7571,7 +7587,7 @@ func executeRequestWithRetries[T any](
 				// key. When the selection finds none, whether because every key is dead or
 				// because the pool filter admits none of the live ones, the last upstream
 				// error is the answer, as it was before the walk existed.
-				grantedAttempt := attempts > config.NetworkConfig.MaxRetries+extraAttempts-permanentGrants
+				grantedAttempt := attempts > config.NetworkConfig.MaxRetries+extraAttempts-permanentGrants-rateLimitGrants
 				// Only collapse into 502 upstream_credentials_exhausted when keyProvider
 				// explicitly signals "every key is dead" via the errAllKeysDead sentinel.
 				// Any other error (custom selector failure, etc.) propagates unchanged so
@@ -7592,6 +7608,7 @@ func executeRequestWithRetries[T any](
 					if bifrostError != nil {
 						extraFields.RawRequest = bifrostError.ExtraFields.RawRequest
 						extraFields.RawResponse = bifrostError.ExtraFields.RawResponse
+						extraFields.NativeErrorResponse = bifrostError.ExtraFields.NativeErrorResponse
 						extraFields.Latency = bifrostError.ExtraFields.Latency
 						extraFields.ConvertedRequestType = bifrostError.ExtraFields.ConvertedRequestType
 						extraFields.DroppedCompatPluginParams = bifrostError.ExtraFields.DroppedCompatPluginParams
@@ -7631,6 +7648,7 @@ func executeRequestWithRetries[T any](
 					if bifrostError != nil {
 						extraFields.RawRequest = bifrostError.ExtraFields.RawRequest
 						extraFields.RawResponse = bifrostError.ExtraFields.RawResponse
+						extraFields.NativeErrorResponse = bifrostError.ExtraFields.NativeErrorResponse
 						extraFields.Latency = bifrostError.ExtraFields.Latency
 						extraFields.ConvertedRequestType = bifrostError.ExtraFields.ConvertedRequestType
 						extraFields.DroppedCompatPluginParams = bifrostError.ExtraFields.DroppedCompatPluginParams
@@ -8141,6 +8159,10 @@ func executeRequestWithRetries[T any](
 				if usedKeyIDs == nil {
 					usedKeyIDs = make(map[string]bool)
 				}
+				if class == schemas.FailureClassRateLimit && !usedKeyIDs[currentKey.ID] && rateLimitGrants < max(rotatablePoolSize-1, 0) {
+					extraAttempts++
+					rateLimitGrants++
+				}
 				usedKeyIDs[currentKey.ID] = true
 			}
 		}
@@ -8461,10 +8483,11 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 		}
 
 		var keys []schemas.Key
-		// keyProvider is passed to executeRequestWithRetries to manage key selection and rotation.
+		// keyProvider is passed to executeRequestWithPoolRetries to manage key selection and rotation.
 		// It is nil when no key is required (e.g. providerRequiresKey=false) or for multi-key
 		// batch/file/container operations that manage their own key lists.
 		var keyProvider func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error)
+		var rotatablePoolSize int
 
 		if providerRequiresKey(provider.GetProviderKey(), config.CustomProviderConfig) {
 			// ListModels needs all enabled/supported keys so providers can aggregate
@@ -8579,29 +8602,36 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					if len(supportedKeys) == 0 {
 						// SkipKeySelection path — keyProvider stays nil, zero Key is used.
 					} else if !canRotate {
-						// Fixed key (explicit ID/name, session stickiness): always
-						// return the same key — *unless* it has been marked permanently
-						// dead this request. A pin has nothing behind it, so surface
-						// errAllKeysDead and the caller emits 502
-						// upstream_credentials_exhausted instead of burning the remaining
-						// retries on the same bad credential. A session's pool carries the
-						// rest of the eligible keys behind its key, so the request moves to
-						// the same pick a rotating pool makes among them (pickFromRotatingPool),
-						// as one without a session would. The session then binds to the key
-						// that served.
+						// Fixed key (explicit ID/name, session stickiness): explicit pin
+						// (len(rest) == 0) always stays on fixedKey unless permanently dead.
+						// Session stickiness (len(rest) > 0) stays on fixedKey only while
+						// neither permanently dead nor rate-limited in this request, then
+						// rotates through pickFromRotatingPool across the full supportedKeys pool.
+						rotatablePoolSize = len(supportedKeys)
 						fixedKey := supportedKeys[0]
 						rest := supportedKeys[1:]
 						provKey := provider.GetProviderKey()
 						mdl := model
-						keyProvider = func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
-							if !deadKeyIDs[fixedKey.ID] {
-								return fixedKey, nil
+						if len(rest) == 0 {
+							keyProvider = func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
+								if !deadKeyIDs[fixedKey.ID] {
+									return fixedKey, nil
+								}
+								return bifrost.pickFromRotatingPool(req.Context, rest, provKey, mdl, usedKeyIDs, deadKeyIDs)
 							}
-							return bifrost.pickFromRotatingPool(req.Context, rest, provKey, mdl, usedKeyIDs, deadKeyIDs)
+						} else {
+							pool := supportedKeys
+							keyProvider = func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
+								if !deadKeyIDs[fixedKey.ID] && !usedKeyIDs[fixedKey.ID] {
+									return fixedKey, nil
+								}
+								return bifrost.pickFromRotatingPool(req.Context, pool, provKey, mdl, usedKeyIDs, deadKeyIDs)
+							}
 						}
 					} else {
 						// Rotating pool: weighted selection with per-cycle exclusion.
 						// Captures supportedKeys, bifrost.keySelector, provider/model by value.
+						rotatablePoolSize = len(supportedKeys)
 						pool := supportedKeys
 						provKey := provider.GetProviderKey()
 						mdl := model
@@ -8661,7 +8691,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 		// pipeline the previous attempt's provider goroutine has already
 		// returned to the pool via its deferred finalizer.
 		if IsStreamRequestType(req.RequestType) {
-			stream, bifrostError = executeRequestWithRetries(req.Context, config, func(k schemas.Key) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
+			stream, bifrostError = executeRequestWithPoolRetries(req.Context, config, func(k schemas.Key) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 				// Arm this attempt's TTFT deadline before the provider dials: it
 				// covers the header wait and the first output chunk. The retry loop
 				// disarms and clears it once the first-chunk check settles.
@@ -8810,9 +8840,9 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					})
 				}
 				return streamCh, streamErr
-			}, keyProvider, req.RequestType, provider.GetProviderKey(), model, &req.BifrostRequest, bifrost.logger)
+			}, keyProvider, req.RequestType, provider.GetProviderKey(), model, &req.BifrostRequest, bifrost.logger, rotatablePoolSize)
 		} else {
-			result, bifrostError = executeRequestWithRetries(req.Context, config, func(k schemas.Key) (*schemas.BifrostResponse, *schemas.BifrostError) {
+			result, bifrostError = executeRequestWithPoolRetries(req.Context, config, func(k schemas.Key) (*schemas.BifrostResponse, *schemas.BifrostError) {
 				if aliasConfig := k.Aliases.ResolveConfig(originalModelRequested); aliasConfig != nil {
 					resolvedModel = aliasConfig.ModelID
 					req.Context.SetValue(schemas.BifrostContextKeyResolvedAlias, &schemas.ResolvedAlias{Key: originalModelRequested, Config: aliasConfig})
@@ -8841,7 +8871,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					return bifrost.runInjectedTools(provider, config, req, k, injectedTools)
 				}
 				return bifrost.handleProviderRequest(provider, config, req, k, keys)
-			}, keyProvider, req.RequestType, provider.GetProviderKey(), model, &req.BifrostRequest, bifrost.logger)
+			}, keyProvider, req.RequestType, provider.GetProviderKey(), model, &req.BifrostRequest, bifrost.logger, rotatablePoolSize)
 			if bifrostError != nil && req.RequestType == schemas.ListModelsRequest {
 				if fallback := bifrost.lastKnownListModelsResponse(req.Context, provider.GetProviderKey(), req.BifrostRequest.ListModelsRequest, bifrostError); fallback != nil {
 					result, bifrostError = fallback, nil

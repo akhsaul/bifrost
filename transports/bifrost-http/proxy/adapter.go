@@ -9,6 +9,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/antigravity"
 	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/tidwall/gjson"
 )
 
 // ToBifrostResponsesRequest converts an Antigravity request body to a BifrostResponsesRequest.
@@ -42,8 +43,13 @@ func ToBifrostResponsesRequestWithMetadata(
 		return nil, nil, fmt.Errorf("antigravity inner request is nil")
 	}
 
+	clientModel := strings.TrimSpace(envelope.Model)
+	if clientModel == "" {
+		clientModel = strings.TrimSpace(gjson.GetBytes(body, "request.model").String())
+	}
+
 	meta := &ConversionMetadata{
-		ClientModel: envelope.Model,
+		ClientModel: clientModel,
 	}
 	if envelope.Request.GenerationConfig != nil && envelope.Request.GenerationConfig.ThinkingConfig != nil {
 		tc := envelope.Request.GenerationConfig.ThinkingConfig
@@ -58,7 +64,7 @@ func ToBifrostResponsesRequestWithMetadata(
 
 	effModel := targetModel
 	if effModel == "" {
-		effModel = envelope.Model
+		effModel = clientModel
 	}
 
 	geminiReq := &gemini.GeminiGenerationRequest{
@@ -113,6 +119,17 @@ func ToBifrostResponsesRequestWithMetadata(
 	return bifrostReq, meta, nil
 }
 
+// ToAntigravityGenerateContentResponse wraps a BifrostResponsesResponse inside the Antigravity
+// unary JSON envelope {"response": ...}.
+func ToAntigravityGenerateContentResponse(resp *schemas.BifrostResponsesResponse) map[string]any {
+	if resp == nil {
+		return nil
+	}
+	return map[string]any{
+		"response": gemini.ToGeminiResponsesResponse(resp),
+	}
+}
+
 // StreamBifrostResponsesToAntigravitySSE reads stream chunks from Bifrost and writes them as Antigravity SSE.
 func StreamBifrostResponsesToAntigravitySSE(
 	w *bufio.Writer,
@@ -120,37 +137,34 @@ func StreamBifrostResponsesToAntigravitySSE(
 	modelVersion string,
 	logger schemas.Logger,
 ) error {
-	if streamChan == nil {
+	return StreamBifrostResponsesWithFirstChunkToAntigravitySSE(w, nil, streamChan, modelVersion, logger)
+}
+
+// StreamBifrostResponsesWithFirstChunkToAntigravitySSE writes an optional pre-read first chunk
+// followed by remaining stream chunks from Bifrost as Antigravity SSE.
+func StreamBifrostResponsesWithFirstChunkToAntigravitySSE(
+	w *bufio.Writer,
+	firstChunk *schemas.BifrostStreamChunk,
+	streamChan chan *schemas.BifrostStreamChunk,
+	modelVersion string,
+	logger schemas.Logger,
+) error {
+	if firstChunk == nil && streamChan == nil {
 		return nil
 	}
 
 	streamState := gemini.NewBifrostToGeminiStreamState()
-
-	for chunk := range streamChan {
+	writeChunk := func(chunk *schemas.BifrostStreamChunk) (done bool, err error) {
 		if chunk == nil {
-			continue
+			return false, nil
 		}
 		if chunk.BifrostError != nil {
-			code := 400
-			if chunk.BifrostError.StatusCode != nil && *chunk.BifrostError.StatusCode != 0 {
-				code = *chunk.BifrostError.StatusCode
-			}
-			msg := "stream terminated by policy"
-			if chunk.BifrostError.Error != nil && chunk.BifrostError.Error.Message != "" {
-				msg = chunk.BifrostError.Error.Message
-			}
-			errEnvelope := map[string]any{
-				"error": map[string]any{
-					"code":    code,
-					"message": msg,
-					"status":  "INVALID_ARGUMENT",
-				},
-			}
-			if data, err := sonic.Marshal(errEnvelope); err == nil {
+			gemErr := gemini.ToGeminiError(chunk.BifrostError)
+			if data, marshalErr := sonic.Marshal(gemErr); marshalErr == nil {
 				_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 				_ = w.Flush()
 			}
-			return nil
+			return true, nil
 		}
 
 		// Handle ResponsesStreamResponse (primary)
@@ -169,14 +183,14 @@ func StreamBifrostResponsesToAntigravitySSE(
 					if logger != nil {
 						logger.Warn("[ProxyAdapter] Failed to marshal SSE chunk: %v", err)
 					}
-					continue
+					return false, nil
 				}
 
 				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-					return err
+					return true, err
 				}
 				if err := w.Flush(); err != nil {
-					return err
+					return true, err
 				}
 			}
 		} else if chunk.BifrostChatResponse != nil && len(chunk.BifrostChatResponse.Choices) > 0 {
@@ -207,10 +221,25 @@ func StreamBifrostResponsesToAntigravitySSE(
 				}
 				data, err := sonic.Marshal(sseEnvelope)
 				if err == nil {
-					fmt.Fprintf(w, "data: %s\n\n", data)
-					w.Flush()
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+					_ = w.Flush()
 				}
 			}
+		}
+		return false, nil
+	}
+
+	if firstChunk != nil {
+		if done, err := writeChunk(firstChunk); done || err != nil {
+			return err
+		}
+	}
+	if streamChan == nil {
+		return nil
+	}
+	for chunk := range streamChan {
+		if done, err := writeChunk(chunk); done || err != nil {
+			return err
 		}
 	}
 

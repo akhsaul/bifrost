@@ -1,7 +1,10 @@
 package proxy
 
 import (
+	"time"
+
 	"github.com/maximhq/bifrost/core/schemas"
+	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 )
 
 // EvaluationContext holds the variables exposed to CEL for proxy rule evaluation.
@@ -12,17 +15,22 @@ type EvaluationContext struct {
 	Path         string            `json:"path"`
 	Method       string            `json:"method"`
 	Headers      map[string]string `json:"headers"`
+	QueryParams  map[string]string `json:"query_params,omitempty"`
 	Body         map[string]any    `json:"body"`
+	RawBody      []byte            `json:"-"`
 }
 
 // ProxyDecision represents the routing outcome from evaluating proxy rules.
 type ProxyDecision struct {
-	TargetProvider        schemas.ModelProvider `json:"target_provider"`
-	TargetModel           string                `json:"target_model"`
-	TargetReasoningEffort string                `json:"target_reasoning_effort"`
-	TargetKeyID           string                `json:"target_key_id"`
-	MatchedRuleID         string                `json:"matched_rule_id"`
-	MatchedRuleName       string                `json:"matched_rule_name"`
+	TargetProvider        schemas.ModelProvider               `json:"target_provider"`
+	TargetModel           string                              `json:"target_model"`
+	TargetModelOverridden bool                                `json:"target_model_overridden"`
+	TargetReasoningEffort string                              `json:"target_reasoning_effort"`
+	TargetKeyID           string                              `json:"target_key_id"`
+	Fallbacks             []configstoreTables.RoutingFallback `json:"fallbacks,omitempty"`
+	TTFTTimeout           time.Duration                       `json:"ttft_timeout,omitempty"`
+	MatchedRuleID         string                              `json:"matched_rule_id"`
+	MatchedRuleName       string                              `json:"matched_rule_name"`
 }
 
 // ConversionMetadata captures original client request details and any

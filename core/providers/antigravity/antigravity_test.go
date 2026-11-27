@@ -264,7 +264,7 @@ func TestParseAntigravityError(t *testing.T) {
 	resp.SetStatusCode(429)
 	resp.SetBody([]byte(`{"error": {"code": 429, "message": "Resource has been exhausted (e.g. check quota).", "status": "RESOURCE_EXHAUSTED"}}`))
 
-	err := parseAntigravityError(resp, "gemini-3.6-flash-high")
+	err := parseAntigravityError(resp, "gemini-3.6-flash-high", schemas.ChatCompletionRequest)
 	if err == nil {
 		t.Fatal("expected non-nil error")
 	}

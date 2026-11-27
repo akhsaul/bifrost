@@ -100,7 +100,7 @@ export function ProxyRulesView() {
 
 	return (
 		<div className="flex flex-col overflow-y-auto">
-			<PageTitle>Manage CEL-based proxy rules for Antigravity chat requests</PageTitle>
+			<PageTitle>Manage CEL-based proxy rules for Antigravity proxy requests</PageTitle>
 
 			<ProxyRulesTable
 				rules={sortedRules}

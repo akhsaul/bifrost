@@ -2663,3 +2663,103 @@ func TestSelectWeightedTargetSplitFollowsTheWeights(t *testing.T) {
 		})
 	}
 }
+
+type mapProxyRuleSource struct {
+	rules    []Rule
+	programs map[string]cel.Program
+}
+
+func (m *mapProxyRuleSource) GetScopedRules(_ context.Context, scope, _ string) []Rule {
+	var out []Rule
+	for _, r := range m.rules {
+		if r.Enabled && r.Scope == scope {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *mapProxyRuleSource) GetProgram(_ context.Context, rule Rule) (cel.Program, error) {
+	return m.programs[rule.ID], nil
+}
+
+func TestEvaluateRules_NilGovernanceStoreAndProxyRuleFields(t *testing.T) {
+	store, err := NewLocalStore(context.Background(), NewMockLogger(), nil)
+	require.NoError(t, err)
+	depth := DefaultChainMaxDepth
+	engine, err := NewEngine(store, nil, NewMockLogger(), &depth)
+	require.NoError(t, err)
+
+	env, err := CreateCELEnvironment(CELOptions{IncludeProxyFields: true})
+	require.NoError(t, err)
+
+	prog1, err := CompileRuleProgram(env, `agent == "subagent" && body["request"]["generationConfig"]["thinkingLevel"] == "low"`)
+	require.NoError(t, err)
+	prog2, err := CompileRuleProgram(env, `false && system_prompt.contains("never")`)
+	require.NoError(t, err)
+
+	src := &mapProxyRuleSource{
+		rules: []Rule{
+			RuleFromProxyRule(&configstoreTables.TableProxyRule{
+				ID:            "p-short",
+				Name:          "Short Circuit",
+				Priority:      0,
+				Enabled:       bifrost.Ptr(true),
+				CelExpression: `false && system_prompt.contains("never")`,
+				Scope:         "global",
+				Targets: []configstoreTables.TableProxyTarget{
+					{Provider: bifrost.Ptr("zed"), Weight: 1.0},
+				},
+			}),
+			RuleFromProxyRule(&configstoreTables.TableProxyRule{
+				ID:                    "p-match",
+				Name:                  "Subagent Rule",
+				Priority:              1,
+				Enabled:               bifrost.Ptr(true),
+				CelExpression:         `agent == "subagent" && body["request"]["generationConfig"]["thinkingLevel"] == "low"`,
+				TargetProvider:        bifrost.Ptr("openai"),
+				TargetReasoningEffort: bifrost.Ptr("low"),
+			}),
+		},
+		programs: map[string]cel.Program{
+			"p-match": prog1,
+			"p-short": prog2,
+		},
+	}
+
+	sysPromptCalls := 0
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now())
+	decision, err := engine.EvaluateRules(ctx, &EvaluationContext{
+		Provider: schemas.Antigravity,
+		Model:    "gemini-3-flash",
+		Path:     "/antigravity/v1internal:generateContent",
+		Method:   "POST",
+		ComputeAgent: func() string {
+			return "subagent"
+		},
+		ComputeSystemPrompt: func() string {
+			sysPromptCalls++
+			return "hello"
+		},
+		ComputeBody: func() map[string]any {
+			return map[string]any{
+				"request": map[string]any{
+					"generationConfig": map[string]any{"thinkingLevel": "low"},
+				},
+			}
+		},
+	}, src, schemas.RoutingEngineProxyRule)
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	assert.Equal(t, "openai", decision.Provider)
+	assert.Equal(t, "gemini-3-flash", decision.Model)
+	assert.False(t, decision.ModelOverridden)
+	assert.Equal(t, "low", decision.ReasoningEffort)
+	assert.Zero(t, sysPromptCalls, "short-circuited false && system_prompt must not invoke ComputeSystemPrompt")
+	assert.Nil(t, ctx.Value(schemas.BifrostContextKeyGovernanceRoutingRuleID), "proxy evaluation must not stamp routing rule ID")
+
+	// ModelOverridden true when chain or target specifies a model.
+	require.Error(t, ValidateProxyCELExpression(""))
+	require.Error(t, ValidateProxyCELExpression("agent"))
+	require.NoError(t, ValidateProxyCELExpression(`agent == "subagent" && path.contains("generateContent")`))
+}

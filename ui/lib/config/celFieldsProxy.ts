@@ -1,9 +1,9 @@
 /**
  * CEL Fields Configuration for Proxy Rules
- * Defines available fields for building Antigravity proxy rule expressions
+ * Merges proxy-specific CEL variables with routing CEL variables (proxy wins on duplicates).
  */
 
-import { CELFieldDefinition } from "@/lib/config/celFieldsRouting";
+import { baseRoutingFields, CELFieldDefinition, getRoutingFields } from "@/lib/config/celFieldsRouting";
 
 export const baseProxyFields: CELFieldDefinition[] = [
 	{
@@ -70,12 +70,33 @@ export const baseProxyFields: CELFieldDefinition[] = [
 		],
 		description: "HTTP request method.",
 	},
+	{
+		name: "body",
+		label: "Request Body",
+		placeholder: "e.g., model:gemini-3.8-flash or user_agent:antigravity",
+		inputType: "keyValue",
+		valueEditorType: "keyValue",
+		operators: ["=", "!=", "contains", "beginsWith", "endsWith", "matches", "null", "notNull"],
+		defaultOperator: "=",
+		description: "Parsed JSON request body fields (format: field_key:value; bodies > 1 MiB yield empty map).",
+	},
+];
+
+const proxyFieldNames = new Set(baseProxyFields.map((f) => f.name));
+
+/**
+ * Merged static field list: baseProxyFields first, followed by baseRoutingFields excluding duplicates
+ * (such as "model" and "headers", where proxy definitions win).
+ */
+export const mergedProxyFields: CELFieldDefinition[] = [
+	...baseProxyFields,
+	...baseRoutingFields.filter((f) => !proxyFieldNames.has(f.name)),
 ];
 
 /**
- * Get proxy fields populated with dynamic values if needed
+ * Get proxy fields populated with dynamic provider and model values.
  */
-export function getProxyFields(models: string[] = []): CELFieldDefinition[] {
+export function getProxyFields(providers: string[] = [], models: string[] = []): CELFieldDefinition[] {
 	const modelValues =
 		models.length > 0
 			? models.map((model) => ({
@@ -84,7 +105,9 @@ export function getProxyFields(models: string[] = []): CELFieldDefinition[] {
 				}))
 			: [];
 
-	return baseProxyFields.map((field) => {
+	const dynamicRoutingFields = getRoutingFields(providers, models).filter((f) => !proxyFieldNames.has(f.name));
+
+	const hydratedProxyFields = baseProxyFields.map((field) => {
 		if (field.name === "model" && modelValues.length > 0) {
 			return {
 				...field,
@@ -93,4 +116,6 @@ export function getProxyFields(models: string[] = []): CELFieldDefinition[] {
 		}
 		return field;
 	});
+
+	return [...hydratedProxyFields, ...dynamicRoutingFields];
 }

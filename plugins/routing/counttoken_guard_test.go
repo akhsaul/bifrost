@@ -63,3 +63,46 @@ func TestPreRequestHook_SkipsWhenCountTokenRuleMatched(t *testing.T) {
 	assert.Equal(t, schemas.OpenAI, req2.CountTokensRequest.Provider)
 	assert.Equal(t, "gpt-4o-mini", req2.CountTokensRequest.Model)
 }
+
+func TestPreRequestHook_ProxyRuleMatchedSuppressesRoutingAndKeepsAllowlistAndLB(t *testing.T) {
+	store, err := rules.NewLocalStore(context.Background(), rules.NewMockLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertRule(context.Background(), &configstoreTables.TableRoutingRule{
+		ID:            "routing-override",
+		Name:          "Should Not Run",
+		CelExpression: "true",
+		Targets: []configstoreTables.TableRoutingTarget{
+			{
+				Provider: bifrost.Ptr("anthropic"),
+				Model:    bifrost.Ptr("claude-sonnet-4"),
+				Weight:   1.0,
+			},
+		},
+		Enabled:  bifrost.Ptr(true),
+		Scope:    "global",
+		Priority: 0,
+	}))
+
+	mockGov := NewMockGovernance()
+	plugin, err := InitFromStore(context.Background(), nil, rules.NewMockLogger(), nil, store, mockGov)
+	require.NoError(t, err)
+
+	req := &schemas.BifrostRequest{
+		RequestType: schemas.ResponsesRequest,
+		ResponsesRequest: &schemas.BifrostResponsesRequest{
+			Provider: schemas.OpenAI,
+			Model:    "gpt-5-nano",
+		},
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now())
+	ctx.SetValue(schemas.BifrostContextKeyProxyRuleMatched, true)
+	require.NoError(t, plugin.PreRequestHook(ctx, req))
+
+	// Routing rule override was suppressed.
+	assert.Equal(t, schemas.OpenAI, req.ResponsesRequest.Provider)
+	assert.Equal(t, "gpt-5-nano", req.ResponsesRequest.Model)
+	// PublishRoutingAllowlist and LoadBalanceProvider still executed.
+	assert.Equal(t, []string{"gpt-5-nano"}, mockGov.AllowlistModels)
+	assert.Equal(t, []string{"gpt-5-nano"}, mockGov.LoadBalancedModels)
+}

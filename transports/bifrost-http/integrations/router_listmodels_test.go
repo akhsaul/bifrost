@@ -28,6 +28,10 @@ type stubAccessResolver struct {
 	calls     int
 }
 
+func (s *stubAccessResolver) ResolveAccess(_ *schemas.BifrostContext) (schemas.Access, error) {
+	return nil, nil
+}
+
 func (s *stubAccessResolver) NarrowListModelsProviders(bifrostCtx *schemas.BifrostContext) {
 	s.calls++
 	if s.providers == nil {

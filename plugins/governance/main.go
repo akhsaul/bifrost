@@ -1314,7 +1314,7 @@ func (p *GovernancePlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.
 		var bodyModels []string
 		if isPassthrough {
 			if p.bodyNamesModels(provider) {
-				bodyModels = passthroughBodyModels(req)
+				bodyModels = p.passthroughBodyModels(provider, req)
 			}
 			evaluationRequest.ModelUnseen = model == "" && len(bodyModels) == 0
 		}
@@ -1563,6 +1563,21 @@ func forEachKey(object gjson.Result, name string, fn func(gjson.Result)) {
 // passthroughBodyModels returns every distinct model a passthrough body names: the "model" of a
 // JSON object body, or of each task in a JSON array body (Runware). The router has already
 // refused malformed model keys, so a model that is not a string is simply not one here.
+func (p *GovernancePlugin) passthroughBodyModels(provider schemas.ModelProvider, req *schemas.BifrostRequest) []string {
+	models := passthroughBodyModels(req)
+	if len(models) > 0 || req.PassthroughRequest == nil || len(req.PassthroughRequest.Body) == 0 || !gjson.ValidBytes(req.PassthroughRequest.Body) {
+		return models
+	}
+	if p != nil && configuredBaseProvider(p.inMemoryStore, provider) == schemas.Antigravity {
+		if value := gjson.GetBytes(req.PassthroughRequest.Body, "request.model"); value.Type == gjson.String {
+			if m := strings.TrimSpace(value.Str); m != "" {
+				return []string{m}
+			}
+		}
+	}
+	return models
+}
+
 func passthroughBodyModels(req *schemas.BifrostRequest) []string {
 	if req.PassthroughRequest == nil || len(req.PassthroughRequest.Body) == 0 || !gjson.ValidBytes(req.PassthroughRequest.Body) {
 		return nil

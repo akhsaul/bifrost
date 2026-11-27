@@ -431,7 +431,7 @@ func HandleAntigravityChatCompletion(
 	}
 
 	if resp.StatusCode() != fasthttp.StatusOK {
-		return nil, providerUtils.EnrichError(ctx, parseAntigravityError(resp, rawModel), jsonBody, resp.Body(), sendBackRawRequest, sendBackRawResponse, latency)
+		return nil, providerUtils.EnrichError(ctx, parseAntigravityError(resp, rawModel, schemas.ChatCompletionRequest), jsonBody, resp.Body(), sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
 	body := resp.Body()
@@ -547,7 +547,7 @@ func HandleAntigravityChatCompletionStream(
 	if resp.StatusCode() != fasthttp.StatusOK {
 		defer providerUtils.ReleaseStreamingResponse(ctx, resp)
 		respBody := append([]byte(nil), resp.Body()...)
-		return nil, providerUtils.EnrichError(ctx, parseAntigravityError(resp, rawModel), jsonBody, respBody, sendBackRawRequest, sendBackRawResponse, latency)
+		return nil, providerUtils.EnrichError(ctx, parseAntigravityError(resp, rawModel, schemas.ChatCompletionRequest), jsonBody, respBody, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
 	responseChan := make(chan *schemas.BifrostStreamChunk, schemas.DefaultStreamBufferSize)

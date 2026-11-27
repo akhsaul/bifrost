@@ -175,6 +175,30 @@ func RoutingFallbackStrings(fallbacks []RoutingFallback) []string {
 	return out
 }
 
+// TableRoutingTargetModel represents one model entry in a group_adaptive target's models list.
+// Accepts both a plain model string (defaulting priority to 1) and an explicit {"model", "priority"} object.
+type TableRoutingTargetModel struct {
+	Model    string `json:"model"`
+	Priority int    `json:"priority"`
+}
+
+// UnmarshalJSON decodes either a plain model string or a {"model", "priority"} object.
+func (t *TableRoutingTargetModel) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := sonic.Unmarshal(data, &s); err == nil {
+		t.Model = s
+		t.Priority = 1
+		return nil
+	}
+	type rawItem TableRoutingTargetModel
+	var item rawItem
+	if err := sonic.Unmarshal(data, &item); err != nil {
+		return err
+	}
+	*t = TableRoutingTargetModel(item)
+	return nil
+}
+
 // TableRoutingTarget represents a weighted routing target for probabilistic routing.
 // Multiple targets can be associated with a single routing rule; weights determine
 // the probability of each target being selected and must sum to 1 across all targets in a rule

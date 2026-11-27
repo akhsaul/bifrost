@@ -16,8 +16,30 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
+func extractCallerAuthorization(safeHeaders map[string]string) string {
+	if safeHeaders == nil {
+		return ""
+	}
+	if auth := strings.TrimSpace(safeHeaders["authorization"]); auth != "" {
+		return auth
+	}
+	for k, v := range safeHeaders {
+		if strings.EqualFold(k, "authorization") {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func isHTTPSBaseURL(baseURL string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(baseURL)), "https://")
+}
+
 // buildPassthroughRequest populates fasthttpReq with the proxy's incoming headers and body,
-// replacing only Authorization with the Bifrost key's token and syncing the JSON "project" field.
+// replacing Authorization with rawAuthHeader verbatim when set or the Bifrost key's token otherwise,
+// and syncing the JSON "project" field unless skipProjectInject is true.
 func buildPassthroughRequest(
 	ctx *schemas.BifrostContext,
 	fasthttpReq *fasthttp.Request,
@@ -25,10 +47,16 @@ func buildPassthroughRequest(
 	reqURL string,
 	token string,
 	projectID string,
+	rawAuthHeader string,
+	skipProjectInject bool,
 ) []byte {
 	fasthttpReq.Header.SetMethod(req.Method)
 	fasthttpReq.SetRequestURI(reqURL)
-	fasthttpReq.Header.Set("Authorization", "Bearer "+token)
+	if rawAuthHeader != "" {
+		fasthttpReq.Header.Set("Authorization", rawAuthHeader)
+	} else {
+		fasthttpReq.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	for k, v := range req.SafeHeaders {
 		lk := strings.ToLower(k)
@@ -38,7 +66,10 @@ func buildPassthroughRequest(
 		fasthttpReq.Header.Set(k, v)
 	}
 
-	body := injectAntigravityProject(req.Body, projectID)
+	body := req.Body
+	if !skipProjectInject {
+		body = injectAntigravityProject(body, projectID)
+	}
 	body = CustomizeAntigravitySystemInstruction(body)
 	req.Body = body
 	fasthttpReq.SetBody(body)
@@ -57,9 +88,23 @@ func (provider *AntigravityProvider) Passthrough(
 		return nil, err
 	}
 
-	token, projectID, bifrostErr := GetAccessTokenAndProject(ctx, provider.client, key, provider.networkConfig.BaseURL, provider.logger)
-	if bifrostErr != nil {
-		return nil, bifrostErr
+	var token, projectID, rawAuthHeader string
+	var skipProjectInject bool
+	if skipKeySelection, _ := ctx.Value(schemas.BifrostContextKeySkipKeySelection).(bool); skipKeySelection {
+		rawAuthHeader = extractCallerAuthorization(req.SafeHeaders)
+		if rawAuthHeader == "" {
+			return nil, newAuthenticationError("caller authorization header is required for non-inference passthrough", nil)
+		}
+		if !isHTTPSBaseURL(provider.networkConfig.BaseURL) {
+			return nil, newAuthenticationError("caller authorization forwarding requires an HTTPS upstream BaseURL", nil)
+		}
+		skipProjectInject = true
+	} else {
+		var bifrostErr *schemas.BifrostError
+		token, projectID, bifrostErr = GetAccessTokenAndProject(ctx, provider.client, key, provider.networkConfig.BaseURL, provider.logger)
+		if bifrostErr != nil {
+			return nil, bifrostErr
+		}
 	}
 
 	reqURL, err := providerUtils.BuildPassthroughURL(provider.networkConfig.BaseURL, req.Path, req.RawQuery)
@@ -72,7 +117,7 @@ func (provider *AntigravityProvider) Passthrough(
 	defer fasthttp.ReleaseResponse(resp)
 	defer fasthttp.ReleaseRequest(fasthttpReq)
 
-	body := buildPassthroughRequest(ctx, fasthttpReq, req, reqURL, token, projectID)
+	body := buildPassthroughRequest(ctx, fasthttpReq, req, reqURL, token, projectID, rawAuthHeader, skipProjectInject)
 
 	latency, bifrostErr, wait := providerUtils.MakeRequestWithContext(ctx, provider.client, fasthttpReq, resp)
 	defer wait()
@@ -86,6 +131,10 @@ func (provider *AntigravityProvider) Passthrough(
 	respBody, err := providerUtils.CheckAndDecodeBody(resp)
 	if err != nil {
 		return nil, providerUtils.NewBifrostOperationError("failed to decode response body", err)
+	}
+
+	if resp.StatusCode() >= 400 {
+		return nil, parseAntigravityErrorWithBody(resp.StatusCode(), respBody, req.Model, schemas.PassthroughRequest)
 	}
 
 	var passthroughUsage *schemas.BifrostPassthroughUsage
@@ -164,9 +213,23 @@ func (provider *AntigravityProvider) PassthroughStream(
 		return nil, err
 	}
 
-	token, projectID, bifrostErr := GetAccessTokenAndProject(ctx, provider.client, key, provider.networkConfig.BaseURL, provider.logger)
-	if bifrostErr != nil {
-		return nil, bifrostErr
+	var token, projectID, rawAuthHeader string
+	var skipProjectInject bool
+	if skipKeySelection, _ := ctx.Value(schemas.BifrostContextKeySkipKeySelection).(bool); skipKeySelection {
+		rawAuthHeader = extractCallerAuthorization(req.SafeHeaders)
+		if rawAuthHeader == "" {
+			return nil, newAuthenticationError("caller authorization header is required for non-inference passthrough", nil)
+		}
+		if !isHTTPSBaseURL(provider.networkConfig.BaseURL) {
+			return nil, newAuthenticationError("caller authorization forwarding requires an HTTPS upstream BaseURL", nil)
+		}
+		skipProjectInject = true
+	} else {
+		var bifrostErr *schemas.BifrostError
+		token, projectID, bifrostErr = GetAccessTokenAndProject(ctx, provider.client, key, provider.networkConfig.BaseURL, provider.logger)
+		if bifrostErr != nil {
+			return nil, bifrostErr
+		}
 	}
 
 	reqURL, err := providerUtils.BuildPassthroughURL(provider.networkConfig.BaseURL, req.Path, req.RawQuery)
@@ -181,7 +244,7 @@ func (provider *AntigravityProvider) PassthroughStream(
 	resp.StreamBody = true
 	defer fasthttp.ReleaseRequest(fasthttpReq)
 
-	body := buildPassthroughRequest(ctx, fasthttpReq, req, reqURL, token, projectID)
+	body := buildPassthroughRequest(ctx, fasthttpReq, req, reqURL, token, projectID, rawAuthHeader, skipProjectInject)
 
 	activeClient := providerUtils.PrepareResponseStreaming(ctx, provider.streamingClient, resp)
 	err = providerUtils.DoStreamingRequest(ctx, activeClient, fasthttpReq, resp)
@@ -207,7 +270,28 @@ func (provider *AntigravityProvider) PassthroughStream(
 	headers := providerUtils.ExtractPassthroughProviderResponseHeaders(resp)
 	ctx.SetValue(schemas.BifrostContextKeyProviderResponseHeaders, headers)
 
+	statusCode := resp.StatusCode()
 	bodyStream := resp.BodyStream()
+	if statusCode >= 400 {
+		const maxPassthroughErrorBytes = 1 << 20
+		var decodedBody []byte
+		if bodyStream != nil {
+			var reader io.Reader = bodyStream
+			var releaseDecompress func()
+			if strings.Contains(strings.ToLower(string(resp.Header.Peek("Content-Encoding"))), "gzip") {
+				reader, releaseDecompress = providerUtils.DecompressStreamBody(resp)
+			}
+			decodedBody, _ = io.ReadAll(io.LimitReader(reader, maxPassthroughErrorBytes))
+			if releaseDecompress != nil {
+				releaseDecompress()
+			}
+		} else {
+			decodedBody, _ = providerUtils.CheckAndDecodeBody(resp)
+		}
+		providerUtils.ReleaseStreamingResponse(ctx, resp)
+		return nil, parseAntigravityErrorWithBody(statusCode, decodedBody, req.Model, schemas.PassthroughStreamRequest)
+	}
+
 	if bodyStream == nil {
 		providerUtils.ReleaseStreamingResponse(ctx, resp)
 		return nil, providerUtils.NewBifrostOperationError(

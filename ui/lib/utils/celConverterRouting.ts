@@ -160,7 +160,7 @@ function convertRuleToCEL(rule: RuleType): string {
 	// Handle existence checks (null/notNull)
 	// Key-value path (headers/params) checks key presence in the map.
 	// For all other fields (provider, model, etc.) fall through to the simple equality check.
-	const isKeyValueField = field === "headers" || field === "params";
+	const isKeyValueField = field === "headers" || field === "params" || field === "body";
 
 	if (operator === "null") {
 		if (isKeyValueField) {

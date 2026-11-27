@@ -1,29 +1,63 @@
 /**
  * Proxy Rule Dialog (Sheet)
- * Create/Edit form for Antigravity proxy rules with visual CEL Rule Builder
+ * Create/Edit form for Antigravity proxy rules with visual CEL Rule Builder,
+ * multi-target strategy selection, fallbacks, scopes, and chain-rule controls.
  */
 
+import { CustomerSelector } from "@/components/entitySelectors/customerSelector";
+import { TeamSelector } from "@/components/entitySelectors/teamSelector";
+import { VirtualKeySelector } from "@/components/entitySelectors/virtualKeySelector";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ModelSelector } from "@/components/ui/modelSelector";
-import { ProviderSelector } from "@/components/ui/providerSelector";
+import { ProviderSelector, type ProviderSelectorOption } from "@/components/ui/providerSelector";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { resolveProviderIconKey } from "@/lib/constants/icons";
+import { getProviderLabel } from "@/lib/constants/logs";
+import { getUserPicker } from "@/lib/registries/userPicker";
 import { getErrorMessage } from "@/lib/store";
-import { useGetAllKeysQuery } from "@/lib/store/apis/providersApi";
-import { useCreateProxyRuleMutation, useUpdateProxyRuleMutation } from "@/lib/store/apis/proxyRulesApi";
-import { CreateProxyRuleRequest, ProxyRule, UpdateProxyRuleRequest } from "@/lib/types/proxyRules";
+import { useGetAllKeysQuery, useGetProvidersQuery } from "@/lib/store/apis/providersApi";
+import { useCreateProxyRuleMutation, useGetProxyRulesQuery, useUpdateProxyRuleMutation } from "@/lib/store/apis/proxyRulesApi";
+import {
+	CreateProxyRuleRequest,
+	DEFAULT_PROXY_TARGET,
+	PROXY_REASONING_EFFORTS,
+	ProxyRule,
+	ProxyRuleFormData,
+	ProxyTarget,
+	ProxyTargetFormData,
+	UpdateProxyRuleRequest,
+} from "@/lib/types/proxyRules";
+import {
+	DEFAULT_ROUTING_FALLBACK,
+	ROUTING_RULE_SCOPES,
+	RoutingFallbackFormData,
+	RoutingRuleScope,
+	RoutingStrategy,
+	TargetModelItem,
+} from "@/lib/types/routingRules";
 import { isValidRuleGroupType, normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
+import {
+	denormalizeFallback,
+	MAX_TTFT_TIMEOUT_MS,
+	normalizeFallback,
+	parseTTFTTimeoutInput,
+	resolveTargetTTFTMs,
+	summarizeTargetsTTFT,
+} from "@/lib/utils/routingRules";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import { Code2, Sparkles, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import "@enterprise/lib/registrations/userPicker";
+import { ChevronDown, ChevronUp, Code2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { RuleGroupType } from "react-querybuilder";
 import { toast } from "sonner";
+import { resolveProxyRuleTargets, toProxyTargetFormData } from "../proxyRules.utils";
 
 interface ProxyRuleDialogProps {
 	open: boolean;
@@ -32,26 +66,18 @@ interface ProxyRuleDialogProps {
 	onSuccess?: () => void;
 }
 
-interface ProxyRuleFormData {
-	name: string;
-	description: string;
-	enabled: boolean;
-	priority: number;
-	cel_expression: string;
-	target_provider: string;
-	target_model: string;
-	target_key_id: string;
-}
-
 const DEFAULT_FORM_DATA: ProxyRuleFormData = {
 	name: "",
 	description: "",
 	enabled: true,
+	strategy: "weighted",
 	priority: 0,
 	cel_expression: "",
-	target_provider: "",
-	target_model: "",
-	target_key_id: "",
+	fallbacks: [],
+	ttft_timeout_ms: "",
+	scope: RoutingRuleScope.Global,
+	scope_id: "",
+	chain_rule: false,
 };
 
 const defaultQuery: RuleGroupType = {
@@ -121,14 +147,20 @@ const PRESET_CHIPS = [
 ];
 
 export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: ProxyRuleDialogProps) {
+	const { data: rulesData } = useGetProxyRulesQuery();
+	const allRules = rulesData?.rules || [];
+	const { data: providersData = [] } = useGetProvidersQuery();
 	const { data: allKeysData = [] } = useGetAllKeysQuery();
 	const [createProxyRule, { isLoading: isCreating }] = useCreateProxyRuleMutation();
 	const [updateProxyRule, { isLoading: isUpdating }] = useUpdateProxyRuleMutation();
 
+	const [targets, setTargets] = useState<ProxyTargetFormData[]>([{ ...DEFAULT_PROXY_TARGET }]);
 	const [query, setQuery] = useState<RuleGroupType>(defaultQuery);
 	const [conditionMode, setConditionMode] = useState<ConditionMode>("builder");
 	const [builderKey, setBuilderKey] = useState(0);
 	const [celError, setCelError] = useState<string | null>(null);
+	const loadedTTFTInput = useRef("");
+	const [ttftEdited, setTtftEdited] = useState(false);
 
 	const {
 		register,
@@ -148,27 +180,73 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 	const hasRequiredAccess = isEditing ? canUpdate : canCreate;
 
 	const enabled = watch("enabled");
-	const targetProvider = watch("target_provider");
-	const targetModel = watch("target_model");
-	const targetKeyId = watch("target_key_id");
+	const chainRule = watch("chain_rule");
+	const strategy = watch("strategy") || "weighted";
+	const scope = watch("scope") || RoutingRuleScope.Global;
+	const scopeId = watch("scope_id");
+	const fallbacks = watch("fallbacks");
+	const UserPicker = getUserPicker();
+
+	const configuredNames = useMemo(() => new Set<string>(providersData.map((p) => p.name)), [providersData]);
+	const referencedNames = useMemo(() => {
+		const names = new Set<string>();
+		for (const t of targets) {
+			if (t.provider) names.add(t.provider);
+		}
+		for (const r of allRules) {
+			for (const t of resolveProxyRuleTargets(r)) {
+				if (t.provider) names.add(t.provider);
+			}
+			for (const fb of r.fallbacks ?? []) {
+				const p = normalizeFallback(fb).provider?.trim();
+				if (p) names.add(p);
+			}
+		}
+		return names;
+	}, [targets, allRules]);
+
+	const referencedProviderOptions = useMemo<ProviderSelectorOption[]>(
+		() =>
+			Array.from(referencedNames)
+				.filter((name) => !configuredNames.has(name))
+				.map((name) => ({ value: name, label: getProviderLabel(name), iconKey: resolveProviderIconKey(name) })),
+		[referencedNames, configuredNames],
+	);
+
+	const availableProviders = useMemo(
+		() => Array.from(new Set<string>([...configuredNames, ...referencedNames])),
+		[configuredNames, referencedNames],
+	);
 
 	useEffect(() => {
 		if (open) {
 			if (editingRule) {
+				const formTargets = toProxyTargetFormData(editingRule);
+				const ttftSummary = summarizeTargetsTTFT(editingRule.targets);
+				const initialTTFT = ttftSummary.ms ? String(ttftSummary.ms) : "";
+				loadedTTFTInput.current = initialTTFT;
+				setTtftEdited(false);
 				reset({
 					name: editingRule.name || "",
 					description: editingRule.description || "",
 					enabled: editingRule.enabled ?? true,
+					strategy: editingRule.strategy || "weighted",
 					priority: editingRule.priority ?? 0,
 					cel_expression: editingRule.cel_expression || "",
-					target_provider: editingRule.target_provider || "",
-					target_model: editingRule.target_model || "",
-					target_key_id: editingRule.target_key_id || "",
+					fallbacks: (editingRule.fallbacks ?? []).map(normalizeFallback),
+					ttft_timeout_ms: initialTTFT,
+					scope: editingRule.scope || RoutingRuleScope.Global,
+					scope_id: editingRule.scope_id || "",
+					chain_rule: editingRule.chain_rule ?? false,
 				});
+				setTargets(formTargets);
 				setQuery(normalizeRoutingRuleGroupQuery(editingRule.query));
 				setConditionMode(initialConditionMode(editingRule));
 			} else {
+				loadedTTFTInput.current = "";
+				setTtftEdited(false);
 				reset(DEFAULT_FORM_DATA);
+				setTargets([{ ...DEFAULT_PROXY_TARGET }]);
 				setQuery(defaultQuery);
 				setConditionMode("builder");
 			}
@@ -198,6 +276,76 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 		setCelError(null);
 	};
 
+	const addTarget = () => {
+		setTargets((prev) => [
+			...prev,
+			{
+				...DEFAULT_PROXY_TARGET,
+				weight: 0,
+				priority: prev.length + 1,
+			},
+		]);
+	};
+
+	const removeTarget = (index: number) => {
+		setTargets((prev) => prev.filter((_, i) => i !== index));
+	};
+
+	const updateTarget = (index: number, field: keyof ProxyTargetFormData, value: string | number | TargetModelItem[] | undefined) => {
+		setTargets((prev) => prev.map((t, i) => (i === index ? { ...t, [field]: value } : t)));
+	};
+
+	const updateTargetModels = (index: number, modelNames: string[]) => {
+		setTargets((prev) =>
+			prev.map((t, i) => {
+				if (i !== index) return t;
+				const existingMap = new Map((t.models || []).map((m) => [m.model, m.priority]));
+				const nextModels: TargetModelItem[] = modelNames.map((m, idx) => ({
+					model: m,
+					priority: existingMap.get(m) ?? idx + 1,
+				}));
+				return { ...t, models: nextModels };
+			}),
+		);
+	};
+
+	const moveModelPriority = (index: number, modelIndex: number, direction: "up" | "down") => {
+		setTargets((prev) =>
+			prev.map((t, i) => {
+				if (i !== index || !t.models) return t;
+				const arr = [...t.models];
+				const swapIndex = direction === "up" ? modelIndex - 1 : modelIndex + 1;
+				if (swapIndex < 0 || swapIndex >= arr.length) return t;
+				const tmp = arr[modelIndex];
+				arr[modelIndex] = arr[swapIndex];
+				arr[swapIndex] = tmp;
+				return {
+					...t,
+					models: arr.map((m, idx) => ({ ...m, priority: idx + 1 })),
+				};
+			}),
+		);
+	};
+
+	const addFallback = () => {
+		setValue("fallbacks", [...(fallbacks || []), { ...DEFAULT_ROUTING_FALLBACK }]);
+	};
+
+	const updateFallback = (index: number, changes: Partial<RoutingFallbackFormData>) => {
+		const next = [...(fallbacks || [])];
+		next[index] = { ...next[index], ...changes };
+		setValue("fallbacks", next);
+	};
+
+	const removeFallback = (index: number) => {
+		setValue(
+			"fallbacks",
+			(fallbacks || []).filter((_, i) => i !== index),
+		);
+	};
+
+	const totalWeight = targets.reduce((sum, t) => sum + (t.weight || 0), 0);
+
 	const onSubmit = async (data: ProxyRuleFormData) => {
 		setCelError(null);
 
@@ -206,11 +354,60 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 			toast.error("CEL expression cannot be empty");
 			return;
 		}
-
-		if (!data.target_provider?.trim()) {
-			toast.error("Target provider is required");
+		if (data.scope !== "global" && !data.scope_id?.trim()) {
+			toast.error("scope_id is required when scope is not global");
 			return;
 		}
+		if (targets.length === 0) {
+			toast.error("At least one target is required");
+			return;
+		}
+
+		const currentStrategy = data.strategy || "weighted";
+		if (currentStrategy === "priority") {
+			for (const t of targets) {
+				if (t.priority == null || !Number.isInteger(t.priority) || t.priority < 1) {
+					toast.error("Each target priority must be an integer >= 1");
+					return;
+				}
+			}
+		} else {
+			for (const t of targets) {
+				if (t.weight <= 0) {
+					toast.error("Each target weight must be greater than 0");
+					return;
+				}
+			}
+			if (Math.abs(totalWeight - 1) > 0.001) {
+				toast.error(`Target weights must sum to 1 (currently ${totalWeight.toFixed(4)})`);
+				return;
+			}
+		}
+
+		const payloadTargets: ProxyTarget[] = targets.map((t) => {
+			const targetTTFT = resolveTargetTTFTMs(data.ttft_timeout_ms, loadedTTFTInput.current, t.ttft_timeout_ms, ttftEdited);
+			if (currentStrategy === "group_adaptive" && t.models && t.models.length > 0) {
+				return {
+					provider: t.provider || undefined,
+					models: t.models.map((m) => ({ model: m.model, priority: m.priority })),
+					key_id: t.key_id || undefined,
+					weight: t.weight,
+					ttft_timeout_ms: targetTTFT,
+					reasoning_effort: t.reasoning_effort || undefined,
+				};
+			}
+			return {
+				provider: t.provider || undefined,
+				model: t.model || undefined,
+				key_id: t.key_id || undefined,
+				weight: currentStrategy === "priority" ? 1 : t.weight,
+				priority: currentStrategy === "priority" ? t.priority : undefined,
+				ttft_timeout_ms: targetTTFT,
+				reasoning_effort: t.reasoning_effort || undefined,
+			};
+		});
+
+		const validFallbacks = (data.fallbacks || []).filter((fb) => (fb.provider ?? "").trim().length > 0).map(denormalizeFallback);
 
 		try {
 			if (isEditing && editingRule) {
@@ -218,12 +415,15 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 					name: data.name.trim(),
 					description: data.description?.trim() || undefined,
 					enabled: data.enabled,
+					strategy: currentStrategy,
 					priority: Number(data.priority) || 0,
 					cel_expression: celExpression,
 					query: conditionMode === "builder" ? (query as Record<string, any>) : undefined,
-					target_provider: data.target_provider.trim(),
-					target_model: data.target_model?.trim() || undefined,
-					target_key_id: data.target_key_id?.trim() || undefined,
+					targets: payloadTargets,
+					fallbacks: validFallbacks,
+					scope: data.scope,
+					scope_id: data.scope === "global" ? undefined : data.scope_id || undefined,
+					chain_rule: data.chain_rule,
 				};
 				await updateProxyRule({ id: editingRule.id, data: updateReq }).unwrap();
 				toast.success("Proxy rule updated successfully");
@@ -232,12 +432,15 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 					name: data.name.trim(),
 					description: data.description?.trim() || undefined,
 					enabled: data.enabled,
+					strategy: currentStrategy,
 					priority: Number(data.priority) || 0,
 					cel_expression: celExpression,
 					query: conditionMode === "builder" ? (query as Record<string, any>) : undefined,
-					target_provider: data.target_provider.trim(),
-					target_model: data.target_model?.trim() || undefined,
-					target_key_id: data.target_key_id?.trim() || undefined,
+					targets: payloadTargets,
+					fallbacks: validFallbacks,
+					scope: data.scope,
+					scope_id: data.scope === "global" ? undefined : data.scope_id || undefined,
+					chain_rule: data.chain_rule,
 				};
 				await createProxyRule(createReq).unwrap();
 				toast.success("Proxy rule created successfully");
@@ -271,8 +474,8 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 					<SheetTitle>{isEditing ? "Edit Proxy Rule" : "Create New Proxy Rule"}</SheetTitle>
 					<SheetDescription>
 						{isEditing
-							? "Update Antigravity proxy rule parameters and redirection target"
-							: "Create a CEL-based proxy rule to redirect Antigravity chat requests to another model or provider"}
+							? "Update Antigravity proxy rule parameters, targets, and fallbacks"
+							: "Create a CEL-based proxy rule to govern, weight, or redirect Antigravity inference requests"}
 					</SheetDescription>
 				</SheetHeader>
 
@@ -300,43 +503,88 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 							<Textarea id="description" placeholder="Describe what this proxy rule does..." rows={2} {...register("description")} />
 						</div>
 
-						{/* Enabled Switch */}
-						<div className="flex items-center justify-between rounded-lg border p-4">
-							<div className="space-y-0.5">
-								<Label htmlFor="enabled">Enable Rule</Label>
-								<p className="text-muted-foreground text-sm">
-									When active, incoming requests on <code>/v1internal:streamGenerateContent</code> matching this rule will be proxied
-								</p>
+						{/* Enabled & Chain Rule */}
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<div className="flex items-center justify-between rounded-lg border p-4">
+								<div className="space-y-0.5">
+									<Label htmlFor="enabled">Enable Rule</Label>
+									<p className="text-muted-foreground text-xs">Active on /v1internal inference endpoints</p>
+								</div>
+								<Switch id="enabled" checked={enabled} onCheckedChange={(checked) => setValue("enabled", checked)} />
 							</div>
-							<Switch id="enabled" checked={enabled} onCheckedChange={(checked) => setValue("enabled", checked)} />
+
+							<div className="flex items-center justify-between rounded-lg border p-4">
+								<div className="space-y-0.5">
+									<Label htmlFor="chain_rule">Chain Rule</Label>
+									<p className="text-muted-foreground text-xs">Allow later rules to re-evaluate after this rule matches</p>
+								</div>
+								<Switch id="chain_rule" checked={chainRule} onCheckedChange={(checked) => setValue("chain_rule", checked)} />
+							</div>
 						</div>
 
-						{/* Priority */}
-						<div className="space-y-3">
-							<Label htmlFor="priority">Priority</Label>
-							<Input id="priority" type="number" placeholder="0" {...register("priority", { valueAsNumber: true })} />
-							<p className="text-muted-foreground text-xs">
-								Lower numbers are evaluated first (e.g. 0 before 10). The first matching rule intercepts the request.
-							</p>
+						{/* Scope & Priority */}
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<div className="space-y-2">
+								<Label htmlFor="scope">Scope</Label>
+								<Select
+									value={scope}
+									onValueChange={(value) => {
+										setValue("scope", value);
+										setValue("scope_id", "");
+									}}
+								>
+									<SelectTrigger className="w-full">
+										<SelectValue placeholder="Select scope" />
+									</SelectTrigger>
+									<SelectContent>
+										{ROUTING_RULE_SCOPES.map((opt) => (
+											<SelectItem key={opt.value} value={opt.value}>
+												{opt.label}
+											</SelectItem>
+										))}
+										{(UserPicker || scope === "user") && <SelectItem value="user">User</SelectItem>}
+									</SelectContent>
+								</Select>
+							</div>
+
+							<div className="space-y-2">
+								<Label htmlFor="priority">Priority</Label>
+								<Input id="priority" type="number" placeholder="0" {...register("priority", { valueAsNumber: true })} />
+								<p className="text-muted-foreground text-xs">Lower numbers are evaluated first (0 before 10).</p>
+							</div>
 						</div>
+
+						{scope !== "global" && (
+							<div className="space-y-2">
+								<Label>
+									Scope ID <span className="text-red-500">*</span>
+								</Label>
+								{scope === "team" && <TeamSelector value={scopeId || ""} onChange={(value) => setValue("scope_id", value)} />}
+								{scope === "customer" && <CustomerSelector value={scopeId || ""} onChange={(value) => setValue("scope_id", value)} />}
+								{scope === "virtual_key" && <VirtualKeySelector value={scopeId || ""} onChange={(value) => setValue("scope_id", value)} />}
+								{scope === "user" &&
+									(UserPicker ? (
+										<UserPicker value={scopeId || ""} onChange={(value) => setValue("scope_id", value)} />
+									) : (
+										<Input placeholder="Enter user ID" value={scopeId || ""} onChange={(e) => setValue("scope_id", e.target.value)} />
+									))}
+							</div>
+						)}
 
 						<Separator />
 
 						{/* CEL Rule Builder */}
 						<div className="space-y-3">
-							<div className="flex items-center justify-between">
-								<div>
-									<Label className="flex items-center gap-1.5 font-semibold">
-										<Code2 className="text-primary h-4 w-4" />
-										Rule Conditions (CEL)
-									</Label>
-									<p className="text-muted-foreground mt-0.5 text-xs">
-										Build visual conditions or write raw CEL expressions evaluated against incoming Antigravity requests.
-									</p>
-								</div>
+							<div>
+								<Label className="flex items-center gap-1.5 font-semibold">
+									<Code2 className="text-primary h-4 w-4" />
+									Rule Conditions (CEL)
+								</Label>
+								<p className="text-muted-foreground mt-0.5 text-xs">
+									Build visual conditions or write raw CEL expressions evaluated against incoming Antigravity requests.
+								</p>
 							</div>
 
-							{/* Presets */}
 							<div className="flex flex-wrap items-center gap-1.5 pt-1">
 								<span className="text-muted-foreground text-[11px] font-medium">Quick presets:</span>
 								{PRESET_CHIPS.map((chip, idx) => (
@@ -355,6 +603,8 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 								key={builderKey}
 								initialQuery={query}
 								onChange={handleQueryChange}
+								providers={availableProviders}
+								models={[]}
 								allowCustomModels={true}
 								allowCelMode={true}
 								initialMode={conditionMode}
@@ -366,50 +616,135 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 
 						<Separator />
 
-						{/* Target Destination Section */}
-						<div className="bg-muted/10 space-y-4 rounded-lg border p-4">
-							<div className="flex items-center gap-2">
-								<Sparkles className="text-primary h-4 w-4" />
-								<div>
-									<h4 className="text-sm font-semibold">Target Destination</h4>
-									<p className="text-muted-foreground text-xs">Specify which provider and model handles intercepted requests.</p>
+						{/* Targets Section */}
+						<div className="space-y-3">
+							<div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+								<div className="flex items-center gap-2">
+									<Sparkles className="text-primary h-4 w-4" />
+									<div>
+										<h4 className="text-sm font-semibold">Routing Targets</h4>
+										<p className="text-muted-foreground text-xs">
+											Leave provider or model blank to retain the incoming Antigravity value.
+										</p>
+									</div>
+								</div>
+								<div className="flex items-center gap-2">
+									<Select value={strategy} onValueChange={(val: RoutingStrategy) => setValue("strategy", val)}>
+										<SelectTrigger className="h-8 w-[160px] text-xs">
+											<SelectValue placeholder="Strategy" />
+										</SelectTrigger>
+										<SelectContent>
+											<SelectItem value="weighted">Static Weighted</SelectItem>
+											<SelectItem value="adaptive">Adaptive (EWMA)</SelectItem>
+											<SelectItem value="priority">Priority Order</SelectItem>
+											<SelectItem value="group_adaptive">Group Adaptive</SelectItem>
+										</SelectContent>
+									</Select>
+									<Button type="button" variant="outline" size="sm" onClick={addTarget} className="gap-1.5">
+										<Plus className="h-4 w-4" />
+										Add Target
+									</Button>
 								</div>
 							</div>
 
-							<div className="space-y-1.5">
-								<Label className="text-xs">
-									Target Provider <span className="text-red-500">*</span>
-								</Label>
-								<ProviderSelector
-									value={targetProvider}
-									onChange={(val: string) => {
-										setValue("target_provider", val);
-										setValue("target_key_id", "");
-									}}
-									placeholder="Select target provider..."
-									className="!h-9 !min-h-9"
-									noPortal
-								/>
+							<div className="space-y-3">
+								{targets.map((target, index) => (
+									<ProxyTargetRow
+										key={index}
+										target={target}
+										index={index}
+										strategy={strategy}
+										referencedProviderOptions={referencedProviderOptions}
+										allKeys={allKeysData}
+										showRemove={targets.length > 1}
+										onUpdate={updateTarget}
+										onRemove={removeTarget}
+										onUpdateModels={updateTargetModels}
+										onMoveModelPriority={moveModelPriority}
+									/>
+								))}
 							</div>
 
-							<div className="space-y-1.5">
-								<Label className="text-xs">Target Model</Label>
-								<ModelSelector
-									provider={targetProvider || undefined}
-									value={targetModel}
-									onChange={(val: string) => setValue("target_model", val)}
-									allowCustomModel
-									placeholder="e.g., gpt-5-nano"
-								/>
-							</div>
+							{strategy !== "priority" && (
+								<div
+									className={`flex items-center justify-end gap-2 text-xs font-medium ${
+										Math.abs(totalWeight - 1) > 0.001 ? "text-destructive" : "text-muted-foreground"
+									}`}
+								>
+									Total weight: {totalWeight.toFixed(4)}
+									{Math.abs(totalWeight - 1) > 0.001 && <span>(must equal 1.0)</span>}
+								</div>
+							)}
+						</div>
 
-							{/* API Key Selection */}
-							<ProviderKeySelect
-								provider={targetProvider}
-								keyId={targetKeyId}
-								allKeys={allKeysData}
-								onChange={(keyId) => setValue("target_key_id", keyId)}
+						<Separator />
+
+						{/* Fallbacks */}
+						<div className="space-y-3">
+							<div className="flex items-center justify-between">
+								<div>
+									<Label>Fallback Providers</Label>
+									<p className="text-muted-foreground mt-0.5 text-xs">Used automatically if the primary target fails or trips a limit.</p>
+								</div>
+								<Button type="button" variant="outline" size="sm" onClick={addFallback} className="gap-1.5">
+									<Plus className="h-4 w-4" />
+									Add Fallback
+								</Button>
+							</div>
+							<div className="space-y-2">
+								{(fallbacks || []).map((fb, index) => (
+									<div key={index} className="space-y-2 rounded-lg border p-3">
+										<div className="flex items-center gap-2">
+											<div className="flex-1">
+												<ProviderSelector
+													extraOptions={referencedProviderOptions}
+													value={fb.provider || ""}
+													onChange={(value: string) => updateFallback(index, { provider: value, model: "", key_id: "" })}
+													placeholder="Select provider..."
+													className="!h-9 !min-h-9"
+													noPortal
+												/>
+											</div>
+											<div className="flex-1">
+												<ModelSelector
+													provider={fb.provider || undefined}
+													value={fb.model || ""}
+													onChange={(value) => updateFallback(index, { model: value })}
+													placeholder="Optional (incoming model)"
+													allowCustomModel
+													disabled={!fb.provider}
+													className="!h-9 !min-h-9 w-full"
+												/>
+											</div>
+											<Button type="button" variant="ghost" size="sm" onClick={() => removeFallback(index)} className="h-9 px-2">
+												<Trash2 className="h-4 w-4" />
+											</Button>
+										</div>
+										<ProviderKeySelect
+											provider={fb.provider}
+											keyId={fb.key_id}
+											allKeys={allKeysData}
+											onChange={(value) => updateFallback(index, { key_id: value })}
+										/>
+									</div>
+								))}
+							</div>
+						</div>
+
+						{/* TTFT Timeout */}
+						<div className="space-y-2">
+							<Label htmlFor="ttft_timeout_ms">TTFT Timeout (ms)</Label>
+							<Input
+								id="ttft_timeout_ms"
+								type="text"
+								inputMode="numeric"
+								placeholder="Off (requires fallback to trigger early stream failover)"
+								{...register("ttft_timeout_ms", {
+									onChange: () => setTtftEdited(true),
+									validate: (val) => parseTTFTTimeoutInput(val) !== null || `Must be empty or 1..${MAX_TTFT_TIMEOUT_MS} ms`,
+								})}
 							/>
+							{errors.ttft_timeout_ms && <p className="text-destructive text-sm">{errors.ttft_timeout_ms.message}</p>}
 						</div>
 					</div>
 
@@ -428,6 +763,212 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 	);
 }
 
+interface ProxyTargetRowProps {
+	target: ProxyTargetFormData;
+	index: number;
+	strategy: RoutingStrategy;
+	referencedProviderOptions: ProviderSelectorOption[];
+	allKeys: Array<{ key_id: string; name: string; provider: string }>;
+	showRemove: boolean;
+	onUpdate: (index: number, field: keyof ProxyTargetFormData, value: string | number | TargetModelItem[] | undefined) => void;
+	onRemove: (index: number) => void;
+	onUpdateModels: (index: number, models: string[]) => void;
+	onMoveModelPriority: (index: number, modelIndex: number, direction: "up" | "down") => void;
+}
+
+function ProxyTargetRow({
+	target,
+	index,
+	strategy,
+	referencedProviderOptions,
+	allKeys,
+	showRemove,
+	onUpdate,
+	onRemove,
+	onUpdateModels,
+	onMoveModelPriority,
+}: ProxyTargetRowProps) {
+	const isPriority = strategy === "priority";
+	const isGroupAdaptive = strategy === "group_adaptive";
+
+	return (
+		<div className="bg-muted/10 space-y-3 rounded-lg border p-3">
+			<div className="flex items-center justify-between">
+				<span className="text-muted-foreground text-xs font-semibold">Target #{index + 1}</span>
+				<div className="flex items-center gap-2">
+					<Label className="text-muted-foreground text-xs">{isPriority ? "Priority" : "Weight"}</Label>
+					{isPriority ? (
+						<Input
+							type="number"
+							min={1}
+							step={1}
+							value={target.priority ?? index + 1}
+							onChange={(e) => onUpdate(index, "priority", Number.parseInt(e.target.value, 10) || 1)}
+							className="h-8 w-20 text-xs"
+						/>
+					) : (
+						<Input
+							type="number"
+							min={0.001}
+							max={1}
+							step={0.001}
+							value={target.weight}
+							onChange={(e) => onUpdate(index, "weight", parseFloat(e.target.value) || 0)}
+							className="h-8 w-20 text-xs"
+						/>
+					)}
+					{showRemove && (
+						<Button type="button" variant="ghost" size="sm" onClick={() => onRemove(index)} className="h-8 w-8 p-0">
+							<Trash2 className="h-3.5 w-3.5" />
+						</Button>
+					)}
+				</div>
+			</div>
+
+			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+				<div className="space-y-1.5">
+					<Label className="text-xs">Provider (optional)</Label>
+					<div className="flex gap-1.5">
+						<ProviderSelector
+							extraOptions={referencedProviderOptions}
+							value={target.provider || ""}
+							onChange={(val: string) => {
+								onUpdate(index, "provider", val);
+								onUpdate(index, "model", "");
+								onUpdate(index, "models", []);
+								onUpdate(index, "key_id", "");
+							}}
+							placeholder="Incoming provider..."
+							className="!h-9 !min-h-9 flex-1"
+							noPortal
+						/>
+						{target.provider && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => {
+									onUpdate(index, "provider", "");
+									onUpdate(index, "model", "");
+									onUpdate(index, "models", []);
+									onUpdate(index, "key_id", "");
+								}}
+								className="h-9 w-9 p-0"
+								aria-label="Clear target provider"
+							>
+								<X className="h-3.5 w-3.5" />
+							</Button>
+						)}
+					</div>
+				</div>
+
+				<div className="space-y-1.5">
+					<Label className="text-xs">Target Model (optional)</Label>
+					<div className="flex gap-1.5">
+						<div className="flex-1">
+							{isGroupAdaptive ? (
+								<ModelSelector
+									multiple
+									provider={target.provider || undefined}
+									value={target.models?.map((m) => m.model) || (target.model ? [target.model] : [])}
+									onChange={(models) => onUpdateModels(index, models)}
+									placeholder="Select or type models..."
+									allowCustomModel
+									className="!h-9 !min-h-9"
+								/>
+							) : (
+								<ModelSelector
+									provider={target.provider || undefined}
+									value={target.model || ""}
+									onChange={(val: string) => onUpdate(index, "model", val)}
+									placeholder="Incoming model..."
+									allowCustomModel
+									className="!h-9 !min-h-9"
+								/>
+							)}
+						</div>
+						{(target.model || (isGroupAdaptive && target.models && target.models.length > 0)) && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => {
+									onUpdate(index, "model", "");
+									onUpdate(index, "models", []);
+								}}
+								className="h-9 w-9 p-0"
+								aria-label="Clear target model"
+							>
+								<X className="h-3.5 w-3.5" />
+							</Button>
+						)}
+					</div>
+				</div>
+			</div>
+
+			{isGroupAdaptive && target.models && target.models.length > 1 && (
+				<div className="space-y-1 rounded border p-2">
+					<span className="text-muted-foreground text-[11px] font-medium">Model Priority Order:</span>
+					{target.models.map((m, mIdx) => (
+						<div key={m.model} className="flex items-center justify-between text-xs">
+							<span className="font-mono">
+								{mIdx + 1}. {m.model}
+							</span>
+							<div className="flex gap-1">
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon"
+									className="h-6 w-6"
+									disabled={mIdx === 0}
+									onClick={() => onMoveModelPriority(index, mIdx, "up")}
+								>
+									<ChevronUp className="h-3 w-3" />
+								</Button>
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon"
+									className="h-6 w-6"
+									disabled={mIdx === (target.models?.length ?? 0) - 1}
+									onClick={() => onMoveModelPriority(index, mIdx, "down")}
+								>
+									<ChevronDown className="h-3 w-3" />
+								</Button>
+							</div>
+						</div>
+					))}
+				</div>
+			)}
+
+			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+				<div className="space-y-1.5">
+					<Label className="text-xs">Reasoning Effort</Label>
+					<Select value={target.reasoning_effort || "auto"} onValueChange={(v) => onUpdate(index, "reasoning_effort", v === "auto" ? "" : v)}>
+						<SelectTrigger className="h-9 text-xs">
+							<SelectValue placeholder="Automatic / Client Default" />
+						</SelectTrigger>
+						<SelectContent>
+							{PROXY_REASONING_EFFORTS.map((opt) => (
+								<SelectItem key={opt.value || "auto"} value={opt.value || "auto"}>
+									{opt.label}
+								</SelectItem>
+							))}
+						</SelectContent>
+					</Select>
+				</div>
+
+				<ProviderKeySelect
+					provider={target.provider}
+					keyId={target.key_id}
+					allKeys={allKeys}
+					onChange={(keyId) => onUpdate(index, "key_id", keyId)}
+				/>
+			</div>
+		</div>
+	);
+}
+
 interface ProviderKeySelectProps {
 	provider?: string;
 	keyId?: string;
@@ -441,7 +982,7 @@ function ProviderKeySelect({ provider, keyId, allKeys, onChange }: ProviderKeySe
 	return (
 		<div className="space-y-1.5">
 			<Label className="text-xs">
-				Target API Key <span className="text-muted-foreground">(optional; leave unset for default selection)</span>
+				Target API Key <span className="text-muted-foreground">(optional)</span>
 			</Label>
 			<div className="flex gap-1.5">
 				<Select value={keyId || "none"} onValueChange={(val) => onChange(val === "none" ? "" : val)}>

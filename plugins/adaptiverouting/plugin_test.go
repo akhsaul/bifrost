@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/stretchr/testify/assert"
@@ -844,4 +845,86 @@ func TestAdaptiveRouting_GroupAdaptiveProviderEWMA(t *testing.T) {
 	// openrouter with 20ms EWMA must win the vast majority of selections over 800ms deepinfra
 	assert.Greater(t, openRouterCount, 70, "openrouter must win >70%% of selections")
 	assert.Less(t, deepInfraCount, 30, "deepinfra must be suppressed")
+}
+
+type mockAdaptiveConfigStore struct {
+	configstore.ConfigStore
+	routingRules []configstoreTables.TableRoutingRule
+	proxyRules   []configstoreTables.TableProxyRule
+}
+
+func (m *mockAdaptiveConfigStore) GetRoutingRules(_ context.Context) ([]configstoreTables.TableRoutingRule, error) {
+	return m.routingRules, nil
+}
+
+func (m *mockAdaptiveConfigStore) GetProxyRules(_ context.Context) ([]configstoreTables.TableProxyRule, error) {
+	return m.proxyRules, nil
+}
+
+func TestAdaptiveRouting_RefreshPoolsIncludesAndPrunesProxyRules(t *testing.T) {
+	p1 := "antigravity"
+	p2 := "openai"
+	m1 := "gemini-3-flash"
+	m2 := "gpt-4o"
+	enabled := true
+	disabled := false
+
+	cs := &mockAdaptiveConfigStore{
+		proxyRules: []configstoreTables.TableProxyRule{
+			{
+				ID:       "proxy-adaptive-1",
+				Name:     "Proxy Adaptive",
+				Enabled:  &enabled,
+				Strategy: "adaptive",
+				Targets: []configstoreTables.TableProxyTarget{
+					{Provider: &p1, Model: &m1, Weight: 0.5},
+					{Provider: &p2, Model: &m2, Weight: 0.5},
+				},
+			},
+			{
+				ID:       "proxy-group-adaptive-1",
+				Name:     "Proxy Group Adaptive",
+				Enabled:  &enabled,
+				Strategy: "group_adaptive",
+				Targets: []configstoreTables.TableProxyTarget{
+					{
+						Provider: &p1,
+						Weight:   1.0,
+						Models: []configstoreTables.TableRoutingTargetModel{
+							{Model: m1, Priority: 1},
+							{Model: "gemini-3-pro", Priority: 2},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	plugin, err := New(Config{Enabled: false}, nil, nil, cs)
+	require.NoError(t, err)
+	defer func() { _ = plugin.Cleanup() }()
+
+	plugin.poolsMu.RLock()
+	assert.Len(t, plugin.pools["proxy-adaptive-1"], 2)
+	assert.Len(t, plugin.pools["proxy-group-adaptive-1"], 2)
+	plugin.poolsMu.RUnlock()
+
+	// Disable one rule and remove the other, then refresh: both stale pools must be pruned.
+	cs.proxyRules = []configstoreTables.TableProxyRule{
+		{
+			ID:       "proxy-adaptive-1",
+			Name:     "Proxy Adaptive",
+			Enabled:  &disabled,
+			Strategy: "adaptive",
+			Targets:  cs.proxyRules[0].Targets,
+		},
+	}
+	plugin.refreshPoolsFromConfigStore()
+
+	plugin.poolsMu.RLock()
+	_, hasDisabled := plugin.pools["proxy-adaptive-1"]
+	_, hasRemoved := plugin.pools["proxy-group-adaptive-1"]
+	plugin.poolsMu.RUnlock()
+	assert.False(t, hasDisabled)
+	assert.False(t, hasRemoved)
 }

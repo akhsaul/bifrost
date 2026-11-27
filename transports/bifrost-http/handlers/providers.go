@@ -29,6 +29,7 @@ import (
 	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/modelcatalog"
+	"github.com/maximhq/bifrost/plugins/circuitbreaker"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fasthttp"
@@ -97,10 +98,11 @@ type ModelPricingAttributesEntry struct {
 
 // ProviderHandler manages HTTP requests for provider operations
 type ProviderHandler struct {
-	dbStore       configstore.ConfigStore
-	inMemoryStore *lib.Config
-	client        *bifrost.Bifrost
-	modelsManager ModelsManager
+	dbStore          configstore.ConfigStore
+	inMemoryStore    *lib.Config
+	client           *bifrost.Bifrost
+	modelsManager    ModelsManager
+	cbPluginResolver func() *circuitbreaker.Plugin
 }
 
 // NewProviderHandler creates a new provider handler instance
@@ -111,6 +113,14 @@ func NewProviderHandler(modelsManager ModelsManager, inMemoryStore *lib.Config, 
 		client:        client,
 		modelsManager: modelsManager,
 	}
+}
+
+// SetCircuitBreakerPluginResolver injects a dynamic lookup for the live circuit breaker plugin.
+func (h *ProviderHandler) SetCircuitBreakerPluginResolver(fn func() *circuitbreaker.Plugin) {
+	if h == nil {
+		return
+	}
+	h.cbPluginResolver = fn
 }
 
 type ProviderStatus = string
@@ -3040,10 +3050,24 @@ func (h *ProviderHandler) getKeyQuota(ctx *fasthttp.RequestCtx) {
 	}
 
 	bifrostCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
-	summary, bErr := quotaProvider.GetKeyQuotaSummary(bifrostCtx, *key)
-	if bErr != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to retrieve quota summary: %s", bErr.GetErrorString()))
-		return
+	var summary *schemas.KeyQuotaSummary
+	if h.cbPluginResolver != nil {
+		if cb := h.cbPluginResolver(); cb != nil {
+			var syncErr error
+			summary, syncErr = cb.SyncQuota(bifrostCtx, providerInstance, *key)
+			if syncErr != nil {
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to retrieve quota summary: %s", syncErr.Error()))
+				return
+			}
+		}
+	}
+	if summary == nil {
+		var bErr *schemas.BifrostError
+		summary, bErr = quotaProvider.GetKeyQuotaSummary(bifrostCtx, *key)
+		if bErr != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to retrieve quota summary: %s", bErr.GetErrorString()))
+			return
+		}
 	}
 
 	data, err := sonic.Marshal(summary)
@@ -3094,10 +3118,26 @@ func (h *ProviderHandler) getModelsQuota(ctx *fasthttp.RequestCtx) {
 	}
 
 	bifrostCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
-	modelsQuota, bErr := quotaProvider.GetModelsQuota(bifrostCtx, *key)
-	if bErr != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to retrieve models quota: %s", bErr.GetErrorString()))
-		return
+	var modelsQuota map[string]schemas.ModelQuotaInfo
+	var synced bool
+	if h.cbPluginResolver != nil {
+		if cb := h.cbPluginResolver(); cb != nil {
+			if summary, syncErr := cb.SyncQuota(bifrostCtx, providerInstance, *key); syncErr == nil && summary != nil {
+				modelsQuota = summary.Models
+				if modelsQuota == nil {
+					modelsQuota = map[string]schemas.ModelQuotaInfo{}
+				}
+				synced = true
+			}
+		}
+	}
+	if !synced {
+		var bErr *schemas.BifrostError
+		modelsQuota, bErr = quotaProvider.GetModelsQuota(bifrostCtx, *key)
+		if bErr != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to retrieve models quota: %s", bErr.GetErrorString()))
+			return
+		}
 	}
 
 	data, err := sonic.Marshal(modelsQuota)

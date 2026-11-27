@@ -10613,3 +10613,99 @@ func TestPreparePassthroughBody(t *testing.T) {
 		t.Errorf("a JSON Body must be left as is, got %q", req.Body)
 	}
 }
+
+func TestExecuteRequestWithPoolRetries_BoundedRateLimitGrantsAndNativeErrorRetention(t *testing.T) {
+	logger := NewDefaultLogger(schemas.LogLevelError)
+
+	t.Run("Rotates429AcrossUnusedPoolKeysAtZeroMaxRetries", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyTracer, &schemas.NoOpTracer{})
+		config := createTestConfig(0, 0, 0)
+		keys := []schemas.Key{{ID: "k1", Name: "K1"}, {ID: "k2", Name: "K2"}, {ID: "k3", Name: "K3"}}
+		var calls []string
+
+		keyProvider := func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
+			for _, k := range keys {
+				if !deadKeyIDs[k.ID] && !usedKeyIDs[k.ID] {
+					return k, nil
+				}
+			}
+			return schemas.Key{}, errAllKeysFiltered
+		}
+		handler := func(k schemas.Key) (string, *schemas.BifrostError) {
+			calls = append(calls, k.ID)
+			if len(calls) < 3 {
+				return "", createBifrostError("rate limit", Ptr(429), nil, false)
+			}
+			return "ok", nil
+		}
+
+		res, err := executeRequestWithPoolRetries(ctx, config, handler, keyProvider, schemas.ChatCompletionRequest, schemas.Antigravity, "gemini-3", nil, logger, len(keys))
+		if err != nil {
+			t.Fatalf("expected rotation success, got %+v", err)
+		}
+		if res != "ok" || !slices.Equal(calls, []string{"k1", "k2", "k3"}) {
+			t.Fatalf("res=%q calls=%v, want ok and [k1 k2 k3]", res, calls)
+		}
+	})
+
+	t.Run("SingleKeyPoolGetsZeroExtraRateLimitGrants", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyTracer, &schemas.NoOpTracer{})
+		config := createTestConfig(0, 0, 0)
+		key := schemas.Key{ID: "k1", Name: "K1"}
+		calls := 0
+		keyProvider := func(_, deadKeyIDs map[string]bool) (schemas.Key, error) {
+			if deadKeyIDs[key.ID] {
+				return schemas.Key{}, errAllKeysDead
+			}
+			return key, nil
+		}
+		handler := func(_ schemas.Key) (string, *schemas.BifrostError) {
+			calls++
+			return "", createBifrostError("rate limit", Ptr(429), nil, false)
+		}
+		_, err := executeRequestWithPoolRetries(ctx, config, handler, keyProvider, schemas.ChatCompletionRequest, schemas.Antigravity, "gemini-3", nil, logger, 1)
+		if err == nil || err.StatusCode == nil || *err.StatusCode != 429 || calls != 1 {
+			t.Fatalf("want single 429 call without extra grants, got calls=%d err=%+v", calls, err)
+		}
+	})
+
+	t.Run("RetainsNativeErrorResponseOnAllKeysDeadAndFiltered", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			sentinelErr error
+			wantStatus  int
+		}{
+			{"all keys dead", errAllKeysDead, 502},
+			{"all keys filtered", errAllKeysFiltered, 503},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+				ctx.SetValue(schemas.BifrostContextKeyTracer, &schemas.NoOpTracer{})
+				config := createTestConfig(1, 0, 0)
+				rawErr := []byte(`{"error":{"code":401,"message":"bad key","status":"UNAUTHENTICATED"}}`)
+				first := true
+				keyProvider := func(_, _ map[string]bool) (schemas.Key, error) {
+					if first {
+						first = false
+						return schemas.Key{ID: "k1", Name: "K1"}, nil
+					}
+					return schemas.Key{}, tc.sentinelErr
+				}
+				handler := func(_ schemas.Key) (string, *schemas.BifrostError) {
+					bErr := createBifrostError("bad key", Ptr(401), nil, false)
+					bErr.ExtraFields.NativeErrorResponse = rawErr
+					return "", bErr
+				}
+				_, err := executeRequestWithPoolRetries(ctx, config, handler, keyProvider, schemas.PassthroughRequest, schemas.Antigravity, "gemini-3", nil, logger, 1)
+				if err == nil || err.StatusCode == nil || *err.StatusCode != tc.wantStatus {
+					t.Fatalf("status=%v, want %d", err, tc.wantStatus)
+				}
+				if string(err.ExtraFields.NativeErrorResponse) != string(rawErr) {
+					t.Fatalf("NativeErrorResponse = %q, want %q", string(err.ExtraFields.NativeErrorResponse), string(rawErr))
+				}
+			})
+		}
+	})
+}

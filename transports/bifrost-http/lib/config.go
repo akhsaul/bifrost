@@ -608,6 +608,8 @@ func (cd *ConfigData) governanceSectionPresent(name string) bool {
 		return cd.Governance.Providers != nil
 	case "routing_rules":
 		return cd.Governance.RoutingRules != nil
+	case "proxy_rules":
+		return cd.Governance.ProxyRules != nil
 	case "pricing_overrides":
 		return cd.Governance.PricingOverrides != nil
 	default:
@@ -1359,6 +1361,7 @@ func LoadConfig(ctx context.Context, configDirPath string) (*Config, error) {
 	loadRelaysConfig(ctx, config, &configData)
 	// 8. Governance config
 	loadGovernanceConfig(ctx, config, &configData)
+	warnAntigravityWithoutProxyRules(config)
 	// 8a. Model routers
 	syncModelRoutersFromFile(ctx, config, &configData)
 	// 8b. Agent Gateway registrations (after governance so file-declared virtual
@@ -4062,6 +4065,30 @@ func resolveGovernanceKeyReferences(ctx context.Context, config *Config, governa
 		}
 	}
 	if !usesNameRefs {
+		for i := range governanceConfig.ProxyRules {
+			configstoreTables.NormalizeLegacyProxyRule(&governanceConfig.ProxyRules[i])
+			for j := range governanceConfig.ProxyRules[i].Targets {
+				target := &governanceConfig.ProxyRules[i].Targets[j]
+				if target.ProviderKeyName != nil && strings.TrimSpace(*target.ProviderKeyName) != "" {
+					usesNameRefs = true
+					break
+				}
+			}
+			if !usesNameRefs {
+				for j := range governanceConfig.ProxyRules[i].ParsedFallbacks {
+					fallback := &governanceConfig.ProxyRules[i].ParsedFallbacks[j]
+					if fallback.ProviderKeyName != nil && strings.TrimSpace(*fallback.ProviderKeyName) != "" {
+						usesNameRefs = true
+						break
+					}
+				}
+			}
+			if usesNameRefs {
+				break
+			}
+		}
+	}
+	if !usesNameRefs {
 		for i := range governanceConfig.PricingOverrides {
 			override := &governanceConfig.PricingOverrides[i]
 			if override.ProviderKeyName != nil && strings.TrimSpace(*override.ProviderKeyName) != "" {
@@ -4156,6 +4183,60 @@ func resolveGovernanceKeyReferences(ctx context.Context, config *Config, governa
 				keyID, err := resolveProviderKeyIDByProviderAndName(string(fallback.Provider), keyName)
 				if err != nil {
 					return fmt.Errorf("routing rule %s fallback provider_key_name resolution failed: %w", routingRuleLabel(governanceConfig.RoutingRules[i]), err)
+				}
+				fallback.KeyID = keyID
+				fallback.ProviderKeyName = nil
+			}
+		}
+
+		for i := range governanceConfig.ProxyRules {
+			rule := &governanceConfig.ProxyRules[i]
+			configstoreTables.NormalizeLegacyProxyRule(rule)
+			for j := range rule.Targets {
+				target := &rule.Targets[j]
+				keyName := ""
+				if target.ProviderKeyName != nil {
+					keyName = strings.TrimSpace(*target.ProviderKeyName)
+				}
+				if keyName == "" {
+					target.ProviderKeyName = nil
+					continue
+				}
+				if target.KeyID != nil && strings.TrimSpace(*target.KeyID) != "" {
+					return fmt.Errorf("proxy rule %s target cannot set key_id together with provider_key_name", proxyRuleLabel(*rule))
+				}
+				if target.Provider == nil || strings.TrimSpace(*target.Provider) == "" {
+					return fmt.Errorf("proxy rule %s target provider_key_name requires provider to be set", proxyRuleLabel(*rule))
+				}
+
+				keyID, err := resolveProviderKeyIDByProviderAndName(*target.Provider, keyName)
+				if err != nil {
+					return fmt.Errorf("proxy rule %s target provider_key_name resolution failed: %w", proxyRuleLabel(*rule), err)
+				}
+				target.KeyID = bifrost.Ptr(keyID)
+				target.ProviderKeyName = nil
+			}
+
+			for j := range rule.ParsedFallbacks {
+				fallback := &rule.ParsedFallbacks[j]
+				keyName := ""
+				if fallback.ProviderKeyName != nil {
+					keyName = strings.TrimSpace(*fallback.ProviderKeyName)
+				}
+				if keyName == "" {
+					fallback.ProviderKeyName = nil
+					continue
+				}
+				if strings.TrimSpace(fallback.KeyID) != "" {
+					return fmt.Errorf("proxy rule %s fallback cannot set key_id together with provider_key_name", proxyRuleLabel(*rule))
+				}
+				if strings.TrimSpace(string(fallback.Provider)) == "" {
+					return fmt.Errorf("proxy rule %s fallback provider_key_name requires provider to be set", proxyRuleLabel(*rule))
+				}
+
+				keyID, err := resolveProviderKeyIDByProviderAndName(string(fallback.Provider), keyName)
+				if err != nil {
+					return fmt.Errorf("proxy rule %s fallback provider_key_name resolution failed: %w", proxyRuleLabel(*rule), err)
 				}
 				fallback.KeyID = keyID
 				fallback.ProviderKeyName = nil
@@ -4643,6 +4724,84 @@ func mergeGovernanceConfig(ctx context.Context, config *Config, configData *Conf
 	routingRulesToAdd, routingRulesToUpdate = dropRoutingRulePriorityConflicts(
 		governanceConfig.RoutingRules, existingRoutingRulesByID, configData.Governance.RoutingRules,
 		routingRulesToAdd, routingRulesToUpdate, routingRulesToDelete)
+
+	// Normalize and merge ProxyRules by ID with hash comparison
+	for i := range configData.Governance.ProxyRules {
+		configstoreTables.NormalizeLegacyProxyRule(&configData.Governance.ProxyRules[i])
+		configData.Governance.ProxyRules[i].Targets = configstoreTables.NormalizeProxyTargetModels(configData.Governance.ProxyRules[i].Targets)
+	}
+	var proxyRuleIDOmitted map[string]bool
+	configData.Governance.ProxyRules, proxyRuleIDOmitted = resolveProxyRuleIDs(configData.Governance.ProxyRules, governanceConfig.ProxyRules)
+
+	proxyScopeResolves := func(rule configstoreTables.TableProxyRule) bool {
+		if rule.Scope == "" || rule.Scope == "global" {
+			return true
+		}
+		if rule.ScopeID == nil || *rule.ScopeID == "" {
+			return false
+		}
+		return validRoutingScopeIDs[rule.Scope][*rule.ScopeID]
+	}
+
+	existingProxyRulesByID := make(map[string]configstoreTables.TableProxyRule, len(governanceConfig.ProxyRules))
+	for _, r := range governanceConfig.ProxyRules {
+		existingProxyRulesByID[r.ID] = r
+	}
+	sanitizedProxyRules := make([]configstoreTables.TableProxyRule, 0, len(configData.Governance.ProxyRules))
+	for _, rule := range configData.Governance.ProxyRules {
+		if !proxyScopeResolves(rule) {
+			scopeID := ""
+			if rule.ScopeID != nil {
+				scopeID = *rule.ScopeID
+			}
+			if existing, ok := existingProxyRulesByID[rule.ID]; ok && proxyScopeResolves(existing) {
+				logger.Warn("proxy rule %s: scope_id %q does not resolve to an existing %s; keeping last persisted version", proxyRuleLabel(rule), scopeID, rule.Scope)
+				sanitizedProxyRules = append(sanitizedProxyRules, existing)
+			} else {
+				logger.Warn("proxy rule %s: scope_id %q does not resolve to an existing %s; removing rule", proxyRuleLabel(rule), scopeID, rule.Scope)
+			}
+			continue
+		}
+		sanitizedProxyRules = append(sanitizedProxyRules, rule)
+	}
+	configData.Governance.ProxyRules = sanitizedProxyRules
+
+	proxyRulesToAdd := make([]configstoreTables.TableProxyRule, 0)
+	proxyRulesToUpdate := make([]configstoreTables.TableProxyRule, 0)
+	for i, newProxyRule := range configData.Governance.ProxyRules {
+		hashInput := newProxyRule
+		if proxyRuleIDOmitted[hashInput.ID] {
+			hashInput.ID = ""
+		}
+		fileProxyRuleHash, err := configstore.GenerateProxyRuleHash(hashInput)
+		if err != nil {
+			logger.Warn("failed to generate proxy rule hash for %s: %v", newProxyRule.ID, err)
+			continue
+		}
+		configData.Governance.ProxyRules[i].ConfigHash = fileProxyRuleHash
+
+		found := false
+		for j, existingProxyRule := range governanceConfig.ProxyRules {
+			if existingProxyRule.ID == newProxyRule.ID {
+				found = true
+				if forceFileSync || existingProxyRule.ConfigHash != fileProxyRuleHash {
+					logger.Debug("config hash mismatch for proxy rule %s, syncing from config file", newProxyRule.ID)
+					configData.Governance.ProxyRules[i].ConfigHash = fileProxyRuleHash
+					proxyRulesToUpdate = append(proxyRulesToUpdate, configData.Governance.ProxyRules[i])
+					governanceConfig.ProxyRules[j] = configData.Governance.ProxyRules[i]
+				} else {
+					logger.Debug("config hash matches for proxy rule %s, keeping DB config", newProxyRule.ID)
+				}
+				break
+			}
+		}
+		if !found {
+			configData.Governance.ProxyRules[i].ConfigHash = fileProxyRuleHash
+			proxyRulesToAdd = append(proxyRulesToAdd, configData.Governance.ProxyRules[i])
+		}
+	}
+	proxyRulesToDelete := proxyRulePruneCandidates(governanceConfig.ProxyRules, configData)
+
 	// Merge PricingOverrides by ID with hash comparison
 	pricingOverridesToAdd := make([]configstoreTables.TablePricingOverride, 0)
 	pricingOverridesToUpdate := make([]configstoreTables.TablePricingOverride, 0)
@@ -4765,6 +4924,7 @@ func mergeGovernanceConfig(ctx context.Context, config *Config, configData *Conf
 	config.GovernanceConfig.Teams = append(governanceConfig.Teams, teamsToAdd...)
 	config.GovernanceConfig.VirtualKeys = append(governanceConfig.VirtualKeys, virtualKeysToAdd...)
 	config.GovernanceConfig.RoutingRules = dropRoutingRulesByID(append(governanceConfig.RoutingRules, routingRulesToAdd...), routingRulesToDelete)
+	config.GovernanceConfig.ProxyRules = dropProxyRulesByID(append(governanceConfig.ProxyRules, proxyRulesToAdd...), proxyRulesToDelete)
 	config.GovernanceConfig.PricingOverrides = append(governanceConfig.PricingOverrides, pricingOverridesToAdd...)
 	config.GovernanceConfig.ModelConfigs = append(governanceConfig.ModelConfigs, modelConfigsToAdd...)
 	config.GovernanceConfig.Providers = append(governanceConfig.Providers, providersToAdd...)
@@ -4776,6 +4936,7 @@ func mergeGovernanceConfig(ctx context.Context, config *Config, configData *Conf
 		len(teamsToAdd) > 0 || len(teamsToUpdate) > 0 ||
 		len(virtualKeysToAdd) > 0 || len(virtualKeysToUpdate) > 0 ||
 		len(routingRulesToAdd) > 0 || len(routingRulesToUpdate) > 0 || len(routingRulesToDelete) > 0 ||
+		len(proxyRulesToAdd) > 0 || len(proxyRulesToUpdate) > 0 || len(proxyRulesToDelete) > 0 ||
 		len(pricingOverridesToAdd) > 0 || len(pricingOverridesToUpdate) > 0 ||
 		len(modelConfigsToAdd) > 0 || len(modelConfigsToUpdate) > 0 ||
 		len(providersToAdd) > 0 || len(providersToUpdate) > 0 ||
@@ -4796,6 +4957,7 @@ func mergeGovernanceConfig(ctx context.Context, config *Config, configData *Conf
 			teamsToAdd, teamsToUpdate,
 			virtualKeysToAdd, virtualKeysToUpdate,
 			routingRulesToAdd, routingRulesToUpdate, routingRulesToDelete,
+			proxyRulesToAdd, proxyRulesToUpdate, proxyRulesToDelete,
 			pricingOverridesToAdd, pricingOverridesToUpdate,
 			modelConfigsToAdd, modelConfigsToUpdate,
 			providersToAdd, providersToUpdate,
@@ -5373,6 +5535,170 @@ func dropRoutingRulesByID(rules []configstoreTables.TableRoutingRule, ids []stri
 	return kept
 }
 
+func proxyRulePruneCandidates(existing []configstoreTables.TableProxyRule, configData *ConfigData) []string {
+	if !configData.isConfigJSONSourceOfTruth() || !configData.governanceSectionPresent("proxy_rules") {
+		return nil
+	}
+	keep := make(map[string]bool, len(configData.Governance.ProxyRules))
+	for _, rule := range configData.Governance.ProxyRules {
+		keep[rule.ID] = true
+	}
+	candidates := make([]string, 0, len(existing))
+	for _, rule := range existing {
+		if rule.ID != "" && !keep[rule.ID] {
+			candidates = append(candidates, rule.ID)
+		}
+	}
+	return candidates
+}
+
+func dropProxyRulesByID(rules []configstoreTables.TableProxyRule, ids []string) []configstoreTables.TableProxyRule {
+	if len(ids) == 0 {
+		return rules
+	}
+	removed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		removed[id] = true
+	}
+	kept := make([]configstoreTables.TableProxyRule, 0, len(rules))
+	for _, rule := range rules {
+		if removed[rule.ID] {
+			continue
+		}
+		kept = append(kept, rule)
+	}
+	return kept
+}
+
+func proxyRuleLabel(rule configstoreTables.TableProxyRule) string {
+	if rule.ID != "" {
+		return strconv.Quote(rule.ID)
+	}
+	scope := rule.Scope
+	if scope == "" {
+		scope = "global"
+	}
+	if rule.ScopeID == nil || *rule.ScopeID == "" {
+		return fmt.Sprintf("%q (scope %s, no id)", rule.Name, scope)
+	}
+	return fmt.Sprintf("%q (scope %s %q, no id)", rule.Name, scope, *rule.ScopeID)
+}
+
+func proxyRuleNameKey(rule configstoreTables.TableProxyRule) string {
+	scopeID := ""
+	if rule.ScopeID != nil {
+		scopeID = *rule.ScopeID
+	}
+	return rule.Scope + "\x00" + scopeID + "\x00" + rule.Name
+}
+
+func resolveProxyRuleIDs(fileRules, existing []configstoreTables.TableProxyRule) ([]configstoreTables.TableProxyRule, map[string]bool) {
+	hasIDLess := false
+	for _, rule := range fileRules {
+		if rule.ID == "" {
+			hasIDLess = true
+			break
+		}
+	}
+	if !hasIDLess {
+		return fileRules, nil
+	}
+
+	seen := make(map[string]configstoreTables.TableProxyRule, len(fileRules))
+	seenIDLess := make(map[string]bool)
+	kept := make([]configstoreTables.TableProxyRule, 0, len(fileRules))
+	for _, rule := range fileRules {
+		key := proxyRuleNameKey(rule)
+		if _, ok := seen[key]; ok && (rule.ID == "" || seenIDLess[key]) {
+			logger.Warn("proxy rule %s: duplicate name %q in same scope without an id; skipping rule", proxyRuleLabel(rule), rule.Name)
+			continue
+		}
+		if _, ok := seen[key]; !ok {
+			seen[key] = rule
+		}
+		if rule.ID == "" {
+			seenIDLess[key] = true
+		}
+		kept = append(kept, rule)
+	}
+
+	claimed := make(map[string]bool, len(kept))
+	for _, rule := range kept {
+		if rule.ID != "" {
+			claimed[rule.ID] = true
+		}
+	}
+	candidates := make(map[string][]string)
+	for _, rule := range existing {
+		if claimed[rule.ID] {
+			continue
+		}
+		key := proxyRuleNameKey(rule)
+		candidates[key] = append(candidates[key], rule.ID)
+	}
+
+	resolved := make([]configstoreTables.TableProxyRule, 0, len(kept))
+	idOmitted := make(map[string]bool)
+	for _, rule := range kept {
+		if rule.ID != "" {
+			resolved = append(resolved, rule)
+			continue
+		}
+		matches := candidates[proxyRuleNameKey(rule)]
+		switch len(matches) {
+		case 0:
+			rule.ID = uuid.NewString()
+		case 1:
+			rule.ID = matches[0]
+		default:
+			logger.Warn("proxy rule %s: multiple stored rules share this name and scope; skipping rule", proxyRuleLabel(rule))
+			continue
+		}
+		idOmitted[rule.ID] = true
+		resolved = append(resolved, rule)
+	}
+	return resolved, idOmitted
+}
+
+func warnAntigravityWithoutProxyRules(config *Config) {
+	if config == nil {
+		return
+	}
+	hasEnabledAntigravityKey := false
+	for providerName, cfg := range config.Providers {
+		isAntigravity := providerName == schemas.Antigravity
+		if !isAntigravity && cfg.CustomProviderConfig != nil {
+			isAntigravity = cfg.CustomProviderConfig.BaseProviderType == schemas.Antigravity
+		}
+		if !isAntigravity {
+			continue
+		}
+		for _, key := range cfg.Keys {
+			if key.Enabled == nil || *key.Enabled {
+				hasEnabledAntigravityKey = true
+				break
+			}
+		}
+		if hasEnabledAntigravityKey {
+			break
+		}
+	}
+	if !hasEnabledAntigravityKey {
+		return
+	}
+	enabledProxyRules := 0
+	if config.GovernanceConfig != nil {
+		for i := range config.GovernanceConfig.ProxyRules {
+			if config.GovernanceConfig.ProxyRules[i].EnabledValue() {
+				enabledProxyRules++
+			}
+		}
+	}
+	if enabledProxyRules == 0 {
+		logger.Warn("enabled Antigravity keys exist with zero enabled proxy rules (provider=%q enabled_proxy_rules=%d); /antigravity inference requests will fail with 403 until at least one proxy rule is enabled", string(schemas.Antigravity), enabledProxyRules)
+	}
+}
+
 // routingRuleLabel names a routing rule in logs and errors. Rules declared in config.json
 // without an id have none until resolveRoutingRuleIDs runs, so they are named by name and scope.
 func routingRuleLabel(rule configstoreTables.TableRoutingRule) string {
@@ -5834,6 +6160,9 @@ func updateGovernanceConfigInStore(
 	routingRulesToAdd []configstoreTables.TableRoutingRule,
 	routingRulesToUpdate []configstoreTables.TableRoutingRule,
 	routingRulesToDelete []string,
+	proxyRulesToAdd []configstoreTables.TableProxyRule,
+	proxyRulesToUpdate []configstoreTables.TableProxyRule,
+	proxyRulesToDelete []string,
 	pricingOverridesToAdd []configstoreTables.TablePricingOverride,
 	pricingOverridesToUpdate []configstoreTables.TablePricingOverride,
 	modelConfigsToAdd []configstoreTables.TableModelConfig,
@@ -6353,6 +6682,25 @@ func updateGovernanceConfigInStore(
 		// conflict; a genuine end-state duplicate still errors.
 		if err := config.ConfigStore.SyncRoutingRules(ctx, routingRulesToAdd, routingRulesToUpdate, tx); err != nil {
 			return fmt.Errorf("failed to sync routing rules: %w", err)
+		}
+
+		for _, ruleID := range proxyRulesToDelete {
+			if err := config.ConfigStore.DeleteProxyRule(ctx, ruleID, tx); err != nil {
+				if errors.Is(err, configstore.ErrNotFound) {
+					continue
+				}
+				return fmt.Errorf("failed to delete proxy rule %s: %w", ruleID, err)
+			}
+		}
+		for i := range proxyRulesToAdd {
+			if err := config.ConfigStore.CreateProxyRule(ctx, &proxyRulesToAdd[i], tx); err != nil {
+				return fmt.Errorf("failed to create proxy rule %s: %w", proxyRulesToAdd[i].ID, err)
+			}
+		}
+		for i := range proxyRulesToUpdate {
+			if err := config.ConfigStore.UpdateProxyRule(ctx, &proxyRulesToUpdate[i], tx); err != nil {
+				return fmt.Errorf("failed to update proxy rule %s: %w", proxyRulesToUpdate[i].ID, err)
+			}
 		}
 
 		// Create pricing overrides (new from config.json)

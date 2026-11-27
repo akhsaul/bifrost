@@ -227,7 +227,13 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 				cbConfig = parsed
 			}
 		}
-		return circuitbreaker.New(*cbConfig, nil)
+		var existingStore circuitbreaker.Store
+		if bifrostConfig != nil {
+			if existingCB, err := lib.FindPluginAs[*circuitbreaker.Plugin](bifrostConfig, circuitbreaker.PluginName); err == nil && existingCB != nil {
+				existingStore = existingCB.GetStore()
+			}
+		}
+		return circuitbreaker.New(*cbConfig, existingStore)
 
 	case modelcatalogresolver.PluginName:
 		return modelcatalogresolver.Init(bifrostConfig.ModelCatalog, logger)

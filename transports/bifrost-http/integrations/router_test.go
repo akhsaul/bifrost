@@ -1087,7 +1087,9 @@ func TestApplyPassthroughCallerAuth_AnthropicOAuthForwarded(t *testing.T) {
 	bifrostCtx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
 	defer cancel()
 	safeHeaders := map[string]string{}
-	applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.Anthropic, "Bearer sk-ant-oat01-caller-token", "")
+	if err := applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.Anthropic, "Bearer sk-ant-oat01-caller-token", "", false); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got := safeHeaders["authorization"]; got != "Bearer sk-ant-oat01-caller-token" {
 		t.Fatalf("expected OAuth token forwarded in safe headers, got %q", got)
 	}
@@ -1101,13 +1103,53 @@ func TestApplyPassthroughCallerAuth_OpenAIJWTForwarded(t *testing.T) {
 	defer cancel()
 	safeHeaders := map[string]string{}
 	jwt := "Bearer eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InN5bnRoZXRpYyJ9.c2ln"
-	applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.OpenAI, jwt, "https://chatgpt.com")
+	if err := applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.OpenAI, jwt, "https://chatgpt.com", false); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got := safeHeaders["authorization"]; got != jwt {
 		t.Fatalf("expected JWT forwarded in safe headers, got %q", got)
 	}
 	if skip, _ := bifrostCtx.Value(schemas.BifrostContextKeySkipKeySelection).(bool); !skip {
 		t.Fatal("expected SkipKeySelection to be set for JWT passthrough")
 	}
+}
+
+func TestApplyPassthroughCallerAuth_AntigravityModelFreePath(t *testing.T) {
+	t.Run("missing caller auth returns 401", func(t *testing.T) {
+		bifrostCtx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
+		defer cancel()
+		err := applyPassthroughCallerAuth(bifrostCtx, map[string]string{}, schemas.Antigravity, "", "", true)
+		if err == nil || err.StatusCode == nil || *err.StatusCode != fasthttp.StatusUnauthorized {
+			t.Fatalf("expected 401 error, got %+v", err)
+		}
+	})
+
+	t.Run("non-HTTPS upstream override returns 401", func(t *testing.T) {
+		bifrostCtx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
+		defer cancel()
+		err := applyPassthroughCallerAuth(bifrostCtx, map[string]string{}, schemas.Antigravity, "Bearer tok", "http://mock.local", true)
+		if err == nil || err.StatusCode == nil || *err.StatusCode != fasthttp.StatusUnauthorized {
+			t.Fatalf("expected 401 error, got %+v", err)
+		}
+	})
+
+	t.Run("https upstream forwards auth and sets skip flags", func(t *testing.T) {
+		bifrostCtx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
+		defer cancel()
+		safeHeaders := map[string]string{}
+		if err := applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.Antigravity, "Bearer agy-tok", "https://cloudcode-pa.googleapis.com", true); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if safeHeaders["authorization"] != "Bearer agy-tok" {
+			t.Fatalf("expected authorization forwarded, got %q", safeHeaders["authorization"])
+		}
+		if skipKey, _ := bifrostCtx.Value(schemas.BifrostContextKeySkipKeySelection).(bool); !skipKey {
+			t.Fatal("expected SkipKeySelection to be set")
+		}
+		if skipRetries, _ := bifrostCtx.Value(schemas.BifrostContextKeySkipRetries).(bool); !skipRetries {
+			t.Fatal("expected SkipRetries to be set")
+		}
+	})
 }
 
 func TestApplyPassthroughCallerAuth_APIKeysStayStripped(t *testing.T) {
@@ -1131,7 +1173,9 @@ func TestApplyPassthroughCallerAuth_APIKeysStayStripped(t *testing.T) {
 			bifrostCtx, cancel := schemas.NewBifrostContextWithCancel(context.Background())
 			defer cancel()
 			safeHeaders := map[string]string{}
-			applyPassthroughCallerAuth(bifrostCtx, safeHeaders, tc.provider, tc.auth, tc.upstreamURL)
+			if err := applyPassthroughCallerAuth(bifrostCtx, safeHeaders, tc.provider, tc.auth, tc.upstreamURL, false); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if _, ok := safeHeaders["authorization"]; ok {
 				t.Fatal("authorization must stay stripped")
 			}

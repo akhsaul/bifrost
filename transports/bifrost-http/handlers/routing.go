@@ -263,28 +263,31 @@ var validRoutingScopes = map[string]bool{
 // is a 400 (bad request data), the latter a 500 (server couldn't verify).
 var errRoutingScopeIDNotFound = errors.New("routing rule scope_id not found")
 
-// validateRoutingScopeID checks that scopeID resolves to an existing entity of the
+// validateScopeEntityExists checks that scopeID resolves to an existing entity of the
 // given scope type. A rule whose scope_id doesn't resolve silently matches zero
 // requests (the routing engine caches rules keyed by the real entity ID), so this
 // must be rejected at write time rather than left to fail invisibly at eval time.
-func (h *RoutingHandler) validateRoutingScopeID(ctx context.Context, scope string, scopeID string) error {
+func validateScopeEntityExists(ctx context.Context, configStore configstore.ConfigStore, scope string, scopeID string) error {
+	if configStore == nil {
+		return nil
+	}
 	switch scope {
 	case "virtual_key":
-		if _, err := h.configStore.GetVirtualKey(ctx, scopeID); err != nil {
+		if _, err := configStore.GetVirtualKey(ctx, scopeID); err != nil {
 			if errors.Is(err, configstore.ErrNotFound) {
 				return fmt.Errorf("virtual key '%s' not found: %w", scopeID, errRoutingScopeIDNotFound)
 			}
 			return fmt.Errorf("failed to verify virtual key: %w", err)
 		}
 	case "team":
-		if _, err := h.configStore.GetTeam(ctx, scopeID); err != nil {
+		if _, err := configStore.GetTeam(ctx, scopeID); err != nil {
 			if errors.Is(err, configstore.ErrNotFound) {
 				return fmt.Errorf("team '%s' not found: %w", scopeID, errRoutingScopeIDNotFound)
 			}
 			return fmt.Errorf("failed to verify team: %w", err)
 		}
 	case "customer":
-		if _, err := h.configStore.GetCustomer(ctx, scopeID); err != nil {
+		if _, err := configStore.GetCustomer(ctx, scopeID); err != nil {
 			if errors.Is(err, configstore.ErrNotFound) {
 				return fmt.Errorf("customer '%s' not found: %w", scopeID, errRoutingScopeIDNotFound)
 			}
@@ -296,6 +299,10 @@ func (h *RoutingHandler) validateRoutingScopeID(ctx context.Context, scope strin
 		// here; the id is matched at eval time against the calling user.
 	}
 	return nil
+}
+
+func (h *RoutingHandler) validateRoutingScopeID(ctx context.Context, scope string, scopeID string) error {
+	return validateScopeEntityExists(ctx, h.configStore, scope, scopeID)
 }
 
 // sendRoutingScopeIDValidationError maps a validateRoutingScopeID error to the

@@ -219,6 +219,19 @@ func extractResponsesContentText(content *schemas.ResponsesMessageContent) strin
 	return strings.Join(parts, "\n")
 }
 
+// ComputeTotalTokensForRequest exposes lazy token count calculation for proxy rule evaluation.
+func (p *RoutingPlugin) ComputeTotalTokensForRequest(
+	ctx *schemas.BifrostContext,
+	req *schemas.BifrostRequest,
+	currentProvider schemas.ModelProvider,
+	currentModel string,
+) (int64, bool) {
+	if p == nil || ctx == nil || req == nil {
+		return 0, false
+	}
+	return p.computeTotalTokens(ctx, req, currentProvider, currentModel)
+}
+
 // computeTotalTokens returns the total token count for the request.
 // On turn 2+ of a session, it reuses the provider-reported usage metadata cached
 // in KVStore by PostLLMHook. On turn 1 (or when no session is cached), it invokes

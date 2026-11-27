@@ -295,3 +295,119 @@ func TestCircuitBreaker_SyncQuota(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, filteredClaude, 1)
 }
+
+func TestCircuitBreaker_AttemptTrailDualCauseAndAuthError(t *testing.T) {
+	config := Config{
+		DefaultCooldown: schemas.Duration(30 * time.Minute),
+	}
+	plugin, err := New(config, nil)
+	require.NoError(t, err)
+
+	// 1. Intermediate AttemptTrail 429 trips key-a even when final response succeeds on key-b.
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	code429 := 429
+	code401 := 401
+	reason429 := "rate_limit"
+	reason401 := "authentication_error"
+	ctx.SetValue(schemas.BifrostContextKeyAttemptTrail, []schemas.KeyAttemptRecord{
+		{KeyID: "key-a", FailureClass: schemas.FailureClassRateLimit, StatusCode: &code429, RetryAfter: 5000, FailReason: &reason429},
+		{KeyID: "key-c", FailureClass: schemas.FailureClassCredential, StatusCode: &code401, FailReason: &reason401},
+		{KeyID: "key-b"},
+	})
+	resp := &schemas.BifrostResponse{
+		ChatResponse: &schemas.BifrostChatResponse{
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RequestType:            schemas.ChatCompletionRequest,
+				Provider:               schemas.Antigravity,
+				OriginalModelRequested: "gemini-3-flash",
+				ResolvedModelUsed:      "gemini-3-flash",
+			},
+		},
+	}
+	_, _, err = plugin.PostLLMHook(ctx, resp, nil)
+	require.NoError(t, err)
+
+	filter := plugin.KeyPoolFilter()
+	filtered, err := filter(ctx, schemas.Antigravity, "gemini-3-flash", []schemas.Key{
+		{ID: "key-a"}, {ID: "key-b"}, {ID: "key-c"},
+	})
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	assert.Equal(t, "key-b", filtered[0].ID)
+
+	// key-c auth_error is wildcard "*", so other models on key-c are also blocked.
+	filteredOtherModel, err := filter(ctx, schemas.Antigravity, "claude-opus-4", []schemas.Key{{ID: "key-c"}})
+	require.NoError(t, err)
+	assert.Empty(t, filteredOtherModel)
+
+	// ResetKey clears key-c credential trip.
+	plugin.GetStore().ResetKey("key-c", schemas.Antigravity)
+	filteredOtherModel, err = filter(ctx, schemas.Antigravity, "claude-opus-4", []schemas.Key{{ID: "key-c"}})
+	require.NoError(t, err)
+	assert.Len(t, filteredOtherModel, 1)
+
+	// 2. Policy/region/model 403s must NOT trip auth_error.
+	code403 := 403
+	regionErr403 := &schemas.BifrostError{
+		StatusCode: &code403,
+		Error: &schemas.ErrorField{
+			Type:    schemas.Ptr("PERMISSION_DENIED"),
+			Message: "Your location is not supported for this model",
+		},
+	}
+	regionErr403.PopulateExtraFields(schemas.ChatCompletionRequest, schemas.Antigravity, "gemini-3-flash", "gemini-3-flash")
+	regionErr403.ExtraFields.RoutingInfo.KeyID = "key-b"
+	_, _, err = plugin.PostLLMHook(schemas.NewBifrostContext(context.Background(), schemas.NoDeadline), nil, regionErr403)
+	require.NoError(t, err)
+	assert.False(t, plugin.GetStore().IsTripped("key-b", schemas.Antigravity, "*", time.Now()))
+
+	modelErr403 := &schemas.BifrostError{
+		StatusCode: &code403,
+		Error: &schemas.ErrorField{
+			Type:    schemas.Ptr("PERMISSION_DENIED"),
+			Message: "Caller lacks access to models/gemini-3-flash",
+		},
+	}
+	modelErr403.PopulateExtraFields(schemas.ChatCompletionRequest, schemas.Antigravity, "gemini-3-flash", "gemini-3-flash")
+	modelErr403.ExtraFields.RoutingInfo.KeyID = "key-b"
+	_, _, err = plugin.PostLLMHook(schemas.NewBifrostContext(context.Background(), schemas.NoDeadline), nil, modelErr403)
+	require.NoError(t, err)
+	assert.False(t, plugin.GetStore().IsTripped("key-b", schemas.Antigravity, "*", time.Now()))
+
+	// 3. Dual-cause isolation: passive_429 remains active even when SyncQuota sees quota recovered,
+	//    and active merge uses max(ResetTime) and precedence passive_429 > quota_exhausted.
+	now := time.Now()
+	passiveReset := now.Add(20 * time.Minute)
+	quotaReset := now.Add(2 * time.Hour)
+	plugin.GetStore().TripWithReason("key-dual", schemas.Antigravity, "gemini-3-flash", TripReasonPassive429, passiveReset, "429 burst", 429)
+	plugin.GetStore().TripWithReason("key-dual", schemas.Antigravity, "gemini-3-flash", TripReasonQuotaExhausted, quotaReset, "quota empty", 429)
+
+	merged, ok := plugin.GetStore().GetStatus("key-dual", schemas.Antigravity, "gemini-3-flash", now)
+	require.True(t, ok)
+	assert.Equal(t, TripReasonPassive429, merged.TripReason)
+	assert.Equal(t, []TripReason{TripReasonPassive429, TripReasonQuotaExhausted}, merged.Reasons)
+	assert.WithinDuration(t, quotaReset, merged.ResetTime, time.Second)
+
+	provRecover := &mockQuotaProvider{
+		keySummary: &schemas.KeyQuotaSummary{
+			KeyID:    "key-dual",
+			Provider: schemas.Antigravity,
+			Models: map[string]schemas.ModelQuotaInfo{
+				"gemini-3-flash": {Model: "gemini-3-flash", RemainingFraction: 0.8, IsLimited: false},
+			},
+		},
+	}
+	summary, err := plugin.SyncQuota(schemas.NewBifrostContext(context.Background(), schemas.NoDeadline), provRecover, schemas.Key{ID: "key-dual"})
+	require.NoError(t, err)
+	require.NotNil(t, summary)
+	assert.Len(t, plugin.GetStore().GetQuotaSummaries(), 1)
+
+	stillTripped, ok := plugin.GetStore().GetStatus("key-dual", schemas.Antigravity, "gemini-3-flash", time.Now())
+	require.True(t, ok, "passive_429 timer must remain intact after quota recovery")
+	assert.Equal(t, TripReasonPassive429, stillTripped.TripReason)
+	assert.Equal(t, []TripReason{TripReasonPassive429}, stillTripped.Reasons)
+
+	// 4. Cleanup preserves store across plugin reloads.
+	require.NoError(t, plugin.Cleanup())
+	assert.True(t, plugin.GetStore().IsTripped("key-dual", schemas.Antigravity, "gemini-3-flash", time.Now()))
+}

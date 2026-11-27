@@ -2470,6 +2470,120 @@ func GenerateRoutingRuleHash(r tables.TableRoutingRule) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+type proxyTargetHashPayload struct {
+	Provider        string  `json:"provider"`
+	Model           string  `json:"model"`
+	KeyID           string  `json:"key_id"`
+	Weight          float64 `json:"weight"`
+	Priority        *int    `json:"priority,omitempty"`
+	TTFTTimeoutMs   int     `json:"ttft_timeout_ms,omitempty"`
+	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
+}
+
+// GenerateProxyRuleHash generates a deterministic SHA256 hash for a proxy rule.
+// Legacy scalar target_* fields are normalized into Targets[0] before hashing so
+// legacy and multi-target representations of the same rule hash identically.
+func GenerateProxyRuleHash(r tables.TableProxyRule) (string, error) {
+	tables.NormalizeLegacyProxyRule(&r)
+	targets := tables.NormalizeProxyTargetModels(r.Targets)
+
+	hash := sha256.New()
+	hash.Write([]byte(r.ID))
+	hash.Write([]byte(r.Name))
+	hash.Write([]byte(r.Description))
+	if r.EnabledValue() {
+		hash.Write([]byte("enabled:true"))
+	} else {
+		hash.Write([]byte("enabled:false"))
+	}
+	hash.Write([]byte(r.CelExpression))
+
+	sortedTargets := make([]tables.TableProxyTarget, len(targets))
+	copy(sortedTargets, targets)
+	sort.Slice(sortedTargets, func(i, j int) bool {
+		pi := proxyTargetHashPayload{
+			Provider:        derefStr(sortedTargets[i].Provider),
+			Model:           derefStr(sortedTargets[i].Model),
+			KeyID:           derefStr(sortedTargets[i].KeyID),
+			Weight:          sortedTargets[i].Weight,
+			Priority:        sortedTargets[i].Priority,
+			TTFTTimeoutMs:   derefInt(sortedTargets[i].TTFTTimeoutMs),
+			ReasoningEffort: derefStr(sortedTargets[i].ReasoningEffort),
+		}
+		pj := proxyTargetHashPayload{
+			Provider:        derefStr(sortedTargets[j].Provider),
+			Model:           derefStr(sortedTargets[j].Model),
+			KeyID:           derefStr(sortedTargets[j].KeyID),
+			Weight:          sortedTargets[j].Weight,
+			Priority:        sortedTargets[j].Priority,
+			TTFTTimeoutMs:   derefInt(sortedTargets[j].TTFTTimeoutMs),
+			ReasoningEffort: derefStr(sortedTargets[j].ReasoningEffort),
+		}
+		di, err := sonic.Marshal(pi)
+		if err != nil {
+			return false
+		}
+		dj, err := sonic.Marshal(pj)
+		if err != nil {
+			return false
+		}
+		return string(di) < string(dj)
+	})
+	for _, t := range sortedTargets {
+		payload := proxyTargetHashPayload{
+			Provider:        derefStr(t.Provider),
+			Model:           derefStr(t.Model),
+			KeyID:           derefStr(t.KeyID),
+			Weight:          t.Weight,
+			Priority:        t.Priority,
+			TTFTTimeoutMs:   derefInt(t.TTFTTimeoutMs),
+			ReasoningEffort: derefStr(t.ReasoningEffort),
+		}
+		data, err := sonic.Marshal(payload)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+
+	if r.Fallbacks != nil {
+		hash.Write([]byte(*r.Fallbacks))
+	} else if len(r.ParsedFallbacks) > 0 {
+		data, err := sonic.Marshal(r.ParsedFallbacks)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+
+	if r.Query != nil {
+		hash.Write([]byte(*r.Query))
+	} else if len(r.ParsedQuery) > 0 {
+		orderedMap := schemas.OrderedMapFromMap(r.ParsedQuery)
+		data, err := orderedMap.MarshalSorted()
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+
+	if r.ChainRule {
+		hash.Write([]byte("chain_rule:true"))
+	} else {
+		hash.Write([]byte("chain_rule:false"))
+	}
+	hash.Write([]byte(r.Strategy))
+	hash.Write([]byte(r.Scope))
+	scopeID := ""
+	if r.ScopeID != nil {
+		scopeID = *r.ScopeID
+	}
+	hash.Write([]byte(scopeID))
+	hash.Write([]byte(strconv.Itoa(r.Priority)))
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 // GeneratePricingOverrideHash generates a SHA256 hash for a pricing override.
 // Skips: CreatedAt, UpdatedAt, ConfigHash (dynamic/meta fields).
 func GeneratePricingOverrideHash(p tables.TablePricingOverride) (string, error) {

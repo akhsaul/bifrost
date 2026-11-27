@@ -12,12 +12,20 @@ import (
 )
 
 // parseAntigravityError parses Google Cloud Code error responses into BifrostError.
-func parseAntigravityError(resp *fasthttp.Response, model string) *schemas.BifrostError {
-	statusCode := resp.StatusCode()
-	body := resp.Body()
+func parseAntigravityError(resp *fasthttp.Response, model string, requestType schemas.RequestType) *schemas.BifrostError {
+	return parseAntigravityErrorWithBody(resp.StatusCode(), resp.Body(), model, requestType)
+}
 
+// parseAntigravityErrorWithBody parses a raw Google Cloud Code error body into BifrostError.
+func parseAntigravityErrorWithBody(statusCode int, body []byte, model string, requestType schemas.RequestType) *schemas.BifrostError {
 	var errPayload struct {
 		Error *AntigravityErrorPayload `json:"error"`
+	}
+
+	var nativeResp []byte
+	if len(body) > 0 {
+		nativeResp = make([]byte, len(body))
+		copy(nativeResp, body)
 	}
 
 	bifrostErr := &schemas.BifrostError{
@@ -26,7 +34,8 @@ func parseAntigravityError(resp *fasthttp.Response, model string) *schemas.Bifro
 		ExtraFields: schemas.BifrostErrorExtraFields{
 			Provider:               schemas.Antigravity,
 			OriginalModelRequested: model,
-			RequestType:            schemas.ChatCompletionRequest,
+			RequestType:            requestType,
+			NativeErrorResponse:    nativeResp,
 		},
 		Error: &schemas.ErrorField{
 			Code:    schemas.Ptr(strconv.Itoa(statusCode)),
@@ -60,12 +69,10 @@ func parseAntigravityError(resp *fasthttp.Response, model string) *schemas.Bifro
 		if bifrostErr.Error.Type == nil {
 			bifrostErr.Error.Type = schemas.Ptr("authentication_error")
 		}
-		bifrostErr.AllowFallbacks = schemas.Ptr(false)
 	case 403:
 		if bifrostErr.Error.Type == nil {
 			bifrostErr.Error.Type = schemas.Ptr("permission_denied")
 		}
-		bifrostErr.AllowFallbacks = schemas.Ptr(false)
 	case 404:
 		if bifrostErr.Error.Type == nil {
 			bifrostErr.Error.Type = schemas.Ptr("not_found_error")

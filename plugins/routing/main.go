@@ -514,6 +514,12 @@ func (p *RoutingPlugin) PreRequestHook(ctx *schemas.BifrostContext, req *schemas
 		return nil
 	}
 
+	if matched, _ := ctx.Value(schemas.BifrostContextKeyProxyRuleMatched).(bool); matched {
+		_, routedModel, _ := req.GetRequestFields()
+		p.governance.PublishRoutingAllowlist(ctx, routedModel)
+		return p.governance.LoadBalanceProvider(ctx, req)
+	}
+
 	// Large-payload mode: the body streams to the provider unparsed, so req.Model is
 	// empty for routes where the model lives in the body (OpenAI/Anthropic chat,
 	// responses, etc.). Route on LargePayloadMetadata.Model — the provider's

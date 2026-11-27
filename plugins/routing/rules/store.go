@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/google/cel-go/cel"
@@ -172,6 +173,38 @@ func (rs *LocalStore) GetScopedRules(ctx context.Context, scope string, scopeID 
 	return enabledRules
 }
 
+// CompileRuleProgram normalizes, validates, and compiles a CEL expression against env,
+// enabling partial evaluation whenever the AST references any lazy variable.
+func CompileRuleProgram(env *cel.Env, expr string) (cel.Program, error) {
+	if env == nil {
+		return nil, fmt.Errorf("CEL environment cannot be nil")
+	}
+
+	normalized := routing.NormalizeMapKeysInCEL(expr)
+	if err := routing.ValidateCELExpression(normalized); err != nil {
+		return nil, fmt.Errorf("invalid CEL expression: %w", err)
+	}
+
+	ast, issues := env.Compile(normalized)
+	if issues != nil && issues.Err() != nil {
+		return nil, fmt.Errorf("CEL compile error: %s", issues.Err().Error())
+	}
+
+	if celASTReferencesAnyIdentifier(ast, "complexity_tier", "effort", "total_tokens", "last_user_message", "body", "system_prompt", "agent") {
+		program, err := env.Program(ast, cel.EvalOptions(cel.OptPartialEval))
+		if err != nil {
+			return nil, fmt.Errorf("CEL program creation error: %w", err)
+		}
+		return program, nil
+	}
+
+	program, err := env.Program(ast)
+	if err != nil {
+		return nil, fmt.Errorf("CEL program creation error: %w", err)
+	}
+	return program, nil
+}
+
 // GetProgram compiles a CEL expression and caches the resulting program.
 // Uses the singleton CEL environment for efficiency.
 // Returns error if compilation fails.
@@ -189,36 +222,13 @@ func (rs *LocalStore) GetProgram(ctx context.Context, rule *configstoreTables.Ta
 
 	// Get CEL expression, default to "true" if empty
 	expr := rule.CelExpression
-	if expr == "" {
+	if strings.TrimSpace(expr) == "" {
 		expr = "true"
 	}
 
-	// Normalize header and param keys to lowercase so CEL expressions match normalized map keys
-	expr = routing.NormalizeMapKeysInCEL(expr)
-
-	// Validate expression format
-	if err := routing.ValidateCELExpression(expr); err != nil {
-		return nil, fmt.Errorf("invalid CEL expression: %w", err)
-	}
-
-	// Compile using singleton environment
-	ast, issues := rs.celEnv.Compile(expr)
-	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("CEL compile error: %s", issues.Err().Error())
-	}
-
-	// Create program. Partial evaluation is needed for lazy routing variables
-	// (complexity_tier, effort, total_tokens, last_user_message) so short-circuiting
-	// can skip expensive computation and unavailable values remain CEL unknown.
-	var program cel.Program
-	var err error
-	if celASTReferencesAnyIdentifier(ast, "complexity_tier", "effort", "total_tokens", "last_user_message") {
-		program, err = rs.celEnv.Program(ast, cel.EvalOptions(cel.OptPartialEval))
-	} else {
-		program, err = rs.celEnv.Program(ast)
-	}
+	program, err := CompileRuleProgram(rs.celEnv, expr)
 	if err != nil {
-		return nil, fmt.Errorf("CEL program creation error: %w", err)
+		return nil, err
 	}
 
 	// Cache the compiled program

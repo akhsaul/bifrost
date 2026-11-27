@@ -214,15 +214,118 @@ func TestFixedKeyRetriesTheSameKeyAfterATransientFailure(t *testing.T) {
 				if bifrostErr != nil {
 					t.Fatalf("the retry should have served, got %v", bifrostErr.Error.Message)
 				}
-				if key := resp.ExtraFields.RoutingInfo.Key; key != "Key A" {
-					t.Fatalf("served by %q, want Key A", key)
+				expectRotate := failure.status == http.StatusTooManyRequests && hold == "session binding"
+				wantKeyName := "Key A"
+				wantUsed := []string{"Bearer sk-a", "Bearer sk-a"}
+				if expectRotate {
+					wantKeyName = "Key B"
+					wantUsed = []string{"Bearer sk-a", "Bearer sk-b"}
+				}
+				if key := resp.ExtraFields.RoutingInfo.Key; key != wantKeyName {
+					t.Fatalf("served by %q, want %s", key, wantKeyName)
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				if want := []string{"Bearer sk-a", "Bearer sk-a"}; !slices.Equal(used, want) {
-					t.Fatalf("upstream saw %v, want the held key twice: %v", used, want)
+				if !slices.Equal(used, wantUsed) {
+					t.Fatalf("upstream saw %v, want %v", used, wantUsed)
 				}
 			})
+		}
+	}
+}
+
+func TestSessionAffinity_RateLimitRotatesAtZeroMaxRetries(t *testing.T) {
+	var mu sync.Mutex
+	var used []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		used = append(used, r.Header.Get("Authorization"))
+		first := len(used) == 1
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if first {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer upstream.Close()
+
+	account := NewMockAccount()
+	account.AddProviderWithBaseURL(schemas.OpenAI, 5, 1000, upstream.URL)
+	account.configs[schemas.OpenAI].NetworkConfig.MaxRetries = 0
+	account.configs[schemas.OpenAI].NetworkConfig.RetryBackoffInitial = time.Millisecond
+	account.configs[schemas.OpenAI].NetworkConfig.RetryBackoffMax = time.Millisecond
+	account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{
+		{ID: "key-a", Name: "Key A", Value: *schemas.NewSecretVar("sk-a"), Models: schemas.WhiteList{"*"}, Weight: 1},
+		{ID: "key-b", Name: "Key B", Value: *schemas.NewSecretVar("sk-b"), Models: schemas.WhiteList{"*"}, Weight: 1},
+	})
+	client, err := Init(context.Background(), schemas.BifrostConfig{Account: account, Logger: NewDefaultLogger(schemas.LogLevelError), KVStore: newMockKVStore()})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(client.Shutdown)
+
+	route := schemas.Route{Provider: schemas.OpenAI, Model: "gpt-4"}
+	bind := sessionCtx("s-zero")
+	bind.SetValue(schemas.BifrostContextKeySelectedKeyID, "key-a")
+	client.observeSessionOutcome(bind, route, &route, false, false, nil)
+
+	resp, bifrostErr := client.ChatCompletionRequest(sessionCtx("s-zero"), &schemas.BifrostChatRequest{
+		Provider: schemas.OpenAI,
+		Model:    "gpt-4",
+		Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+	})
+	if bifrostErr != nil {
+		t.Fatalf("expected 429 rotation at MaxRetries=0 to succeed, got %+v", bifrostErr)
+	}
+	if resp.ExtraFields.RoutingInfo.Key != "Key B" {
+		t.Fatalf("served by %q, want Key B", resp.ExtraFields.RoutingInfo.Key)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(used, []string{"Bearer sk-a", "Bearer sk-b"}) {
+		t.Fatalf("upstream saw %v, want [Bearer sk-a Bearer sk-b]", used)
+	}
+}
+
+func BenchmarkSessionAffinity_KeyRotationOn429(b *testing.B) {
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	ctx.SetValue(schemas.BifrostContextKeyTracer, &schemas.NoOpTracer{})
+	config := &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			MaxRetries:          0,
+			RetryBackoffInitial: 0,
+			RetryBackoffMax:     0,
+		},
+	}
+	logger := NewDefaultLogger(schemas.LogLevelError)
+	keys := []schemas.Key{
+		{ID: "key-a", Name: "Key A"},
+		{ID: "key-b", Name: "Key B"},
+	}
+	handler := func(k schemas.Key) (string, *schemas.BifrostError) {
+		if k.ID == "key-a" {
+			return "", &schemas.BifrostError{
+				StatusCode: schemas.Ptr(429),
+				Error:      &schemas.ErrorField{Message: "rate limit exceeded", Type: schemas.Ptr("rate_limit_exceeded")},
+			}
+		}
+		return "ok", nil
+	}
+	keyProvider := func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
+		if !deadKeyIDs["key-a"] && !usedKeyIDs["key-a"] {
+			return keys[0], nil
+		}
+		return keys[1], nil
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := executeRequestWithPoolRetries(ctx, config, handler, keyProvider, schemas.ChatCompletionRequest, schemas.OpenAI, "gpt-4", nil, logger, len(keys)); err != nil {
+			b.Fatalf("unexpected error: %v", err)
 		}
 	}
 }

@@ -200,3 +200,200 @@ func TestAntigravityPassthrough_Execution(t *testing.T) {
 		assert.Equal(t, 15, finalChunk.PassthroughUsage.LLMUsage.PromptTokensDetails.CachedReadTokens)
 	})
 }
+
+func TestAntigravityPassthrough_ErrorSurfacingAndCallerAuth(t *testing.T) {
+	errorStatuses := []struct {
+		name           string
+		status         int
+		body           string
+		wantType       string
+		wantAllowFback *bool
+	}{
+		{
+			name:     "401 unauthenticated allows fallback",
+			status:   http.StatusUnauthorized,
+			body:     `{"error":{"code":401,"message":"Invalid token","status":"UNAUTHENTICATED"}}`,
+			wantType: "UNAUTHENTICATED",
+		},
+		{
+			name:     "403 permission denied allows fallback",
+			status:   http.StatusForbidden,
+			body:     `{"error":{"code":403,"message":"Forbidden","status":"PERMISSION_DENIED"}}`,
+			wantType: "PERMISSION_DENIED",
+		},
+		{
+			name:           "429 rate limit",
+			status:         http.StatusTooManyRequests,
+			body:           `{"error":{"code":429,"message":"Quota exhausted","status":"RESOURCE_EXHAUSTED"}}`,
+			wantType:       "RESOURCE_EXHAUSTED",
+			wantAllowFback: schemas.Ptr(true),
+		},
+		{
+			name:           "500 api error",
+			status:         http.StatusInternalServerError,
+			body:           `{"error":{"code":500,"message":"Internal error","status":"INTERNAL"}}`,
+			wantType:       "INTERNAL",
+			wantAllowFback: schemas.Ptr(true),
+		},
+	}
+
+	for _, tc := range errorStatuses {
+		t.Run("unary_"+tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "12")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer ts.Close()
+
+			provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+				NetworkConfig: schemas.NetworkConfig{BaseURL: ts.URL},
+			}, nil)
+			require.NoError(t, err)
+
+			ctx := schemas.NewBifrostContext(nil, time.Now().Add(5*time.Second))
+			key := schemas.Key{
+				ID: "k1",
+				AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+					AccessToken: schemas.NewSecretVar("tok"),
+					ProjectID:   schemas.NewSecretVar("proj"),
+				},
+			}
+			resp, bErr := provider.Passthrough(ctx, key, &schemas.BifrostPassthroughRequest{
+				Method: http.MethodPost,
+				Path:   "/v1internal:generateContent",
+				Model:  "gemini-3-flash",
+				Body:   []byte(`{"model":"gemini-3-flash"}`),
+			})
+			assert.Nil(t, resp)
+			require.NotNil(t, bErr)
+			require.NotNil(t, bErr.StatusCode)
+			assert.Equal(t, tc.status, *bErr.StatusCode)
+			assert.Equal(t, schemas.PassthroughRequest, bErr.ExtraFields.RequestType)
+			assert.JSONEq(t, tc.body, string(bErr.ExtraFields.NativeErrorResponse))
+			require.NotNil(t, bErr.Error.Type)
+			assert.Equal(t, tc.wantType, *bErr.Error.Type)
+			assert.Equal(t, tc.wantAllowFback, bErr.AllowFallbacks)
+		})
+
+		t.Run("stream_gzip_"+tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(tc.status)
+				gz := gzip.NewWriter(w)
+				_, _ = gz.Write([]byte(tc.body))
+				_ = gz.Close()
+			}))
+			defer ts.Close()
+
+			provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+				NetworkConfig: schemas.NetworkConfig{BaseURL: ts.URL},
+			}, nil)
+			require.NoError(t, err)
+
+			ctx := schemas.NewBifrostContext(nil, time.Now().Add(5*time.Second))
+			key := schemas.Key{
+				ID: "k1",
+				AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+					AccessToken: schemas.NewSecretVar("tok"),
+					ProjectID:   schemas.NewSecretVar("proj"),
+				},
+			}
+			noHooks := func(_ *schemas.BifrostContext, res *schemas.BifrostResponse, e *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+				return res, e
+			}
+			ch, bErr := provider.PassthroughStream(ctx, noHooks, nil, key, &schemas.BifrostPassthroughRequest{
+				Method: http.MethodPost,
+				Path:   "/v1internal:streamGenerateContent",
+				Model:  "gemini-3-flash",
+				Body:   []byte(`{"model":"gemini-3-flash"}`),
+			})
+			assert.Nil(t, ch)
+			require.NotNil(t, bErr)
+			require.NotNil(t, bErr.StatusCode)
+			assert.Equal(t, tc.status, *bErr.StatusCode)
+			assert.Equal(t, schemas.PassthroughStreamRequest, bErr.ExtraFields.RequestType)
+			assert.JSONEq(t, tc.body, string(bErr.ExtraFields.NativeErrorResponse))
+		})
+	}
+
+	t.Run("skip_key_selection_requires_https_and_caller_auth", func(t *testing.T) {
+		httpTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer httpTS.Close()
+
+		httpProvider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{BaseURL: httpTS.URL},
+		}, nil)
+		require.NoError(t, err)
+
+		ctx := schemas.NewBifrostContext(nil, time.Now().Add(5*time.Second))
+		ctx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
+
+		// Missing caller authorization -> 401
+		_, bErr := httpProvider.Passthrough(ctx, schemas.Key{}, &schemas.BifrostPassthroughRequest{
+			Method: http.MethodPost,
+			Path:   "/v1internal:loadCodeAssist",
+			Body:   []byte(`{}`),
+		})
+		require.NotNil(t, bErr)
+		require.NotNil(t, bErr.StatusCode)
+		assert.Equal(t, http.StatusUnauthorized, *bErr.StatusCode)
+
+		// Non-HTTPS BaseURL with caller authorization -> 401
+		_, bErr = httpProvider.Passthrough(ctx, schemas.Key{}, &schemas.BifrostPassthroughRequest{
+			Method:      http.MethodPost,
+			Path:        "/v1internal:loadCodeAssist",
+			SafeHeaders: map[string]string{"authorization": "Bearer caller-oauth"},
+			Body:        []byte(`{}`),
+		})
+		require.NotNil(t, bErr)
+		require.NotNil(t, bErr.StatusCode)
+		assert.Equal(t, http.StatusUnauthorized, *bErr.StatusCode)
+
+		// HTTPS BaseURL forwards caller Authorization untouched without injecting project
+		var gotAuth, gotBody string
+		httpsTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			buf := make([]byte, r.ContentLength)
+			_, _ = r.Body.Read(buf)
+			gotBody = string(buf)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"projects/caller"}`))
+		}))
+		defer httpsTS.Close()
+
+		httpsProvider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{
+				BaseURL:            httpsTS.URL,
+				InsecureSkipVerify: true,
+			},
+		}, nil)
+		require.NoError(t, err)
+
+		resp, bErr := httpsProvider.Passthrough(ctx, schemas.Key{}, &schemas.BifrostPassthroughRequest{
+			Method:      http.MethodPost,
+			Path:        "/v1internal:loadCodeAssist",
+			SafeHeaders: map[string]string{"authorization": "Bearer caller-oauth"},
+			Body:        []byte(`{"project":"caller-proj"}`),
+		})
+		require.Nil(t, bErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, "Bearer caller-oauth", gotAuth)
+		assert.Contains(t, gotBody, `"project":"caller-proj"`)
+	})
+}
+
+func BenchmarkAntigravityPassthrough_ErrorSurfacing(b *testing.B) {
+	body := []byte(`{"error":{"code":429,"message":"Resource exhausted","status":"RESOURCE_EXHAUSTED"}}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := parseAntigravityErrorWithBody(http.StatusTooManyRequests, body, "gemini-3-flash", schemas.PassthroughStreamRequest); err == nil {
+			b.Fatal("expected error")
+		}
+	}
+}

@@ -6959,11 +6959,26 @@ func (s *RDBConfigStore) DeleteRoutingRule(ctx context.Context, id string, tx ..
 	}))
 }
 
+func (s *RDBConfigStore) loadProxyRulesOrdered(ctx context.Context, dest *[]tables.TableProxyRule, scopes ...func(*gorm.DB) *gorm.DB) error {
+	q := s.ScopedDB(ctx).
+		Preload("Targets", func(db *gorm.DB) *gorm.DB {
+			return db.Order("weight DESC").
+				Order("COALESCE(provider, '') ASC").
+				Order("COALESCE(model, '') ASC").
+				Order("COALESCE(key_id, '') ASC").
+				Order("id ASC")
+		}).
+		Order("priority ASC, created_at DESC, id ASC")
+	for _, scope := range scopes {
+		q = scope(q)
+	}
+	return q.Find(dest).Error
+}
+
 // GetProxyRules retrieves all proxy rules ordered by priority ASC, created_at DESC, id ASC.
 func (s *RDBConfigStore) GetProxyRules(ctx context.Context) ([]tables.TableProxyRule, error) {
 	var rules []tables.TableProxyRule
-	err := s.ScopedDB(ctx).Order("priority ASC, created_at DESC, id ASC").Find(&rules).Error
-	if err != nil {
+	if err := s.loadProxyRulesOrdered(ctx, &rules); err != nil {
 		return nil, s.parseGormError(err)
 	}
 	return rules, nil
@@ -6971,49 +6986,118 @@ func (s *RDBConfigStore) GetProxyRules(ctx context.Context) ([]tables.TableProxy
 
 // GetProxyRule retrieves a single proxy rule by ID.
 func (s *RDBConfigStore) GetProxyRule(ctx context.Context, id string) (*tables.TableProxyRule, error) {
-	var rule tables.TableProxyRule
-	err := s.ScopedDB(ctx).First(&rule, "id = ?", id).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
+	var rules []tables.TableProxyRule
+	if err := s.loadProxyRulesOrdered(ctx, &rules, func(q *gorm.DB) *gorm.DB {
+		return q.Where("id = ?", id)
+	}); err != nil {
 		return nil, s.parseGormError(err)
 	}
-	return &rule, nil
+	if len(rules) == 0 {
+		return nil, ErrNotFound
+	}
+	return &rules[0], nil
 }
 
-// CreateProxyRule inserts a new proxy rule.
+// CreateProxyRule inserts a new proxy rule and its child targets.
 func (s *RDBConfigStore) CreateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
-	db := s.DB()
-	if len(tx) > 0 && tx[0] != nil {
-		db = tx[0]
+	run := func(execTx *gorm.DB) error {
+		targets := rule.Targets
+		rule.Targets = nil
+		if err := execTx.Omit("Targets").Create(rule).Error; err != nil {
+			rule.Targets = targets
+			return err
+		}
+		rule.Targets = targets
+		for i := range rule.Targets {
+			rule.Targets[i].RuleID = rule.ID
+			if strings.TrimSpace(rule.Targets[i].ID) == "" {
+				rule.Targets[i].ID = uuid.NewString()
+			}
+			if err := execTx.Create(&rule.Targets[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return s.parseGormError(db.WithContext(ctx).Create(rule).Error)
+	if len(tx) > 0 && tx[0] != nil {
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
+	}
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
 }
 
-// UpdateProxyRule updates an existing proxy rule.
+// UpdateProxyRule updates an existing proxy rule and replaces its child targets.
 func (s *RDBConfigStore) UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
-	db := s.DB()
-	if len(tx) > 0 && tx[0] != nil {
-		db = tx[0]
+	run := func(execTx *gorm.DB) error {
+		var existing tables.TableProxyRule
+		if err := dbForUpdate(execTx).First(&existing, "id = ?", rule.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		targets := rule.Targets
+		rule.Targets = nil
+		rule.CreatedAt = existing.CreatedAt
+		if rule.Enabled == nil {
+			rule.Enabled = existing.Enabled
+		}
+		if err := execTx.Omit("Targets").Save(rule).Error; err != nil {
+			rule.Targets = targets
+			return err
+		}
+		rule.Targets = targets
+		if err := execTx.Where("rule_id = ?", rule.ID).Delete(&tables.TableProxyTarget{}).Error; err != nil {
+			return err
+		}
+		for i := range rule.Targets {
+			rule.Targets[i].RuleID = rule.ID
+			if strings.TrimSpace(rule.Targets[i].ID) == "" {
+				rule.Targets[i].ID = uuid.NewString()
+			}
+			if err := execTx.Create(&rule.Targets[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return s.parseGormError(db.WithContext(ctx).Save(rule).Error)
+	if len(tx) > 0 && tx[0] != nil {
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
+	}
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
 }
 
-// DeleteProxyRule deletes a proxy rule by ID.
+// DeleteProxyRule deletes a proxy rule and its child targets by ID.
 func (s *RDBConfigStore) DeleteProxyRule(ctx context.Context, id string, tx ...*gorm.DB) error {
-	db := s.DB()
+	run := func(execTx *gorm.DB) error {
+		var existing tables.TableProxyRule
+		if err := dbForUpdate(execTx).First(&existing, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if err := execTx.Where("rule_id = ?", id).Delete(&tables.TableProxyTarget{}).Error; err != nil {
+			return err
+		}
+		result := execTx.Delete(&tables.TableProxyRule{}, "id = ?", id)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
 	if len(tx) > 0 && tx[0] != nil {
-		db = tx[0]
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
 	}
-	result := db.WithContext(ctx).Delete(&tables.TableProxyRule{}, "id = ?", id)
-	if result.Error != nil {
-		return s.parseGormError(result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
 }
 
 // GetCountTokenRules retrieves all count token rules ordered by priority ASC, created_at DESC, id ASC.
@@ -7616,6 +7700,7 @@ func (s *RDBConfigStore) GetGovernanceConfig(ctx context.Context) (*GovernanceCo
 	var modelConfigs []tables.TableModelConfig
 	var providers []tables.TableProvider
 	var routingRules []tables.TableRoutingRule
+	var proxyRules []tables.TableProxyRule
 	var pricingOverrides []tables.TablePricingOverride
 	var governanceConfigs []tables.TableGovernanceConfig
 
@@ -7647,6 +7732,9 @@ func (s *RDBConfigStore) GetGovernanceConfig(ctx context.Context) (*GovernanceCo
 	if err := s.loadRoutingRulesOrdered(ctx, &routingRules); err != nil {
 		return nil, err
 	}
+	if err := s.loadProxyRulesOrdered(ctx, &proxyRules); err != nil {
+		return nil, err
+	}
 	if err := s.DB().WithContext(ctx).Find(&pricingOverrides).Error; err != nil {
 		return nil, err
 	}
@@ -7655,7 +7743,7 @@ func (s *RDBConfigStore) GetGovernanceConfig(ctx context.Context) (*GovernanceCo
 		return nil, err
 	}
 	// Check if any config is present
-	if len(virtualKeys) == 0 && len(teams) == 0 && len(customers) == 0 && len(budgets) == 0 && len(rateLimits) == 0 && len(modelConfigs) == 0 && len(providers) == 0 && len(governanceConfigs) == 0 && len(routingRules) == 0 && len(pricingOverrides) == 0 {
+	if len(virtualKeys) == 0 && len(teams) == 0 && len(customers) == 0 && len(budgets) == 0 && len(rateLimits) == 0 && len(modelConfigs) == 0 && len(providers) == 0 && len(governanceConfigs) == 0 && len(routingRules) == 0 && len(proxyRules) == 0 && len(pricingOverrides) == 0 {
 		return nil, nil
 	}
 	var authConfig *AuthConfig
@@ -7742,6 +7830,7 @@ func (s *RDBConfigStore) GetGovernanceConfig(ctx context.Context) (*GovernanceCo
 		ModelConfigs:             modelConfigs,
 		Providers:                providers,
 		RoutingRules:             routingRules,
+		ProxyRules:               proxyRules,
 		PricingOverrides:         pricingOverrides,
 		AuthConfig:               authConfig,
 		ComplexityAnalyzerConfig: complexityAnalyzerConfig,

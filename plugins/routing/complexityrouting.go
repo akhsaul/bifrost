@@ -29,6 +29,17 @@ type complexityProposal struct {
 	LogMessage   string
 }
 
+// ComputeComplexityForRequest exposes request complexity classification for proxy rule evaluation.
+func (p *RoutingPlugin) ComputeComplexityForRequest(
+	ctx *schemas.BifrostContext,
+	req *schemas.BifrostRequest,
+) *complexity.ComplexityResult {
+	if p == nil || p.complexityAnalyzer.Load() == nil || ctx == nil || req == nil {
+		return nil
+	}
+	return p.computeComplexity(ctx, req)
+}
+
 // computeComplexity classifies the request for a routing rule's complexity_tier, with the
 // Complexity Router page's config.
 func (p *RoutingPlugin) computeComplexity(

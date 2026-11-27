@@ -38,8 +38,9 @@ type Plugin struct {
 	// pools caches candidate groups from adaptive routing rules so dynamic weights
 	// are computed across targets competing within the same rule (e.g. 4 distinct models)
 	// rather than isolating each model into an artificial 1-target group.
-	poolsMu sync.RWMutex
-	pools   map[string][]CandidateTarget
+	poolsMu            sync.RWMutex
+	pools              map[string][]CandidateTarget
+	configStorePoolIDs map[string]struct{}
 
 	// rotations tracks the sequential model-rotation cursor per "ruleID:provider"
 	// for the group_adaptive strategy (priority 1 → 2 → 1 round-robin).
@@ -59,13 +60,14 @@ func New(config Config, store Store, catalog *modelcatalog.ModelCatalog, configS
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Plugin{
-		config:      config,
-		store:       store,
-		catalog:     catalog,
-		configStore: cs,
-		ctx:         ctx,
-		cancelFunc:  cancel,
-		pools:       make(map[string][]CandidateTarget),
+		config:             config,
+		store:              store,
+		catalog:            catalog,
+		configStore:        cs,
+		ctx:                ctx,
+		cancelFunc:         cancel,
+		pools:              make(map[string][]CandidateTarget),
+		configStorePoolIDs: make(map[string]struct{}),
 	}
 
 	initialSnap := &AdaptiveRoutingSnapshot{
@@ -140,26 +142,29 @@ func (p *Plugin) RegisterTargetPool(poolKey string, candidates []CandidateTarget
 	p.pools[poolKey] = candidates
 }
 
-// refreshPoolsFromConfigStore reads active routing rules with strategy="adaptive" and caches their candidate pools.
+// refreshPoolsFromConfigStore reads active routing and proxy rules with strategy="adaptive" or
+// "group_adaptive" and caches their candidate pools, pruning stale config-store pools.
 func (p *Plugin) refreshPoolsFromConfigStore() {
 	if p.configStore == nil {
 		return
 	}
-	rules, err := p.configStore.GetRoutingRules(p.ctx)
-	if err != nil {
+	routingRules, routingErr := p.configStore.GetRoutingRules(p.ctx)
+	proxyRules, proxyErr := p.configStore.GetProxyRules(p.ctx)
+	if routingErr != nil && proxyErr != nil {
 		return
 	}
 
 	p.poolsMu.Lock()
 	defer p.poolsMu.Unlock()
 
-	for _, rule := range rules {
-		if rule.Strategy != "adaptive" || !rule.EnabledValue() || len(rule.Targets) <= 1 {
-			continue
-		}
+	if p.configStorePoolIDs == nil {
+		p.configStorePoolIDs = make(map[string]struct{})
+	}
+	activeIDs := make(map[string]struct{})
 
-		candidates := make([]CandidateTarget, 0, len(rule.Targets))
-		for _, t := range rule.Targets {
+	buildCandidates := func(targets []configstoreTables.TableRoutingTarget) []CandidateTarget {
+		candidates := make([]CandidateTarget, 0, len(targets))
+		for _, t := range targets {
 			prov := ""
 			if t.Provider != nil {
 				prov = *t.Provider
@@ -185,8 +190,50 @@ func (p *Plugin) refreshPoolsFromConfigStore() {
 				BaseWeight: baseW,
 			})
 		}
-		p.pools[rule.ID] = candidates
+		return candidates
 	}
+
+	if routingErr == nil {
+		for _, rule := range routingRules {
+			if (rule.Strategy != "adaptive" && rule.Strategy != "group_adaptive") || !rule.EnabledValue() || len(rule.Targets) <= 1 {
+				continue
+			}
+			activeIDs[rule.ID] = struct{}{}
+			p.pools[rule.ID] = buildCandidates(rule.Targets)
+		}
+	}
+
+	if proxyErr == nil {
+		for _, rawRule := range proxyRules {
+			rule := rawRule
+			configstoreTables.NormalizeLegacyProxyRule(&rule)
+			expanded := configstoreTables.NormalizeProxyTargetModels(rule.Targets)
+			if (rule.Strategy != "adaptive" && rule.Strategy != "group_adaptive") || !rule.EnabledValue() || len(expanded) <= 1 {
+				continue
+			}
+			routingTargets := make([]configstoreTables.TableRoutingTarget, len(expanded))
+			for i, t := range expanded {
+				routingTargets[i] = configstoreTables.TableRoutingTarget{
+					RuleID:        t.RuleID,
+					Provider:      t.Provider,
+					Model:         t.Model,
+					KeyID:         t.KeyID,
+					Weight:        t.Weight,
+					Priority:      t.Priority,
+					TTFTTimeoutMs: t.TTFTTimeoutMs,
+				}
+			}
+			activeIDs[rule.ID] = struct{}{}
+			p.pools[rule.ID] = buildCandidates(routingTargets)
+		}
+	}
+
+	for oldID := range p.configStorePoolIDs {
+		if _, stillActive := activeIDs[oldID]; !stillActive {
+			delete(p.pools, oldID)
+		}
+	}
+	p.configStorePoolIDs = activeIDs
 }
 
 // recomputeActiveWeights calculates updated weights across all known targets and updates the atomic snapshot.

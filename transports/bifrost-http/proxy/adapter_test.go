@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -195,4 +197,57 @@ func TestToBifrostResponsesRequestWithMetadata_CatalogEffortNormalization(t *tes
 	assert.Equal(t, "high", meta.FinalEffort)
 	assert.Equal(t, "high", *bifrostReq.Params.Reasoning.Effort)
 	assert.Equal(t, []string{"low", "high", "max"}, meta.SupportedEffortLevels)
+}
+
+func TestToBifrostResponsesRequestWithMetadata_InnerRequestModelFallback(t *testing.T) {
+	rawPayload := []byte(`{
+		"request": {
+			"model": "gemini-2.5-flash",
+			"contents": [{"role": "user", "parts": [{"text": "ping"}]}]
+		}
+	}`)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+	bifrostReq, meta, err := ToBifrostResponsesRequestWithMetadata(ctx, rawPayload, schemas.Antigravity, "", "")
+	require.NoError(t, err)
+	require.NotNil(t, bifrostReq)
+	require.NotNil(t, meta)
+	assert.Equal(t, "gemini-2.5-flash", meta.ClientModel)
+	assert.Equal(t, "gemini-2.5-flash", bifrostReq.Model)
+}
+
+func TestToAntigravityGenerateContentResponse_And_SSEError(t *testing.T) {
+	resp := &schemas.BifrostResponsesResponse{
+		ID: schemas.Ptr("resp-1"),
+		Output: []schemas.ResponsesMessage{
+			{
+				Role: schemas.Ptr(schemas.ResponsesInputMessageRoleAssistant),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr("hello"),
+				},
+			},
+		},
+	}
+	wrapped := ToAntigravityGenerateContentResponse(resp)
+	require.NotNil(t, wrapped)
+	assert.Contains(t, wrapped, "response")
+	assert.Nil(t, ToAntigravityGenerateContentResponse(nil))
+
+	// SSE error chunk serialization via gemini.ToGeminiError
+	ch := make(chan *schemas.BifrostStreamChunk, 1)
+	ch <- &schemas.BifrostStreamChunk{
+		BifrostError: &schemas.BifrostError{
+			StatusCode: bifrost.Ptr(429),
+			Error:      &schemas.ErrorField{Message: "rate limited"},
+		},
+	}
+	close(ch)
+
+	var out strings.Builder
+	bw := bufio.NewWriter(&out)
+	err := StreamBifrostResponsesToAntigravitySSE(bw, ch, "gemini-2.5-flash", nil)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), `"error"`)
+	assert.Contains(t, out.String(), `429`)
+	assert.Contains(t, out.String(), `rate limited`)
 }

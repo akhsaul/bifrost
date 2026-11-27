@@ -8,6 +8,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/integrations"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 )
 
 // IntegrationHandler manages HTTP requests for AI provider integrations
@@ -22,6 +23,7 @@ type IntegrationHandler struct {
 
 // AccessResolver narrows the provider fan-out of a models listing to what the request may reach
 type AccessResolver interface {
+	ResolveAccess(bifrostCtx *schemas.BifrostContext) (schemas.Access, error)
 	NarrowListModelsProviders(bifrostCtx *schemas.BifrostContext)
 }
 
@@ -136,6 +138,20 @@ func (h *IntegrationHandler) SetLargeResponseHook(hook integrations.LargeRespons
 			SetLargeResponseHook(integrations.LargeResponseHook)
 		}); ok {
 			setter.SetLargeResponseHook(hook)
+		}
+	}
+}
+
+// SetProxyEngine injects the Antigravity proxy rule engine into supporting integration routers.
+func (h *IntegrationHandler) SetProxyEngine(engine *proxy.Engine) {
+	if h == nil {
+		return
+	}
+	for _, extension := range h.extensions {
+		if setter, ok := extension.(interface {
+			SetProxyEngine(*proxy.Engine)
+		}); ok {
+			setter.SetProxyEngine(engine)
 		}
 	}
 }

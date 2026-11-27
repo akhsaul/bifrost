@@ -10,17 +10,19 @@ import { DottedSeparator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSheetNavigation } from "@/hooks/useSheetNavigation";
-import { baseProxyFields } from "@/lib/config/celFieldsProxy";
+import { mergedProxyFields } from "@/lib/config/celFieldsProxy";
 import { getOperatorLabel } from "@/lib/config/celOperatorsRouting";
 import { ProviderIconType, RenderProviderIcon } from "@/lib/constants/icons";
 import { getProviderLabel } from "@/lib/constants/logs";
 import { ProxyRule } from "@/lib/types/proxyRules";
 import { isValidRuleGroupType } from "@/lib/utils/routingRuleGroupQuery";
+import { normalizeFallback } from "@/lib/utils/routingRules";
 import { formatDistanceToNow } from "date-fns";
-import { Check, Copy, Edit, Key, Sparkles } from "lucide-react";
+import { Check, Clock, Copy, Edit, Key, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { RuleGroupType, RuleType } from "react-querybuilder";
 import { toast } from "sonner";
+import { resolveProxyRuleTargets } from "../proxyRules.utils";
 
 interface Props {
 	rule: ProxyRule | null;
@@ -32,8 +34,8 @@ interface Props {
 	hasNext?: boolean;
 }
 
-function getFieldLabel(fieldName: string): string {
-	const field = baseProxyFields.find((f) => f.name === fieldName);
+export function getProxyFieldLabel(fieldName: string): string {
+	const field = mergedProxyFields.find((f) => f.name === fieldName);
 	return field?.label ?? fieldName;
 }
 
@@ -72,15 +74,15 @@ function CopyButton({ value, label, testId }: { value: string; label?: string; t
 
 function ConditionRow({ rule }: { rule: RuleType }) {
 	const { field, operator, value } = rule;
-	const fieldLabel = getFieldLabel(field);
+	const fieldLabel = getProxyFieldLabel(field);
 	const opLabel = getOperatorLabel(operator);
 	const isExistence = operator === "null" || operator === "notNull";
-	const isHeader = field === "headers";
+	const isKeyVal = field === "headers" || field === "body" || field === "params";
 
 	let displayValue = typeof value === "string" ? value : String(value ?? "");
 	let keyName: string | undefined;
 
-	if (isHeader && typeof value === "string" && value.includes(":")) {
+	if (isKeyVal && typeof value === "string" && value.includes(":")) {
 		keyName = value.slice(0, value.indexOf(":"));
 		displayValue = value.slice(value.indexOf(":") + 1);
 	}
@@ -89,9 +91,9 @@ function ConditionRow({ rule }: { rule: RuleType }) {
 		<div className="flex items-start gap-1.5 px-3 py-2 text-xs">
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 				<Badge variant="outline" className="shrink-0 font-medium">
-					{isHeader && keyName ? (
+					{isKeyVal && keyName ? (
 						<span className="flex items-center gap-1">
-							<span className="text-muted-foreground font-normal">header</span>
+							<span className="text-muted-foreground font-normal">{field === "body" ? "body" : field === "headers" ? "header" : "param"}</span>
 							<span className="font-mono">{keyName}</span>
 						</span>
 					) : (
@@ -141,6 +143,8 @@ function ConditionGroup({ group, depth = 0 }: { group: RuleGroupType; depth?: nu
 export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigate, hasPrev = false, hasNext = false }: Props) {
 	const hasQuery = isValidRuleGroupType(rule?.query) && ((rule?.query as any).rules?.length ?? 0) > 0;
 	const hasCel = !!rule?.cel_expression?.trim();
+	const targets = rule ? resolveProxyRuleTargets(rule) : [];
+	const strategy = rule?.strategy || "weighted";
 
 	const { prev: prevKeys, next: nextKeys } = useSheetNavigation({
 		enabled: open,
@@ -159,6 +163,7 @@ export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigat
 								<div className="flex w-full flex-wrap items-center gap-2">
 									<SheetTitle className="text-base">{rule.name}</SheetTitle>
 									<Badge variant={rule.enabled ? "default" : "secondary"}>{rule.enabled ? "Enabled" : "Disabled"}</Badge>
+									{rule.chain_rule && <Badge variant="outline">Chain Rule</Badge>}
 								</div>
 								{rule.description && <SheetDescription className="mt-0.5 text-sm">{rule.description}</SheetDescription>}
 							</div>
@@ -202,8 +207,22 @@ export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigat
 										</div>
 									</div>
 									<div className="grid grid-cols-1 items-center gap-4 md:grid-cols-3">
-										<span className="text-muted-foreground text-sm">Endpoint Scope</span>
+										<span className="text-muted-foreground text-sm">Scope</span>
+										<div className="col-span-2 flex items-center gap-2">
+											<Badge variant="outline">{rule.scope || "global"}</Badge>
+											{rule.scope_id && <code className="bg-muted rounded px-2 py-0.5 font-mono text-xs">{rule.scope_id}</code>}
+										</div>
+									</div>
+									<div className="grid grid-cols-1 items-center gap-4 md:grid-cols-3">
+										<span className="text-muted-foreground text-sm">Strategy</span>
 										<div className="col-span-2">
+											<Badge variant="secondary">{strategy}</Badge>
+										</div>
+									</div>
+									<div className="grid grid-cols-1 items-center gap-4 md:grid-cols-3">
+										<span className="text-muted-foreground text-sm">Endpoints</span>
+										<div className="col-span-2 flex flex-wrap gap-1.5">
+											<code className="bg-muted rounded px-2 py-0.5 font-mono text-xs">/v1internal:generateContent</code>
 											<code className="bg-muted rounded px-2 py-0.5 font-mono text-xs">/v1internal:streamGenerateContent</code>
 										</div>
 									</div>
@@ -212,32 +231,82 @@ export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigat
 
 							<DottedSeparator />
 
-							{/* Target Destination */}
+							{/* Target Destinations */}
 							<div className="space-y-3">
 								<h3 className="flex items-center gap-1.5 text-sm font-semibold">
 									<Sparkles className="text-primary h-4 w-4" />
-									Target Destination
+									Target Destinations ({targets.length})
 								</h3>
-								<div className="space-y-3 rounded-lg border p-3">
-									<div className="flex items-center justify-between">
-										<div className="flex items-center gap-2.5">
-											<RenderProviderIcon provider={rule.target_provider as ProviderIconType} size="sm" className="h-5 w-5 shrink-0" />
-											<div className="flex flex-col">
-												<span className="text-sm font-medium">{getProviderLabel(rule.target_provider)}</span>
-												{rule.target_model && <span className="text-muted-foreground font-mono text-xs">{rule.target_model}</span>}
+								<div className="space-y-2">
+									{targets.map((target, idx) => (
+										<div key={target.id || idx} className="space-y-2 rounded-lg border p-3">
+											<div className="flex items-center justify-between gap-2">
+												<div className="flex items-center gap-2.5">
+													{target.provider && (
+														<RenderProviderIcon provider={target.provider as ProviderIconType} size="sm" className="h-5 w-5 shrink-0" />
+													)}
+													<div className="flex flex-col">
+														<span className="text-sm font-medium">
+															{target.provider ? getProviderLabel(target.provider) : "Incoming Provider"}
+														</span>
+														{target.model && <span className="text-muted-foreground font-mono text-xs">{target.model}</span>}
+													</div>
+												</div>
+												<div className="flex flex-wrap items-center gap-1.5">
+													{strategy === "priority" && target.priority != null && (
+														<Badge variant="outline" className="text-xs">
+															Priority {target.priority}
+														</Badge>
+													)}
+													{strategy !== "priority" && (
+														<Badge variant="secondary" className="font-mono text-xs">
+															Weight {(target.weight ?? 1).toFixed(2)}
+														</Badge>
+													)}
+													{target.reasoning_effort && (
+														<Badge variant="outline" className="text-xs">
+															Effort: {target.reasoning_effort}
+														</Badge>
+													)}
+													{target.ttft_timeout_ms && target.ttft_timeout_ms > 0 && (
+														<Badge variant="outline" className="gap-1 text-xs">
+															<Clock className="h-3 w-3" />
+															{target.ttft_timeout_ms}ms TTFT
+														</Badge>
+													)}
+												</div>
 											</div>
+											{target.key_id && (
+												<div className="text-muted-foreground flex items-center gap-1.5 border-t pt-1.5 text-xs">
+													<Key className="h-3 w-3 shrink-0" />
+													<span>Pinned Key:</span>
+													<code className="text-foreground font-mono font-semibold">{target.key_id}</code>
+												</div>
+											)}
 										</div>
-									</div>
-
-									{rule.target_key_id && (
-										<div className="text-muted-foreground flex items-center gap-1.5 border-t pt-1 text-xs">
-											<Key className="h-3 w-3 shrink-0" />
-											<span>Pinned Key:</span>
-											<code className="text-foreground font-mono font-semibold">{rule.target_key_id}</code>
-										</div>
-									)}
+									))}
 								</div>
 							</div>
+
+							{rule.fallbacks && rule.fallbacks.length > 0 && (
+								<>
+									<DottedSeparator />
+									<div className="space-y-3">
+										<h3 className="text-sm font-semibold">Fallback Chain</h3>
+										<div className="flex flex-wrap gap-2">
+											{rule.fallbacks.map((fb, idx) => {
+												const normalized = normalizeFallback(fb);
+												return (
+													<Badge key={idx} variant="outline" className="font-mono text-xs">
+														{normalized.provider}/{normalized.model || "(incoming)"}
+														{normalized.key_id ? ` [${normalized.key_id}]` : ""}
+													</Badge>
+												);
+											})}
+										</div>
+									</div>
+								</>
+							)}
 
 							<DottedSeparator />
 

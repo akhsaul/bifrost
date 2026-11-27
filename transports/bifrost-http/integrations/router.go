@@ -65,6 +65,7 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/fasthttp/router"
 	bifrost "github.com/maximhq/bifrost/core"
+	"github.com/maximhq/bifrost/core/providers/antigravity"
 	"github.com/maximhq/bifrost/core/providers/bedrock"
 	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -448,6 +449,7 @@ type ShortCircuit func(ctx *fasthttp.RequestCtx, bifrostCtx *schemas.BifrostCont
 // Routes that list models take one of these the way the inference handler takes its models
 // manager, because both answer the same question about the same request.
 type AccessResolver interface {
+	ResolveAccess(bifrostCtx *schemas.BifrostContext) (schemas.Access, error)
 	NarrowListModelsProviders(bifrostCtx *schemas.BifrostContext)
 }
 
@@ -581,7 +583,8 @@ type PassthroughConfig struct {
 	TransformBody        func(body []byte) []byte         // optional: transforms or customizes request body before forwarding and logging
 	PreserveProxyHeaders bool                             // optional: preserves caller headers (including Accept-Encoding) except hop-by-hop, x-bf-*, and gateway-generated x-request-id
 
-	BodyModelKeyOnly bool // the BodyModelKey is the only body field that names the model, for an upstream that ignores "model"
+	BodyModelKeyOnly bool     // the BodyModelKey is the only body field that names the model, for an upstream that ignores "model"
+	BodyModelPaths   []string // optional dot-separated JSON body paths (in addition to "model") that may carry the model
 	// ModelList, when it returns a filter, is a model-list request whose response governance trims to the caller's access.
 	ModelList func(method, path string) schemas.PassthroughModelListFilter
 }
@@ -655,7 +658,9 @@ func (g *GenericRouter) getProxyEngine() *proxy.Engine {
 		if g.handlerStore == nil {
 			return
 		}
-		if csp, ok := g.handlerStore.(interface{ GetConfigStore() configstore.ConfigStore }); ok {
+		if csp, ok := g.handlerStore.(interface {
+			GetConfigStore() configstore.ConfigStore
+		}); ok {
 			store := csp.GetConfigStore()
 			if store != nil {
 				engine, err := proxy.NewEngine(store, g.logger)
@@ -684,6 +689,102 @@ func (w *sseReaderStreamWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func isAntigravityInferencePath(path string) bool {
+	return strings.Contains(path, "streamGenerateContent") || strings.Contains(path, "generateContent")
+}
+
+func extractAntigravityModel(body []byte) (string, error) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return "", nil
+	}
+	root := gjson.ParseBytes(body)
+	if !root.IsObject() {
+		return "", nil
+	}
+	topModel, err := passthroughObjectKey(root, "model")
+	if err != nil {
+		return "", err
+	}
+	var nestedModel string
+	if reqObj := root.Get("request"); reqObj.Exists() && reqObj.IsObject() {
+		nestedModel, err = passthroughObjectKey(reqObj, "model")
+		if err != nil {
+			return "", err
+		}
+	}
+	if topModel != "" && nestedModel != "" && topModel != nestedModel {
+		return "", fmt.Errorf("conflicting model fields in request envelope (%q) and request.model (%q)", topModel, nestedModel)
+	}
+	if topModel != "" {
+		return topModel, nil
+	}
+	return nestedModel, nil
+}
+
+func geminiErrorConverter(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
+	return gemini.ToGeminiError(err)
+}
+
+func antigravityDeniedError(msg string) *schemas.BifrostError {
+	err := newBifrostErrorWithCode(nil, msg, fasthttp.StatusForbidden)
+	err.Error.Type = schemas.Ptr("permission_denied")
+	return err
+}
+
+func forwardPassthroughResponseErrorHeaders(ctx *fasthttp.RequestCtx, bifrostCtx *schemas.BifrostContext, bifrostErr *schemas.BifrostError) {
+	if bifrostCtx != nil {
+		if headers, ok := bifrostCtx.Value(schemas.BifrostContextKeyProviderResponseHeaders).(map[string]string); ok {
+			lib.ForwardProviderResponseHeaders(ctx, headers)
+		}
+	}
+	if bifrostErr != nil {
+		lib.ApplyBifrostErrorResponseHeaders(ctx, bifrostCtx, bifrostErr.ExtraFields)
+	}
+}
+
+func (g *GenericRouter) sendAntigravityPassthroughError(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	bifrostErr *schemas.BifrostError,
+) {
+	if bifrostErr != nil && len(bifrostErr.ExtraFields.NativeErrorResponse) > 0 {
+		var payload struct {
+			Error *antigravity.AntigravityErrorPayload `json:"error"`
+		}
+		if err := sonic.Unmarshal(bifrostErr.ExtraFields.NativeErrorResponse, &payload); err == nil &&
+			payload.Error != nil && (payload.Error.Message != "" || payload.Error.Status != "") {
+			forwardPassthroughResponseErrorHeaders(ctx, bifrostCtx, bifrostErr)
+			ctx.SetStatusCode(bifrostErr.EffectiveHTTPStatus())
+			ctx.SetContentType("application/json")
+			ctx.SetBody(lib.StripExtraFieldsIfInHeaders(ctx, bifrostErr.ExtraFields.NativeErrorResponse))
+			return
+		}
+	}
+	g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+}
+
+func (g *GenericRouter) sendPassthroughError(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	provider schemas.ModelProvider,
+	bifrostErr *schemas.BifrostError,
+) {
+	if bifrostErr != nil && len(bifrostErr.ExtraFields.NativeErrorResponse) > 0 {
+		forwardPassthroughResponseErrorHeaders(ctx, bifrostCtx, bifrostErr)
+		ctx.SetStatusCode(bifrostErr.EffectiveHTTPStatus())
+		ctx.SetContentType("application/json")
+		ctx.SetBody(lib.StripExtraFieldsIfInHeaders(ctx, bifrostErr.ExtraFields.NativeErrorResponse))
+		return
+	}
+	if provider == schemas.Antigravity {
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+		return
+	}
+	g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
+		return err
+	}, bifrostErr)
+}
+
 func (g *GenericRouter) handleAntigravityProxy(
 	ctx *fasthttp.RequestCtx,
 	path string,
@@ -692,30 +793,56 @@ func (g *GenericRouter) handleAntigravityProxy(
 	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
 		return false
 	}
-	if !strings.Contains(path, "streamGenerateContent") {
+	if !isAntigravityInferencePath(path) {
 		return false
 	}
 
+	clientModel, modelErr := extractAntigravityModel(body)
+	if modelErr != nil {
+		g.sendError(ctx, nil, geminiErrorConverter, newBifrostErrorWithCode(modelErr, modelErr.Error(), fasthttp.StatusBadRequest))
+		return true
+	}
+
 	engine := g.getProxyEngine()
-	if engine == nil {
-		return false
+	if engine == nil || !engine.HasEnabledRules() {
+		g.sendError(ctx, nil, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		return true
+	}
+
+	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
+	if engine.NeedsGovernance() && g.accessResolver != nil {
+		if _, err := g.accessResolver.ResolveAccess(bifrostCtx); err != nil && g.logger != nil {
+			g.logger.Warn("[AntigravityProxy] Access resolution failed: %v", err)
+		}
 	}
 
 	headers := make(map[string]string)
 	ctx.Request.Header.VisitAll(func(k, v []byte) {
 		headers[string(k)] = string(v)
 	})
+	var queryParams map[string]string
+	if ctx.URI().QueryArgs().Len() > 0 {
+		queryParams = make(map[string]string)
+		ctx.URI().QueryArgs().All()(func(k, v []byte) bool {
+			queryParams[string(k)] = string(v)
+			return true
+		})
+	}
 
-	evalCtx := proxy.ExtractAntigravityProxyContext(body, path, string(ctx.Method()), headers)
-	decision, err := engine.Evaluate(ctx, evalCtx)
+	evalCtx := proxy.ExtractAntigravityProxyContext(body, path, string(ctx.Method()), headers, queryParams)
+	decision, err := engine.Evaluate(bifrostCtx, evalCtx)
 	if err != nil {
 		if g.logger != nil {
 			g.logger.Warn("[AntigravityProxy] Rule evaluation failed: %v", err)
 		}
-		return false
+		cancel()
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		return true
 	}
-	if decision == nil || decision.TargetProvider == "" || decision.TargetProvider == schemas.Antigravity {
-		return false
+	if decision == nil || decision.TargetProvider == "" {
+		cancel()
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		return true
 	}
 
 	if g.logger != nil {
@@ -723,8 +850,43 @@ func (g *GenericRouter) handleAntigravityProxy(
 			decision.TargetProvider, decision.TargetModel, decision.TargetReasoningEffort, decision.MatchedRuleName)
 	}
 
-	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
 	bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
+	bifrostCtx.SetValue(schemas.BifrostContextKeyProxyRuleMatched, true)
+	if decision.TargetKeyID != "" {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyRoutingPinnedAPIKeyID, decision.TargetKeyID)
+	}
+
+	isStreaming := strings.Contains(path, "streamGenerateContent") || passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString()))
+
+	// Unconverted fast-path when staying on Antigravity without model/reasoning/fallback overrides.
+	if decision.TargetProvider == schemas.Antigravity &&
+		!decision.TargetModelOverridden &&
+		decision.TargetReasoningEffort == "" &&
+		len(decision.Fallbacks) == 0 {
+		forwardedBody := body
+		if g.passthroughCfg.TransformBody != nil {
+			forwardedBody = g.passthroughCfg.TransformBody(forwardedBody)
+		}
+		safeHeaders, callerAuth := extractPassthroughSafeHeaders(ctx, g.passthroughCfg.PreserveProxyHeaders)
+		_ = applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.Antigravity, callerAuth, g.passthroughCfg.UpstreamURL, false)
+		passthroughReq := &schemas.BifrostPassthroughRequest{
+			Method:       string(ctx.Method()),
+			Path:         path,
+			RawQuery:     string(ctx.URI().QueryString()),
+			UpstreamURL:  g.passthroughCfg.UpstreamURL,
+			Body:         forwardedBody,
+			SafeHeaders:  safeHeaders,
+			Provider:     schemas.Antigravity,
+			BaseProvider: schemas.Antigravity,
+			Model:        clientModel,
+		}
+		if isStreaming {
+			g.handlePassthroughStream(ctx, bifrostCtx, cancel, schemas.Antigravity, passthroughReq)
+		} else {
+			g.handlePassthroughNonStream(ctx, bifrostCtx, cancel, schemas.Antigravity, passthroughReq)
+		}
+		return true
+	}
 
 	bifrostReq, convMeta, convErr := proxy.ToBifrostResponsesRequestWithMetadata(
 		bifrostCtx,
@@ -735,10 +897,24 @@ func (g *GenericRouter) handleAntigravityProxy(
 	)
 	if convErr != nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
-			return gemini.ToGeminiError(err)
-		}, newBifrostErrorWithCode(convErr, convErr.Error(), fasthttp.StatusBadRequest))
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostErrorWithCode(convErr, convErr.Error(), fasthttp.StatusBadRequest))
 		return true
+	}
+
+	effClientModel := clientModel
+	if convMeta != nil && convMeta.ClientModel != "" {
+		effClientModel = convMeta.ClientModel
+	}
+	if len(decision.Fallbacks) > 0 {
+		fallbacks := make([]schemas.Fallback, 0, len(decision.Fallbacks))
+		for _, fb := range decision.Fallbacks {
+			resolved := fb.Resolved()
+			if resolved.Model == "" && effClientModel != "" {
+				resolved.Model = effClientModel
+			}
+			fallbacks = append(fallbacks, resolved)
+		}
+		bifrostReq.Fallbacks = fallbacks
 	}
 
 	if convMeta != nil {
@@ -750,9 +926,9 @@ func (g *GenericRouter) handleAntigravityProxy(
 			bifrostCtx.SetValue(schemas.BifrostContextKeyResolvedEffort, strings.ToLower(strings.TrimSpace(convMeta.FinalEffort)))
 		}
 		proxyScope := bifrostCtx.WithPluginScope(schemas.Ptr("proxy-rules"))
-		clientModel := convMeta.ClientModel
-		if clientModel == "" {
-			clientModel = "unknown"
+		logClientModel := convMeta.ClientModel
+		if logClientModel == "" {
+			logClientModel = "unknown"
 		}
 		targetModel := decision.TargetModel
 		if targetModel == "" {
@@ -773,7 +949,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 		proxyScope.Log(schemas.LogLevelInfo, fmt.Sprintf(
 			"Rule %q matched: redirected client model %q%s -> %s/%s%s",
 			decision.MatchedRuleName,
-			clientModel,
+			logClientModel,
 			effortDetail,
 			decision.TargetProvider,
 			targetModel,
@@ -792,16 +968,46 @@ func (g *GenericRouter) handleAntigravityProxy(
 		proxyScope.ReleasePluginScope()
 	}
 
-	if decision.TargetKeyID != "" {
-		bifrostCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, decision.TargetKeyID)
+	if !isStreaming {
+		defer cancel()
+		resp, bifrostErr := g.client.ResponsesRequest(bifrostCtx, bifrostReq)
+		if bifrostErr != nil {
+			g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+			return true
+		}
+		if resp != nil {
+			lib.ApplyBifrostResponseHeaders(ctx, bifrostCtx, resp.ExtraFields)
+		}
+		respForConverter := responsesResponseForConverter(bifrostCtx, resp)
+		g.sendSuccess(ctx, bifrostCtx, geminiErrorConverter, proxy.ToAntigravityGenerateContentResponse(respForConverter), nil)
+		return true
+	}
+
+	if decision.TTFTTimeout > 0 && len(bifrostReq.Fallbacks) > 0 {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyStreamFirstTokenTimeout, decision.TTFTTimeout)
 	}
 
 	stream, bifrostErr := g.client.ResponsesStreamRequest(bifrostCtx, bifrostReq)
 	if bifrostErr != nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) any {
-			return gemini.ToGeminiError(err)
-		}, bifrostErr)
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+		return true
+	}
+
+	firstChunk, ok := <-stream
+	if !ok {
+		cancel()
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, "upstream stream ended before first chunk"))
+		return true
+	}
+	if firstChunk == nil {
+		cancel()
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, "upstream stream returned nil first chunk"))
+		return true
+	}
+	if firstChunk.BifrostError != nil {
+		cancel()
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, firstChunk.BifrostError)
 		return true
 	}
 
@@ -811,23 +1017,29 @@ func (g *GenericRouter) handleAntigravityProxy(
 	ctx.Response.Header.Set("Cache-Control", "no-cache")
 	ctx.Response.Header.Set("Connection", "keep-alive")
 	ctx.Response.Header.Set("X-Accel-Buffering", "no")
+	lib.ApplyBifrostStreamResponseHeaders(ctx, bifrostCtx, schemas.ResponsesStreamRequest)
 
 	traceCompleter, _ := ctx.UserValue(schemas.BifrostContextKeyTraceCompleter).(func([]schemas.PluginLogEntry))
 
 	reader := lib.NewSSEStreamReader()
 	ctx.Response.SetBodyStream(reader, -1)
 
+	modelVersion := decision.TargetModel
+	if modelVersion == "" {
+		modelVersion = effClientModel
+	}
+
 	go func() {
 		defer func() {
 			if traceCompleter != nil {
-				traceCompleter(nil)
+				lib.RunRecovered("antigravity proxy stream trace completer", func() { traceCompleter(nil) })
 			}
 			reader.Done()
 			cancel()
 		}()
 
 		writer := bufio.NewWriter(&sseReaderStreamWriter{reader: reader})
-		if err := proxy.StreamBifrostResponsesToAntigravitySSE(writer, stream, decision.TargetModel, g.logger); err != nil {
+		if err := proxy.StreamBifrostResponsesWithFirstChunkToAntigravitySSE(writer, firstChunk, stream, modelVersion, g.logger); err != nil {
 			if g.logger != nil {
 				g.logger.Warn("[AntigravityProxy] Stream error: %v", err)
 			}
@@ -3869,17 +4081,26 @@ func passthroughObjectKey(object gjson.Result, name string) (string, error) {
 	return "", nil
 }
 
-// passthroughBodyKeyModel reads the model a JSON object body names under key, for agent-style
-// endpoints whose body names an agent instead of a model. A body that is not a JSON object names none.
+// passthroughBodyKeyModel reads the model a JSON object body names under key (which may be a dot-separated path),
+// for agent-style endpoints or wrapped payloads. A body that is not a JSON object names none.
 func passthroughBodyKeyModel(body []byte, key string) (string, error) {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || key == "" || !gjson.ValidBytes(body) {
 		return "", nil
 	}
 	root := gjson.ParseBytes(body)
 	if !root.IsObject() {
 		return "", nil
 	}
-	return passthroughObjectKey(root, key)
+	parts := strings.Split(key, ".")
+	cur := root
+	for i := 0; i < len(parts)-1; i++ {
+		next := cur.Get(parts[i])
+		if !next.Exists() || !next.IsObject() {
+			return "", nil
+		}
+		cur = next
+	}
+	return passthroughObjectKey(cur, parts[len(parts)-1])
 }
 
 // isJSONMediaType reports whether a parsed media type declares a JSON body.
@@ -3978,15 +4199,34 @@ func parseMultipartPassthroughBody(body []byte, boundary string) (model string, 
 // The token is only forwarded to a TLS upstream (RFC 6750 section 5.3): a non-https
 // UpstreamURL override never receives it. An empty override means the provider's
 // operator-configured BaseURL, which carries the same trust as its stored keys.
-func applyPassthroughCallerAuth(bifrostCtx *schemas.BifrostContext, safeHeaders map[string]string, provider schemas.ModelProvider, authHeader string, upstreamURL string) {
+func applyPassthroughCallerAuth(
+	bifrostCtx *schemas.BifrostContext,
+	safeHeaders map[string]string,
+	baseProvider schemas.ModelProvider,
+	authHeader string,
+	upstreamURL string,
+	isModelFree bool,
+) *schemas.BifrostError {
+	if baseProvider == schemas.Antigravity && isModelFree {
+		if strings.TrimSpace(authHeader) == "" {
+			return newBifrostErrorWithCode(nil, "missing Authorization header for Antigravity passthrough", fasthttp.StatusUnauthorized)
+		}
+		if upstreamURL != "" && !strings.HasPrefix(strings.ToLower(upstreamURL), "https://") {
+			return newBifrostErrorWithCode(nil, "HTTPS upstream URL is required for caller Authorization forwarding", fasthttp.StatusUnauthorized)
+		}
+		safeHeaders["authorization"] = authHeader
+		bifrostCtx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
+		bifrostCtx.SetValue(schemas.BifrostContextKeySkipRetries, true)
+		return nil
+	}
 	if authHeader == "" {
-		return
+		return nil
 	}
 	if upstreamURL != "" && !strings.HasPrefix(strings.ToLower(upstreamURL), "https://") {
-		return
+		return nil
 	}
 	forward := false
-	switch provider {
+	switch baseProvider {
 	case schemas.Anthropic:
 		forward = isAnthropicOAuthBearer(authHeader)
 	case schemas.OpenAI:
@@ -3994,10 +4234,11 @@ func applyPassthroughCallerAuth(bifrostCtx *schemas.BifrostContext, safeHeaders 
 		forward = upstreamURL == chatGPTUpstreamURL && isChatGPTBearer(authHeader)
 	}
 	if !forward {
-		return
+		return nil
 	}
 	safeHeaders["authorization"] = authHeader
 	bifrostCtx.SetValue(schemas.BifrostContextKeySkipKeySelection, true)
+	return nil
 }
 
 // PassthroughSafeHeaders returns the client headers a passthrough call may send upstream, lowercased,
@@ -4087,11 +4328,11 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 		}
 	} else {
 		body = ctx.Request.Body()
-		if cfg.TransformBody != nil {
-			body = cfg.TransformBody(body)
-		}
 		if g.handleAntigravityProxy(ctx, path, body) {
 			return
+		}
+		if cfg.TransformBody != nil {
+			body = cfg.TransformBody(body)
 		}
 		// Parse body once to get both model and stream flag.
 		bodyModel, bodyStream, err = parsePassthroughBody(string(ctx.Request.Header.ContentType()), body)
@@ -4109,6 +4350,22 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 			}
 			if keyModel != "" || cfg.BodyModelKeyOnly {
 				bodyModel = keyModel
+			}
+		}
+	}
+	for _, modelPath := range cfg.BodyModelPaths {
+		pathModel, err := passthroughBodyKeyModel(body, modelPath)
+		if err != nil {
+			g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+			return
+		}
+		if pathModel != "" {
+			if bodyModel != "" && bodyModel != pathModel {
+				g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(nil, fmt.Sprintf("conflicting model fields: %q vs %q", bodyModel, pathModel), fasthttp.StatusBadRequest))
+				return
+			}
+			if bodyModel == "" {
+				bodyModel = pathModel
 			}
 		}
 	}
@@ -4143,8 +4400,18 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	if provider == schemas.Antigravity || cfg.Provider == schemas.Antigravity {
 		bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
 	}
-	applyPassthroughCallerAuth(bifrostCtx, safeHeaders, provider, callerAuth, cfg.UpstreamURL)
-	if cfg.ModelFreePath != nil && cfg.ModelFreePath(string(ctx.Method()), path) {
+	isModelFree := cfg.ModelFreePath != nil && cfg.ModelFreePath(string(ctx.Method()), path)
+	resolvedBaseProvider := schemas.ResolveBaseProvider(bifrostCtx, provider)
+	if authErr := applyPassthroughCallerAuth(bifrostCtx, safeHeaders, resolvedBaseProvider, callerAuth, cfg.UpstreamURL, isModelFree); authErr != nil {
+		cancel()
+		errConv := passthroughErr
+		if resolvedBaseProvider == schemas.Antigravity {
+			errConv = geminiErrorConverter
+		}
+		g.sendError(ctx, bifrostCtx, errConv, authErr)
+		return
+	}
+	if isModelFree {
 		bifrostCtx.SetValue(schemas.BifrostContextKeySkipModelCheck, true)
 	}
 	if cfg.ModelList != nil {
@@ -4191,9 +4458,11 @@ func (g *GenericRouter) handlePassthroughNonStream(
 
 	resp, bifrostErr := g.client.Passthrough(bifrostCtx, provider, req)
 	if bifrostErr != nil {
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, bifrostErr)
+		if provider == schemas.Antigravity {
+			g.sendAntigravityPassthroughError(ctx, bifrostCtx, bifrostErr)
+		} else {
+			g.sendPassthroughError(ctx, bifrostCtx, provider, bifrostErr)
+		}
 		return
 	}
 
@@ -4425,9 +4694,11 @@ func (g *GenericRouter) handlePassthroughStream(
 	stream, bifrostErr := g.client.PassthroughStream(bifrostCtx, provider, req)
 	if bifrostErr != nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, bifrostErr)
+		if provider == schemas.Antigravity {
+			g.sendAntigravityPassthroughError(ctx, bifrostCtx, bifrostErr)
+		} else {
+			g.sendPassthroughError(ctx, bifrostCtx, provider, bifrostErr)
+		}
 		return
 	}
 
@@ -4435,32 +4706,28 @@ func (g *GenericRouter) handlePassthroughStream(
 	firstChunk, ok := <-stream
 	if !ok {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, newBifrostError(nil, "passthrough stream ended before headers were received"))
+		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream ended before headers were received"))
 		return
 	}
 	if firstChunk == nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, newBifrostError(nil, "passthrough stream returned nil first chunk"))
+		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream returned nil first chunk"))
 		return
 	}
 	if firstChunk.BifrostError != nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, firstChunk.BifrostError)
+		if provider == schemas.Antigravity {
+			g.sendAntigravityPassthroughError(ctx, bifrostCtx, firstChunk.BifrostError)
+		} else {
+			g.sendPassthroughError(ctx, bifrostCtx, provider, firstChunk.BifrostError)
+		}
 		return
 	}
 
 	passthroughResp := firstChunk.BifrostPassthroughResponse
 	if passthroughResp == nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
-			return err
-		}, newBifrostError(nil, "passthrough stream returned empty first chunk"))
+		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream returned empty first chunk"))
 		return
 	}
 
@@ -4600,22 +4867,8 @@ func (g *GenericRouter) handlePassthroughStream(
 				reader.Send(frame)
 			}
 		} else if streamErr != nil && provider == schemas.Antigravity {
-			code := fasthttp.StatusBadRequest
-			if streamErr.StatusCode != nil && *streamErr.StatusCode != 0 {
-				code = *streamErr.StatusCode
-			}
-			msg := "stream terminated by policy"
-			if streamErr.Error != nil && streamErr.Error.Message != "" {
-				msg = streamErr.Error.Message
-			}
-			errPayload := map[string]any{
-				"error": map[string]any{
-					"code":    code,
-					"message": msg,
-					"status":  "INVALID_ARGUMENT",
-				},
-			}
-			if data, err := sonic.Marshal(errPayload); err == nil {
+			gemErr := gemini.ToGeminiError(streamErr)
+			if data, err := sonic.Marshal(gemErr); err == nil {
 				reader.Send([]byte("data: " + string(data) + "\n\n"))
 			}
 		}

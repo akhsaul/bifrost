@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/stretchr/testify/assert"
@@ -15,15 +16,34 @@ import (
 	"gorm.io/gorm"
 )
 
+type mockProxyReloader struct {
+	reloads int
+}
+
+func (m *mockProxyReloader) ReloadProxyRules(context.Context) error {
+	m.reloads++
+	return nil
+}
+
 type mockProxyConfigStore struct {
 	configstore.ConfigStore
-	rules map[string]*configstoreTables.TableProxyRule
+	rules       map[string]*configstoreTables.TableProxyRule
+	virtualKeys map[string]*configstoreTables.TableVirtualKey
 }
 
 func newMockProxyConfigStore() *mockProxyConfigStore {
 	return &mockProxyConfigStore{
-		rules: make(map[string]*configstoreTables.TableProxyRule),
+		rules:       make(map[string]*configstoreTables.TableProxyRule),
+		virtualKeys: make(map[string]*configstoreTables.TableVirtualKey),
 	}
+}
+
+func (m *mockProxyConfigStore) GetVirtualKey(_ context.Context, id string) (*configstoreTables.TableVirtualKey, error) {
+	vk, ok := m.virtualKeys[id]
+	if !ok {
+		return nil, configstore.ErrNotFound
+	}
+	return vk, nil
 }
 
 func (m *mockProxyConfigStore) GetProxyRules(ctx context.Context) ([]configstoreTables.TableProxyRule, error) {
@@ -44,6 +64,19 @@ func (m *mockProxyConfigStore) GetProxyRule(ctx context.Context, id string) (*co
 }
 
 func (m *mockProxyConfigStore) CreateProxyRule(ctx context.Context, rule *configstoreTables.TableProxyRule, tx ...*gorm.DB) error {
+	for _, existing := range m.rules {
+		existingSID := ""
+		if existing.ScopeID != nil {
+			existingSID = *existing.ScopeID
+		}
+		ruleSID := ""
+		if rule.ScopeID != nil {
+			ruleSID = *rule.ScopeID
+		}
+		if existing.Name == rule.Name && existing.Scope == rule.Scope && existingSID == ruleSID {
+			return configstore.ErrAlreadyExists
+		}
+	}
 	rule.CreatedAt = time.Now()
 	rule.UpdatedAt = time.Now()
 	copied := *rule
@@ -71,11 +104,12 @@ func (m *mockProxyConfigStore) DeleteProxyRule(ctx context.Context, id string, t
 
 func TestProxyHandler_CRUD(t *testing.T) {
 	store := newMockProxyConfigStore()
-	handler, err := NewProxyHandler(store, nil)
+	reloader := &mockProxyReloader{}
+	handler, err := NewProxyHandler(store, reloader, nil)
 	require.NoError(t, err)
 	require.NotNil(t, handler)
 
-	// 1. Create a valid proxy rule
+	// 1. Create a valid proxy rule (legacy scalar shape normalized into Targets[0])
 	t.Run("Create valid rule", func(t *testing.T) {
 		reqBody := `{
 			"name": "Route Research Agent to Zed",
@@ -97,11 +131,14 @@ func TestProxyHandler_CRUD(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, created.ID)
 		assert.Equal(t, "Route Research Agent to Zed", created.Name)
-		assert.Equal(t, "zed", created.TargetProvider)
+		require.NotNil(t, created.TargetProvider)
+		assert.Equal(t, "zed", *created.TargetProvider)
 		assert.Equal(t, "gpt-5-nano", *created.TargetModel)
 		assert.Equal(t, "low", *created.TargetReasoningEffort)
+		require.Len(t, created.Targets, 1)
 		assert.Equal(t, 1, created.Priority)
 		assert.True(t, created.EnabledValue())
+		assert.Equal(t, 1, reloader.reloads)
 	})
 
 	// 2. Reject invalid CEL expression
@@ -233,4 +270,60 @@ func TestProxyHandler_CRUD(t *testing.T) {
 		handler.getProxyRule(ctxGet)
 		assert.Equal(t, fasthttp.StatusNotFound, ctxGet.Response.StatusCode())
 	})
+}
+
+func TestProxyHandler_MultiTargetsValidationConflictAndReload(t *testing.T) {
+	store := newMockProxyConfigStore()
+	store.virtualKeys["vk-1"] = &configstoreTables.TableVirtualKey{ID: "vk-1", Name: "vk-1"}
+	reloader := &mockProxyReloader{}
+	handler, err := NewProxyHandler(store, reloader, nil)
+	require.NoError(t, err)
+
+	// 1. Create multi-target scoped rule with body field + fallbacks + chain_rule
+	reqBody := `{
+		"name": "Multi Target",
+		"strategy": "weighted",
+		"scope": "virtual_key",
+		"scope_id": "vk-1",
+		"chain_rule": true,
+		"cel_expression": "body[\"model\"] == \"gemini-3-flash\"",
+		"targets": [
+			{"provider": "antigravity", "weight": 0.7, "ttft_timeout_ms": 2000, "reasoning_effort": "HIGH"},
+			{"provider": "zed", "model": "gpt-5-nano", "weight": 0.3, "reasoning_effort": "low"}
+		],
+		"fallbacks": ["anthropic/claude-sonnet-4"]
+	}`
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.SetBody([]byte(reqBody))
+	handler.createProxyRule(ctx)
+	require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+
+	var created configstoreTables.TableProxyRule
+	require.NoError(t, sonic.Unmarshal(ctx.Response.Body(), &created))
+	assert.Nil(t, created.TargetProvider)
+	assert.Len(t, created.Targets, 2)
+	assert.Equal(t, "high", *created.Targets[0].ReasoningEffort)
+	assert.True(t, created.ChainRule)
+	assert.Equal(t, "virtual_key", created.Scope)
+	assert.Equal(t, bifrost.Ptr("vk-1"), created.ScopeID)
+	assert.Equal(t, 1, reloader.reloads)
+
+	// 2. Duplicate (name, scope, scope_id) returns 409 Conflict
+	dupCtx := &fasthttp.RequestCtx{}
+	dupCtx.Request.SetBody([]byte(reqBody))
+	handler.createProxyRule(dupCtx)
+	assert.Equal(t, fasthttp.StatusConflict, dupCtx.Response.StatusCode())
+
+	// 3. Disallow mixed targets + target_provider on update
+	mixCtx := &fasthttp.RequestCtx{}
+	mixCtx.SetUserValue("rule_id", created.ID)
+	mixCtx.Request.SetBody([]byte(`{"targets":[{"provider":"openai","weight":1.0}],"target_provider":"zed"}`))
+	handler.updateProxyRule(mixCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, mixCtx.Response.StatusCode())
+
+	// 4. Reject invalid reasoning_effort
+	effCtx := &fasthttp.RequestCtx{}
+	effCtx.Request.SetBody([]byte(`{"name":"Bad Effort","cel_expression":"true","targets":[{"provider":"zed","weight":1.0,"reasoning_effort":"ultra"}]}`))
+	handler.createProxyRule(effCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, effCtx.Response.StatusCode())
 }

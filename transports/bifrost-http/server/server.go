@@ -41,6 +41,7 @@ import (
 	"github.com/maximhq/bifrost/framework/warp"
 	"github.com/maximhq/bifrost/framework/webhooks"
 	"github.com/maximhq/bifrost/plugins/adaptiverouting"
+	"github.com/maximhq/bifrost/plugins/circuitbreaker"
 	"github.com/maximhq/bifrost/plugins/governance"
 	"github.com/maximhq/bifrost/plugins/guardrails"
 	"github.com/maximhq/bifrost/plugins/logging"
@@ -54,6 +55,7 @@ import (
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/handlers"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/integrations"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	bfws "github.com/maximhq/bifrost/transports/v2/bifrost-http/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -152,6 +154,7 @@ type ServerCallbacks interface {
 	// Routing related callbacks
 	ReloadRoutingRule(ctx context.Context, id string) error
 	RemoveRoutingRule(ctx context.Context, id string) error
+	ReloadProxyRules(ctx context.Context) error
 	ReloadComplexityAnalyzerConfig(ctx context.Context, config *complexity.AnalyzerConfig) error
 	ValidateComplexityAnalyzerConfig(ctx context.Context, config *complexity.AnalyzerConfig) error
 	GetComplexitySemanticStatus(ctx context.Context) (complexity.SemanticStatusInfo, error)
@@ -313,6 +316,7 @@ type BifrostHTTPServer struct {
 	skillsServingHandler *handlers.SkillsServingHandler
 	IntegrationHandler   *handlers.IntegrationHandler
 	countTokenEngine     *counttoken.Engine
+	proxyEngine          *proxy.Engine
 	wsLiveHandler        *handlers.WSLiveHandler
 	wsSpeechHandler      *handlers.WSSpeechSessionHandler
 	webrtcLiveHandler    *handlers.WebRTCLiveHandler
@@ -1581,6 +1585,14 @@ func (s *BifrostHTTPServer) RemoveRoutingRule(ctx context.Context, id string) er
 		return fmt.Errorf("failed to delete routing rule from rule store: %w", err)
 	}
 	return nil
+}
+
+// ReloadProxyRules reloads the live proxy rule snapshot from the config store.
+func (s *BifrostHTTPServer) ReloadProxyRules(ctx context.Context) error {
+	if s.proxyEngine == nil {
+		return nil
+	}
+	return s.proxyEngine.Reload(ctx)
 }
 
 // ReloadWebhookEndpoint refreshes a single webhook endpoint in the in-memory
@@ -3090,6 +3102,9 @@ func (s *BifrostHTTPServer) RegisterInferenceRoutes(ctx context.Context, middlew
 		inferenceHandler.SetCountTokenEngine(s.countTokenEngine)
 	}
 	s.IntegrationHandler = handlers.NewIntegrationHandler(s.Client, s.Config, s, wsResponsesHandler, wsRealtimeHandler, webrtcRealtimeHandler, realtimeClientSecretsHandler)
+	if s.proxyEngine != nil {
+		s.IntegrationHandler.SetProxyEngine(s.proxyEngine)
+	}
 	mcpInferenceHandler := handlers.NewMCPInferenceHandler(s.Client, s.Config)
 	// Serve by-ID virtual key lookups on the /mcp JWT auth path from the
 	// governance in-memory store (avoiding a per-request DB read). Best-effort:
@@ -3258,7 +3273,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	}
 	var proxyHandler *handlers.ProxyHandler
 	if s.Config.ConfigStore != nil {
-		proxyHandler, err = handlers.NewProxyHandler(s.Config.ConfigStore, logger)
+		proxyHandler, err = handlers.NewProxyHandler(s.Config.ConfigStore, callbacks, logger)
 		if err != nil {
 			return fmt.Errorf("failed to initialize proxy handler: %v", err)
 		}
@@ -3349,8 +3364,17 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	// Adding telemetry middleware
 	// Chaining all middlewares
 	// lib.ChainMiddlewares chains multiple middlewares together
+	cbResolver := func() *circuitbreaker.Plugin {
+		p, err := lib.FindPluginAs[*circuitbreaker.Plugin](s.Config, circuitbreaker.PluginName)
+		if err != nil || p == nil {
+			return nil
+		}
+		return p
+	}
 	healthHandler := handlers.NewHealthHandler(s.Config)
 	providerHandler := handlers.NewProviderHandler(callbacks, s.Config, s.Client)
+	providerHandler.SetCircuitBreakerPluginResolver(cbResolver)
+	circuitBreakerHandler := handlers.NewCircuitBreakerHandler(cbResolver, s.Config, s.Client)
 	oauthHandler := handlers.NewOAuthHandler(s.Config.OAuthProvider, s.Client, s.Config, callbacks)
 	mcpHandler := handlers.NewMCPHandler(callbacks, callbacks, s.Client, s.Config, oauthHandler, callbacks)
 	// Virtual MCP routes read the config store on every call; skip them when persistence is disabled
@@ -3421,6 +3445,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	oauth2ConsentHandler.RegisterRoutes(s.Router, middlewares...)
 	healthHandler.RegisterRoutes(s.Router, middlewares...)
 	providerHandler.RegisterRoutes(s.Router, middlewares...)
+	circuitBreakerHandler.RegisterRoutes(s.Router, middlewares...)
 	handlers.NewGithubCopilotSignInHandler().RegisterRoutes(s.Router, middlewares...)
 	mcpHandler.RegisterRoutes(s.Router, middlewares...)
 	if virtualMCPHandler != nil {
@@ -4151,6 +4176,38 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// inferenceMiddlewares grow from the same commonMiddlewares array, so an append
 	// to the inference chain below can overwrite an /api entry that fit in its
 	// spare capacity (AuthBypassedMiddleware, without a config store).
+	if s.Config != nil && s.Config.ConfigStore != nil && s.proxyEngine == nil {
+		proxyEngine, err := proxy.NewEngine(
+			s.Config.ConfigStore,
+			logger,
+			proxy.WithGovernancePluginResolver(func() *governance.GovernancePlugin {
+				p, err := lib.FindPluginAs[*governance.GovernancePlugin](s.Config, governance.PluginName)
+				if err != nil {
+					return nil
+				}
+				return p
+			}),
+			proxy.WithRoutingPluginResolver(func() *routing.RoutingPlugin {
+				p, err := lib.FindPluginAs[*routing.RoutingPlugin](s.Config, routing.PluginName)
+				if err != nil {
+					return nil
+				}
+				return p
+			}),
+			proxy.WithAdaptiveRoutingPluginResolver(func() *adaptiverouting.Plugin {
+				p, err := lib.FindPluginAs[*adaptiverouting.Plugin](s.Config, adaptiverouting.PluginName)
+				if err != nil {
+					return nil
+				}
+				return p
+			}),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to initialize proxy engine: %v", err)
+		}
+		s.proxyEngine = proxyEngine
+	}
+
 	bifrostMCPMiddlewares := slices.Clone(apiMiddlewares)
 	err = s.RegisterAPIRoutes(s.Ctx, s, apiMiddlewares...)
 	if err != nil {
