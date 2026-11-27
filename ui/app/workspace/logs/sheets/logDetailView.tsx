@@ -70,7 +70,12 @@ import {
 	guardrailMatchActionHint,
 } from "@/lib/utils/guardrailMatchAction";
 import { formatCompactNumber } from "@/lib/utils/numbers";
-import { applyRedactionMapping, applyRedactionMappingToValue, hasRedactionMappingEntries, mergeRedactionMappings } from "@/lib/utils/redaction";
+import {
+	applyRedactionMapping,
+	applyRedactionMappingToValue,
+	hasRedactionMappingEntries,
+	mergeRedactionMappings,
+} from "@/lib/utils/redaction";
 import { isJson } from "@/lib/utils/validation";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import "@enterprise/lib/registrations/logs";
@@ -3097,11 +3102,7 @@ export function LogDetailView({
 																<CollapsibleCode text={text} preview={3} lang={role === "system" ? "xml" : undefined} />
 															)
 														) : (
-															<LogChatMessageView
-																message={message}
-																audioFormat={audioFormat}
-																redactionMapping={activeInputRevealMapping}
-															/>
+															<LogChatMessageView message={message} audioFormat={audioFormat} redactionMapping={activeInputRevealMapping} />
 														)}
 														{text &&
 															Array.isArray(message.content) &&

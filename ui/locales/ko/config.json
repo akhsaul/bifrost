@@ -1050,41 +1050,12 @@
 		"quickStartGuide": "빠른 시작 가이드",
 		"readMore": "더 읽어보세요",
 		"items": {
-			"quickStart": [
-				"HTTP 전송 설정",
-				"Go 패키지 사용법",
-				"Docker 가이드"
-			],
-			"architecture": [
-				"시스템 개요",
-				"요청 흐름",
-				"동시성 모델",
-				"설계 결정"
-			],
-			"usageGuides": [
-				"공급자 설정",
-				"키 관리",
-				"오류 처리",
-				"메모리 및 네트워킹"
-			],
-			"contributing": [
-				"기여 가이드",
-				"공급자 추가",
-				"플러그인 개발",
-				"코드 규칙"
-			],
-			"integrationExamples": [
-				"OpenAI 통합",
-				"Anthropic 통합",
-				"GenAI 통합",
-				"마이그레이션 가이드"
-			],
-			"benchmarks": [
-				"5K RPS 테스트 결과",
-				"성능 지표",
-				"구성 튜닝",
-				"하드웨어 비교"
-			]
+			"quickStart": ["HTTP 전송 설정", "Go 패키지 사용법", "Docker 가이드"],
+			"architecture": ["시스템 개요", "요청 흐름", "동시성 모델", "설계 결정"],
+			"usageGuides": ["공급자 설정", "키 관리", "오류 처리", "메모리 및 네트워킹"],
+			"contributing": ["기여 가이드", "공급자 추가", "플러그인 개발", "코드 규칙"],
+			"integrationExamples": ["OpenAI 통합", "Anthropic 통합", "GenAI 통합", "마이그레이션 가이드"],
+			"benchmarks": ["5K RPS 테스트 결과", "성능 지표", "구성 튜닝", "하드웨어 비교"]
 		}
 	},
 	"warp": {

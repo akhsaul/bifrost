@@ -1051,41 +1051,12 @@
 		"quickStartGuide": "Schnellstart-Anleitung",
 		"readMore": "Mehr erfahren",
 		"items": {
-			"quickStart": [
-				"Einrichtung des HTTP-Transports",
-				"Nutzung des Go-Pakets",
-				"Docker-Anleitung"
-			],
-			"architecture": [
-				"Systemübersicht",
-				"Anfrageablauf",
-				"Nebenläufigkeitsmodell",
-				"Designentscheidungen"
-			],
-			"usageGuides": [
-				"Einrichtung von Anbietern",
-				"Schlüsselverwaltung",
-				"Fehlerbehandlung",
-				"Speicher & Netzwerk"
-			],
-			"contributing": [
-				"Beitragsleitfaden",
-				"Anbieter hinzufügen",
-				"Plugin-Entwicklung",
-				"Code-Konventionen"
-			],
-			"integrationExamples": [
-				"OpenAI-Integration",
-				"Anthropic-Integration",
-				"GenAI-Integration",
-				"Migrationsleitfäden"
-			],
-			"benchmarks": [
-				"Testergebnisse bei 5K RPS",
-				"Leistungsmetriken",
-				"Konfigurationsoptimierung",
-				"Hardwarevergleiche"
-			]
+			"quickStart": ["Einrichtung des HTTP-Transports", "Nutzung des Go-Pakets", "Docker-Anleitung"],
+			"architecture": ["Systemübersicht", "Anfrageablauf", "Nebenläufigkeitsmodell", "Designentscheidungen"],
+			"usageGuides": ["Einrichtung von Anbietern", "Schlüsselverwaltung", "Fehlerbehandlung", "Speicher & Netzwerk"],
+			"contributing": ["Beitragsleitfaden", "Anbieter hinzufügen", "Plugin-Entwicklung", "Code-Konventionen"],
+			"integrationExamples": ["OpenAI-Integration", "Anthropic-Integration", "GenAI-Integration", "Migrationsleitfäden"],
+			"benchmarks": ["Testergebnisse bei 5K RPS", "Leistungsmetriken", "Konfigurationsoptimierung", "Hardwarevergleiche"]
 		}
 	},
 	"warp": {

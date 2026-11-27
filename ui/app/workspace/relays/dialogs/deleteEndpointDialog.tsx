@@ -33,9 +33,7 @@ export function DeleteEndpointDialog({
 			<AlertDialogContent>
 				<AlertDialogHeader>
 					<AlertDialogTitle>{t("relays.deleteDialog.title")}</AlertDialogTitle>
-					<AlertDialogDescription>
-						{t("relays.deleteDialog.description", { name })}
-					</AlertDialogDescription>
+					<AlertDialogDescription>{t("relays.deleteDialog.description", { name })}</AlertDialogDescription>
 				</AlertDialogHeader>
 				<AlertDialogFooter>
 					<AlertDialogCancel onClick={onCancel}>{t("cancel", { ns: "common" })}</AlertDialogCancel>

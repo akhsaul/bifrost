@@ -184,11 +184,7 @@ export function JobFields({ form, inheritFrom, disabled }: JobFieldsProps) {
 			</CollapsibleTrigger>
 			<CollapsibleContent className="space-y-4 border-t px-4 py-4">
 				<div className="flex flex-row items-center justify-between">
-					<InfoLabel
-						inForm={false}
-						label={t("relays.job.enableLabel")}
-						info={t("relays.job.enableInfo")}
-					/>
+					<InfoLabel inForm={false} label={t("relays.job.enableLabel")} info={t("relays.job.enableInfo")} />
 					<Switch
 						checked={!!job}
 						disabled={disabled}
@@ -219,11 +215,7 @@ export function JobFields({ form, inheritFrom, disabled }: JobFieldsProps) {
 							)}
 						/>
 						<div className="space-y-2">
-							<InfoLabel
-								inForm={false}
-								label={t("relays.job.pollLabel")}
-								info={t("relays.job.pollInfo", { token: "{{job.id}}" })}
-							/>
+							<InfoLabel inForm={false} label={t("relays.job.pollLabel")} info={t("relays.job.pollInfo", { token: "{{job.id}}" })} />
 							<div className="flex w-full flex-row items-start gap-4">
 								<FormField
 									control={control}
@@ -342,12 +334,7 @@ export function JobFields({ form, inheritFrom, disabled }: JobFieldsProps) {
 							{(
 								[
 									["interval_seconds", t("relays.job.intervalLabel"), "30", t("relays.job.intervalInfo")],
-									[
-										"timeout_seconds",
-										t("relays.job.timeoutLabel"),
-											"3600",
-											t("relays.job.timeoutInfo"),
-									],
+									["timeout_seconds", t("relays.job.timeoutLabel"), "3600", t("relays.job.timeoutInfo")],
 								] as const
 							).map(([key, label, placeholder, info]) => (
 								<FormField
@@ -376,9 +363,7 @@ export function JobFields({ form, inheritFrom, disabled }: JobFieldsProps) {
 						</div>
 						<div className="space-y-1">
 							<div className="text-sm font-medium">{t("relays.job.pricingTitle")}</div>
-							<p className="text-muted-foreground text-sm">
-								{t("relays.job.pricingInfo")}
-							</p>
+							<p className="text-muted-foreground text-sm">{t("relays.job.pricingInfo")}</p>
 						</div>
 						<UsageFields
 							control={control as unknown as Control<FieldValues>}

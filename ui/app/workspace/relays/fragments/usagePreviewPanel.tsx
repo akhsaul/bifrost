@@ -150,9 +150,7 @@ export function UsagePreviewPanel({ endpoint }: { endpoint: Relay }) {
 						placeholder="application/json"
 						data-testid="relay-preview-response-content-type"
 					/>
-					<p className="text-muted-foreground text-xs">
-						{t("relays.preview.responseContentTypeHint")}
-					</p>
+					<p className="text-muted-foreground text-xs">{t("relays.preview.responseContentTypeHint")}</p>
 				</div>
 				{requestError && <p className="text-destructive text-sm">{requestError}</p>}
 				{result && (
@@ -164,7 +162,6 @@ export function UsagePreviewPanel({ endpoint }: { endpoint: Relay }) {
 			<div className="bg-card sticky bottom-0 z-10 flex justify-end gap-2 border-t px-4 py-4 md:px-8">
 				<Button type="button" onClick={run} isLoading={isLoading} data-testid="relay-preview-run">
 					{t("relays.preview.runTest")}
-
 				</Button>
 			</div>
 		</>

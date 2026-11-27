@@ -462,12 +462,7 @@ function RowActions({ row, reauthing, revoking, refreshing, isPendingRow, onReau
 	// Discovers the caller's tools again with the stored credential; the server
 	// decides who may (can_refresh), the same callers as re-authentication.
 	const refreshItem = row.can_refresh && (
-		<DropdownMenuItem
-			className="cursor-pointer"
-			disabled={busy}
-			data-testid="mcp-session-refresh-menu-item"
-			onSelect={onRefresh}
-		>
+		<DropdownMenuItem className="cursor-pointer" disabled={busy} data-testid="mcp-session-refresh-menu-item" onSelect={onRefresh}>
 			<RefreshCw className="h-4 w-4" />
 			{t("sessions.actions.refreshTools")}
 		</DropdownMenuItem>

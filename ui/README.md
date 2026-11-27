@@ -62,12 +62,12 @@ UI copy uses `i18next`. Source and fallback locale stay **en**. Also supported: 
 
 #### Layout
 
-| Path | Purpose |
-| --- | --- |
-| `lib/i18n/index.ts` | Init; exports `i18n` / `SUPPORTED_LOCALES` / `changeLocale` / `getLocale` |
+| Path                    | Purpose                                                                     |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `lib/i18n/index.ts`     | Init; exports `i18n` / `SUPPORTED_LOCALES` / `changeLocale` / `getLocale`   |
 | `lib/i18n/resources.ts` | Bundles the English catalogs; lazy-loads every other language per namespace |
-| `locales/en/*.json` | English (source and fallback) |
-| `locales/<code>/*.json` | Other supported locales, same keys as English |
+| `locales/en/*.json`     | English (source and fallback)                                               |
+| `locales/<code>/*.json` | Other supported locales, same keys as English                               |
 
 Namespaces include `common`, `shell`, `login`, `observability`, `models`, `mcp`, `governance`, and `config`.
 

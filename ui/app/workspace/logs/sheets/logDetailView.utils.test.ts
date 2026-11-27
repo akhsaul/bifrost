@@ -488,8 +488,8 @@ describe("splitLogMetadataAndClientHeaders", () => {
 				host: "127.0.0.1:2972",
 				"user-agent": "antigravity/cli",
 				"x-request-id": "req-1",
-				"kiro_credits_usage": "0.0006",
-				"kiro_stop_reason": "END_TURN",
+				kiro_credits_usage: "0.0006",
+				kiro_stop_reason: "END_TURN",
 				tenant: "acme",
 				proxy_headers: {
 					"accept-encoding": "gzip",

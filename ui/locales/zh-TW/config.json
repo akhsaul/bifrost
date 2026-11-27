@@ -1050,41 +1050,12 @@
 		"quickStartGuide": "快速入門指南",
 		"readMore": "閱讀更多",
 		"items": {
-			"quickStart": [
-				"HTTP 傳輸層設定",
-				"Go 套件用法",
-				"Docker 指南"
-			],
-			"architecture": [
-				"系統概覽",
-				"請求流程",
-				"並行模型",
-				"設計決策"
-			],
-			"usageGuides": [
-				"供應商設定",
-				"金鑰管理",
-				"錯誤處理",
-				"記憶體與網路"
-			],
-			"contributing": [
-				"貢獻指南",
-				"新增供應商",
-				"外掛開發",
-				"程式碼規範"
-			],
-			"integrationExamples": [
-				"OpenAI 整合",
-				"Anthropic 整合",
-				"GenAI 整合",
-				"遷移指南"
-			],
-			"benchmarks": [
-				"5K RPS 測試結果",
-				"效能指標",
-				"配置調優",
-				"硬體對比"
-			]
+			"quickStart": ["HTTP 傳輸層設定", "Go 套件用法", "Docker 指南"],
+			"architecture": ["系統概覽", "請求流程", "並行模型", "設計決策"],
+			"usageGuides": ["供應商設定", "金鑰管理", "錯誤處理", "記憶體與網路"],
+			"contributing": ["貢獻指南", "新增供應商", "外掛開發", "程式碼規範"],
+			"integrationExamples": ["OpenAI 整合", "Anthropic 整合", "GenAI 整合", "遷移指南"],
+			"benchmarks": ["5K RPS 測試結果", "效能指標", "配置調優", "硬體對比"]
 		}
 	},
 	"warp": {

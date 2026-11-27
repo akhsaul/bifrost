@@ -28,15 +28,18 @@ const formSchema = z.object({
 		z
 			.string()
 			.min(1, { error: () => i18n.t("providers.customBaseUrlRequired", { ns: "models" }) })
-			.refine((url) => {
-				if (/^env\.[A-Za-z_][A-Za-z0-9_]*$/.test(url) || /\$\{env\.[A-Za-z_][A-Za-z0-9_]*\}/.test(url)) return true;
-				try {
-					const parsed = new URL(url);
-					return parsed.protocol === "http:" || parsed.protocol === "https:";
-				} catch {
-					return false;
-				}
-			}, { error: () => i18n.t("validation.validUrl") }),
+			.refine(
+				(url) => {
+					if (/^env\.[A-Za-z_][A-Za-z0-9_]*$/.test(url) || /\$\{env\.[A-Za-z_][A-Za-z0-9_]*\}/.test(url)) return true;
+					try {
+						const parsed = new URL(url);
+						return parsed.protocol === "http:" || parsed.protocol === "https:";
+					} catch {
+						return false;
+					}
+				},
+				{ error: () => i18n.t("validation.validUrl") },
+			),
 		z.object({ value: z.string().optional(), ref: z.string().optional(), type: z.enum(["plain_text", "env", "vault"]).optional() }),
 	]),
 	allowed_requests: allowedRequestsSchema,

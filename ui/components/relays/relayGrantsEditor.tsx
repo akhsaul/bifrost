@@ -22,13 +22,7 @@ interface RelayGrantsEditorProps {
  * Grants access to relays one by one. Mirrors the agent and MCP editors beside it: a picker on
  * top, removable rows beneath. There is no allow-all row, as there is none for agents.
  */
-export function RelayGrantsEditor({
-	value,
-	onChange,
-	label,
-	tooltip,
-	testIdPrefix = "vk-relays",
-}: RelayGrantsEditorProps) {
+export function RelayGrantsEditor({ value, onChange, label, tooltip, testIdPrefix = "vk-relays" }: RelayGrantsEditorProps) {
 	const { t } = useTranslation("observability");
 	const { t: tCommon } = useTranslation("common");
 	const resolvedLabel = label ?? t("relayLogs.grants.label");
@@ -68,7 +62,13 @@ export function RelayGrantsEditor({
 								<span className="truncate text-sm font-medium">{name}</span>
 								<span className="text-muted-foreground truncate text-xs">/relay/{name}</span>
 							</div>
-							<Button type="button" variant="ghost" size="sm" aria-label={t("relayLogs.grants.remove", { name })} onClick={() => remove(name)}>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								aria-label={t("relayLogs.grants.remove", { name })}
+								onClick={() => remove(name)}
+							>
 								<Trash2 className="h-4 w-4" />
 							</Button>
 						</div>

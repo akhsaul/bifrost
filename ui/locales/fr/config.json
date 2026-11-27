@@ -1051,41 +1051,12 @@
 		"quickStartGuide": "Guide de démarrage rapide",
 		"readMore": "En savoir plus",
 		"items": {
-			"quickStart": [
-				"Configuration du transport HTTP",
-				"Utilisation du package Go",
-				"Guide Docker"
-			],
-			"architecture": [
-				"Vue d’ensemble du système",
-				"Flux des requêtes",
-				"Modèle de concurrence",
-				"Décisions de conception"
-			],
-			"usageGuides": [
-				"Configuration des fournisseurs",
-				"Gestion des clés",
-				"Gestion des erreurs",
-				"Mémoire et réseau"
-			],
-			"contributing": [
-				"Guide de contribution",
-				"Ajout de fournisseurs",
-				"Développement de plugins",
-				"Conventions de code"
-			],
-			"integrationExamples": [
-				"Intégration OpenAI",
-				"Intégration Anthropic",
-				"Intégration GenAI",
-				"Guides de migration"
-			],
-			"benchmarks": [
-				"Résultats du test à 5K RPS",
-				"Métriques de performance",
-				"Réglage de la configuration",
-				"Comparaisons matérielles"
-			]
+			"quickStart": ["Configuration du transport HTTP", "Utilisation du package Go", "Guide Docker"],
+			"architecture": ["Vue d’ensemble du système", "Flux des requêtes", "Modèle de concurrence", "Décisions de conception"],
+			"usageGuides": ["Configuration des fournisseurs", "Gestion des clés", "Gestion des erreurs", "Mémoire et réseau"],
+			"contributing": ["Guide de contribution", "Ajout de fournisseurs", "Développement de plugins", "Conventions de code"],
+			"integrationExamples": ["Intégration OpenAI", "Intégration Anthropic", "Intégration GenAI", "Guides de migration"],
+			"benchmarks": ["Résultats du test à 5K RPS", "Métriques de performance", "Réglage de la configuration", "Comparaisons matérielles"]
 		}
 	},
 	"warp": {
