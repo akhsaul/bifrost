@@ -4,8 +4,12 @@ import (
 	"context"
 	"testing"
 
+	"github.com/fasthttp/router"
+	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
+	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -176,9 +180,145 @@ func TestPrepareUnifiedCountTokensRequest_AllFormats(t *testing.T) {
 }
 
 func TestUnifiedCountTokensPathMapping(t *testing.T) {
-	for _, p := range []string{"/v1/count_tokens", "/v1/counttokens", "/count_tokens", "/counttokens"} {
-		if got, ok := PathToTypeMapping[p]; !ok || got != schemas.CountTokensRequest {
-			t.Fatalf("PathToTypeMapping[%q] = (%q, %v), want %q", p, got, ok, schemas.CountTokensRequest)
+	if got, ok := PathToTypeMapping["/v1/count_tokens"]; !ok || got != schemas.CountTokensRequest {
+		t.Fatalf("PathToTypeMapping[%q] = (%q, %v), want %q", "/v1/count_tokens", got, ok, schemas.CountTokensRequest)
+	}
+	for _, forbidden := range []string{"/count_token", "/counttokens", "/count_tokens", "/v1/count_token", "/v1/counttokens"} {
+		if got, ok := PathToTypeMapping[forbidden]; ok {
+			t.Fatalf("PathToTypeMapping[%q] unexpectedly registered as %q", forbidden, got)
 		}
 	}
+}
+
+func TestUnifiedCountTokensRegisteredRoutes(t *testing.T) {
+	r := router.New()
+	(&CompletionHandler{config: &lib.Config{ClientConfig: &configstore.ClientConfig{}}}).RegisterRoutes(r)
+
+	t.Run("allows_v1_count_tokens", func(t *testing.T) {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/v1/count_tokens")
+		r.Handler(&ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("POST /v1/count_tokens status = %d, want %d (routed to unifiedCountTokens)", ctx.Response.StatusCode(), fasthttp.StatusBadRequest)
+		}
+	})
+
+	for _, forbidden := range []string{"/count_token", "/counttokens", "/count_tokens", "/v1/count_token", "/v1/counttokens"} {
+		t.Run("rejects_"+forbidden, func(t *testing.T) {
+			var ctx fasthttp.RequestCtx
+			ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+			ctx.Request.SetRequestURI(forbidden)
+			r.Handler(&ctx)
+			if ctx.Response.StatusCode() != fasthttp.StatusNotFound {
+				t.Fatalf("POST %s status = %d, want %d", forbidden, ctx.Response.StatusCode(), fasthttp.StatusNotFound)
+			}
+		})
+	}
+}
+
+func TestApplyCountTokenRule(t *testing.T) {
+	store := newMockCountTokenRuleConfigStore()
+	requireNoErr := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	requireNoErr(store.CreateCountTokenRule(context.Background(), &configstoreTables.TableCountTokenRule{
+		ID:             "rule-alias",
+		Name:           "Alias Supermemory Fast",
+		Enabled:        bifrost.Ptr(true),
+		Priority:       1,
+		CelExpression:  `model == "supermemory-fast"`,
+		TargetProvider: "gemini",
+		TargetModel:    bifrost.Ptr("gemini-3-8-flash"),
+		TargetKeyID:    bifrost.Ptr("key-gem-1"),
+	}))
+	requireNoErr(store.CreateCountTokenRule(context.Background(), &configstoreTables.TableCountTokenRule{
+		ID:             "rule-header-only-prov",
+		Name:           "Header Provider Override",
+		Enabled:        bifrost.Ptr(true),
+		Priority:       5,
+		CelExpression:  `headers["X-Client"] == "gomemory"`,
+		TargetProvider: "anthropic",
+	}))
+
+	engine, err := counttoken.NewEngine(store, nil)
+	requireNoErr(err)
+
+	cfg := &lib.Config{
+		Providers: map[schemas.ModelProvider]configstore.ProviderConfig{
+			schemas.Gemini: {
+				Keys: []schemas.Key{
+					{ID: "key-gem-1", Models: schemas.WhiteList{"gemini-3.8-flash"}},
+				},
+			},
+		},
+	}
+
+	t.Run("matches_alias_pins_provider_model_and_key", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		bifrostCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		req := &schemas.BifrostResponsesRequest{
+			Model:     "supermemory-fast",
+			Fallbacks: []schemas.Fallback{{Provider: schemas.OpenAI, Model: "gpt-4o"}},
+		}
+
+		matched := applyCountTokenRule(ctx, cfg, engine, bifrostCtx, req)
+		if !matched {
+			t.Fatalf("expected rule to match")
+		}
+		if req.Provider != schemas.Gemini || req.Model != "gemini-3.8-flash" {
+			t.Fatalf("got provider=%q model=%q, want gemini/gemini-3.8-flash", req.Provider, req.Model)
+		}
+		if len(req.Fallbacks) != 0 {
+			t.Fatalf("expected fallbacks cleared, got %v", req.Fallbacks)
+		}
+		if keyID, _ := bifrostCtx.Value(schemas.BifrostContextKeyAPIKeyID).(string); keyID != "key-gem-1" {
+			t.Fatalf("got keyID=%q, want key-gem-1", keyID)
+		}
+		if flag, _ := bifrostCtx.Value(schemas.BifrostContextKeyCountTokenRuleMatched).(bool); !flag {
+			t.Fatalf("expected BifrostContextKeyCountTokenRuleMatched=true")
+		}
+	})
+
+	t.Run("matches_header_keeps_incoming_model_when_target_model_empty", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.Set("X-Client", "gomemory")
+		bifrostCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		req := &schemas.BifrostResponsesRequest{
+			Provider: schemas.OpenAI,
+			Model:    "claude-sonnet-4-5",
+		}
+
+		matched := applyCountTokenRule(ctx, cfg, engine, bifrostCtx, req)
+		if !matched {
+			t.Fatalf("expected header rule to match")
+		}
+		if req.Provider != schemas.Anthropic || req.Model != "claude-sonnet-4-5" {
+			t.Fatalf("got provider=%q model=%q, want anthropic/claude-sonnet-4-5", req.Provider, req.Model)
+		}
+		if keyID, _ := bifrostCtx.Value(schemas.BifrostContextKeyAPIKeyID).(string); keyID != "" {
+			t.Fatalf("expected empty keyID, got %q", keyID)
+		}
+	})
+
+	t.Run("unmatched_returns_false_and_leaves_context_clean", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		bifrostCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		req := &schemas.BifrostResponsesRequest{
+			Provider: schemas.OpenAI,
+			Model:    "gpt-4o",
+		}
+
+		matched := applyCountTokenRule(ctx, cfg, engine, bifrostCtx, req)
+		if matched {
+			t.Fatalf("expected no rule match")
+		}
+		if flag, _ := bifrostCtx.Value(schemas.BifrostContextKeyCountTokenRuleMatched).(bool); flag {
+			t.Fatalf("did not expect BifrostContextKeyCountTokenRuleMatched to be set")
+		}
+	})
 }

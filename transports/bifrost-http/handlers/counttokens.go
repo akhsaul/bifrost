@@ -8,6 +8,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/anthropic"
 	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fasthttp"
@@ -355,10 +356,52 @@ func shouldRetryCountTokensOnDetectedProvider(bifrostErr *schemas.BifrostError) 
 	}
 }
 
-// unifiedCountTokens handles POST /v1/count_tokens, /v1/counttokens, /count_tokens, and /counttokens.
+func applyCountTokenRule(ctx *fasthttp.RequestCtx, config *lib.Config, engine *counttoken.Engine, bifrostCtx *schemas.BifrostContext, bifrostReq *schemas.BifrostResponsesRequest) bool {
+	if engine == nil || !engine.HasRules() || bifrostReq == nil {
+		return false
+	}
+
+	var headers map[string]string
+	if ctx != nil {
+		headers = make(map[string]string)
+		for key, value := range ctx.Request.Header.All() {
+			headers[strings.ToLower(string(key))] = string(value)
+		}
+	}
+
+	decision := engine.Evaluate(&counttoken.EvaluationContext{
+		Model:    bifrostReq.Model,
+		Provider: string(bifrostReq.Provider),
+		Headers:  headers,
+	})
+	if decision == nil {
+		return false
+	}
+
+	if targetProv := strings.TrimSpace(decision.TargetProvider); targetProv != "" {
+		bifrostReq.Provider = schemas.ModelProvider(targetProv)
+	}
+	if targetModel := strings.TrimSpace(decision.TargetModel); targetModel != "" {
+		bifrostReq.Model = normalizeCountTokensModelForProvider(config, bifrostReq.Provider, targetModel)
+	} else {
+		bifrostReq.Model = normalizeCountTokensModelForProvider(config, bifrostReq.Provider, bifrostReq.Model)
+	}
+	bifrostReq.Fallbacks = nil
+
+	if bifrostCtx != nil {
+		if targetKeyID := strings.TrimSpace(decision.TargetKeyID); targetKeyID != "" {
+			bifrostCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, targetKeyID)
+		}
+		bifrostCtx.SetValue(schemas.BifrostContextKeyCountTokenRuleMatched, true)
+	}
+	return true
+}
+
+// unifiedCountTokens handles POST /v1/count_tokens.
 // It accepts OpenAI (Responses or Chat), Anthropic Messages, and Gemini countTokens payloads,
-// detects the target provider from the model name, and reroutes alias-resolved models whose target
-// provider does not support count_tokens (e.g., coarena -> gemini).
+// applies dedicated count token routing rules when matched, otherwise detects the target provider
+// from the model name and reroutes alias-resolved models whose target provider does not support
+// count_tokens (e.g., coarena -> gemini).
 func (h *CompletionHandler) unifiedCountTokens(ctx *fasthttp.RequestCtx) {
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, h.config)
 	if bifrostCtx == nil {
@@ -373,8 +416,10 @@ func (h *CompletionHandler) unifiedCountTokens(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	ruleMatched := applyCountTokenRule(ctx, h.config, h.countTokenEngine, bifrostCtx, bifrostReq)
+
 	response, bifrostErr := h.client.CountTokensRequest(bifrostCtx, bifrostReq)
-	if bifrostErr != nil && shouldRetryCountTokensOnDetectedProvider(bifrostErr) {
+	if !ruleMatched && bifrostErr != nil && shouldRetryCountTokensOnDetectedProvider(bifrostErr) {
 		resolvedModel := strings.TrimSpace(bifrostErr.ExtraFields.ResolvedModelUsed)
 		if resolvedModel == "" {
 			resolvedModel = bifrostReq.Model

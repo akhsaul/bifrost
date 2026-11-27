@@ -50,6 +50,7 @@ import (
 	"github.com/maximhq/bifrost/plugins/routing/complexity"
 	"github.com/maximhq/bifrost/plugins/semanticcache"
 	"github.com/maximhq/bifrost/plugins/telemetry"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/handlers"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/integrations"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
@@ -311,6 +312,7 @@ type BifrostHTTPServer struct {
 	devPprofHandler      *handlers.DevPprofHandler
 	skillsServingHandler *handlers.SkillsServingHandler
 	IntegrationHandler   *handlers.IntegrationHandler
+	countTokenEngine     *counttoken.Engine
 	wsLiveHandler        *handlers.WSLiveHandler
 	wsSpeechHandler      *handlers.WSSpeechSessionHandler
 	webrtcLiveHandler    *handlers.WebRTCLiveHandler
@@ -3084,6 +3086,9 @@ func (s *BifrostHTTPServer) RegisterInferenceRoutes(ctx context.Context, middlew
 	realtimeClientSecretsHandler := handlers.NewRealtimeClientSecretsHandler(s.Client, s.Config)
 
 	inferenceHandler := handlers.NewInferenceHandler(s, s.Client, s.Config)
+	if s.countTokenEngine != nil {
+		inferenceHandler.SetCountTokenEngine(s.countTokenEngine)
+	}
 	s.IntegrationHandler = handlers.NewIntegrationHandler(s.Client, s.Config, s, wsResponsesHandler, wsRealtimeHandler, webrtcRealtimeHandler, realtimeClientSecretsHandler)
 	mcpInferenceHandler := handlers.NewMCPInferenceHandler(s.Client, s.Config)
 	// Serve by-ID virtual key lookups on the /mcp JWT auth path from the
@@ -3256,6 +3261,18 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 		proxyHandler, err = handlers.NewProxyHandler(s.Config.ConfigStore, logger)
 		if err != nil {
 			return fmt.Errorf("failed to initialize proxy handler: %v", err)
+		}
+	}
+	var countTokenRulesHandler *handlers.CountTokenRulesHandler
+	if s.Config.ConfigStore != nil {
+		countTokenEngine, err := counttoken.NewEngine(s.Config.ConfigStore, logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize count token engine: %v", err)
+		}
+		s.countTokenEngine = countTokenEngine
+		countTokenRulesHandler, err = handlers.NewCountTokenRulesHandler(s.Config.ConfigStore, countTokenEngine, logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize count token rules handler: %v", err)
 		}
 	}
 	// Resolve the semantic_cache plugin per request so plugin reloads via
@@ -3462,6 +3479,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	}
 	if proxyHandler != nil {
 		proxyHandler.RegisterRoutes(s.Router, middlewares...)
+	}
+	if countTokenRulesHandler != nil {
+		countTokenRulesHandler.RegisterRoutes(s.Router, middlewares...)
 	}
 	if loggingHandler != nil {
 		loggingHandler.RegisterRoutes(s.Router, middlewares...)

@@ -505,6 +505,9 @@ func (p *RoutingPlugin) PreRequestHook(ctx *schemas.BifrostContext, req *schemas
 	if req.RequestType == schemas.PassthroughRequest || req.RequestType == schemas.PassthroughStreamRequest {
 		return nil
 	}
+	if matched, _ := ctx.Value(schemas.BifrostContextKeyCountTokenRuleMatched).(bool); matched {
+		return nil
+	}
 
 	scope, ok := p.resolveGovernanceScope(ctx)
 	if !ok {

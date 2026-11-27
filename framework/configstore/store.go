@@ -566,6 +566,13 @@ type ConfigStore interface {
 	UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error
 	DeleteProxyRule(ctx context.Context, id string, tx ...*gorm.DB) error
 
+	// Count token rule CRUD
+	GetCountTokenRules(ctx context.Context) ([]tables.TableCountTokenRule, error)
+	GetCountTokenRule(ctx context.Context, id string) (*tables.TableCountTokenRule, error)
+	CreateCountTokenRule(ctx context.Context, rule *tables.TableCountTokenRule, tx ...*gorm.DB) error
+	UpdateCountTokenRule(ctx context.Context, rule *tables.TableCountTokenRule, tx ...*gorm.DB) error
+	DeleteCountTokenRule(ctx context.Context, id string, tx ...*gorm.DB) error
+
 	// Model config CRUD
 	// GetModelConfigs reads every model config with no row-visibility scope. It serves internal
 	// callers that must see all rows (the governance load, the name collision check); a listing

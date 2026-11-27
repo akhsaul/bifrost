@@ -65,6 +65,7 @@ const routeTitleOverrides: Record<string, string> = {
 	"/workspace/prompt-repo": "Prompt Repository",
 	"/workspace/providers": "Model Providers",
 	"/workspace/proxy-rules": "Proxy Rules",
+	"/workspace/count-token-rules": "Count Token Rules",
 	"/workspace/routing-rules/tree": "Routing Tree",
 	"/workspace/scim": "User Provisioning",
 };

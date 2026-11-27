@@ -23,6 +23,7 @@ import {
 	Gavel,
 	GitCompareArrows,
 	Globe,
+	Hash,
 	Hexagon,
 	History,
 	House,
@@ -306,6 +307,14 @@ export function useNavItems(): NavItem[] {
 						url: "/workspace/proxy-rules",
 						icon: ArrowRightLeft,
 						description: "Antigravity request proxying rules",
+						hasAccess: hasRoutingRulesAccess,
+					},
+					{
+						id: "models.count-token-rules",
+						title: "Count Token Rules",
+						url: "/workspace/count-token-rules",
+						icon: Hash,
+						description: "Route POST /v1/count_tokens requests by model, provider, or headers",
 						hasAccess: hasRoutingRulesAccess,
 					},
 					{

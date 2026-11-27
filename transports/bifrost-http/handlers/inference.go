@@ -25,6 +25,7 @@ import (
 
 	"github.com/maximhq/bifrost/core/providers/typesafe"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -39,9 +40,10 @@ func forwardProviderHeadersFromContext(ctx *fasthttp.RequestCtx, bifrostCtx *sch
 
 // CompletionHandler manages HTTP requests for completion operations
 type CompletionHandler struct {
-	modelsManager ModelsManager
-	client        *bifrost.Bifrost
-	config        *lib.Config
+	modelsManager    ModelsManager
+	client           *bifrost.Bifrost
+	config           *lib.Config
+	countTokenEngine *counttoken.Engine
 }
 
 // NewInferenceHandler creates a new completion handler instance
@@ -51,6 +53,11 @@ func NewInferenceHandler(modelsManager ModelsManager, client *bifrost.Bifrost, c
 		client:        client,
 		config:        config,
 	}
+}
+
+// SetCountTokenEngine attaches the dedicated POST /v1/count_tokens rule engine.
+func (h *CompletionHandler) SetCountTokenEngine(engine *counttoken.Engine) {
+	h.countTokenEngine = engine
 }
 
 // resolveModelAndProvider parses the model string. An empty provider is allowed here —
@@ -838,9 +845,6 @@ var PathToTypeMapping = map[string]schemas.RequestType{
 	"/v1/images/generations":     schemas.ImageGenerationRequest,
 	"/v1/responses/input_tokens": schemas.CountTokensRequest,
 	"/v1/count_tokens":           schemas.CountTokensRequest,
-	"/v1/counttokens":            schemas.CountTokensRequest,
-	"/count_tokens":              schemas.CountTokensRequest,
-	"/counttokens":               schemas.CountTokensRequest,
 	"/v1/responses/compact":      schemas.CompactionRequest,
 	"/v1/images/edits":           schemas.ImageEditRequest,
 	"/v1/images/variations":      schemas.ImageVariationRequest,
@@ -904,9 +908,6 @@ func (h *CompletionHandler) RegisterRoutes(r *router.Router, middlewares ...sche
 	r.POST("/v1/images/generations", lib.ChainMiddlewares(h.imageGeneration, baseMiddlewares...))
 	r.POST("/v1/responses/input_tokens", lib.ChainMiddlewares(h.countTokens, baseMiddlewares...))
 	r.POST("/v1/count_tokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
-	r.POST("/v1/counttokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
-	r.POST("/count_tokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
-	r.POST("/counttokens", lib.ChainMiddlewares(h.unifiedCountTokens, baseMiddlewares...))
 	r.POST("/v1/responses/compact", lib.ChainMiddlewares(h.compaction, baseMiddlewares...))
 	r.POST("/v1/images/edits", lib.ChainMiddlewares(h.imageEdit, baseMiddlewares...))
 	r.POST("/v1/images/variations", lib.ChainMiddlewares(h.imageVariation, baseMiddlewares...))

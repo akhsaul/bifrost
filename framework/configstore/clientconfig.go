@@ -3192,6 +3192,7 @@ type GovernanceConfig struct {
 	Providers                []tables.TableProvider        `json:"providers"`
 	RoutingRules             []tables.TableRoutingRule     `json:"routing_rules"`
 	ProxyRules               []tables.TableProxyRule       `json:"proxy_rules,omitempty"`
+	CountTokenRules          []tables.TableCountTokenRule  `json:"count_token_rules,omitempty"`
 	PricingOverrides         []tables.TablePricingOverride `json:"pricing_overrides,omitempty"`
 	AuthConfig               *AuthConfig                   `json:"auth_config,omitempty"`
 	ComplexityAnalyzerConfig *ComplexityAnalyzerConfig     `json:"complexity_analyzer_config,omitempty"`

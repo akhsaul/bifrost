@@ -7016,6 +7016,63 @@ func (s *RDBConfigStore) DeleteProxyRule(ctx context.Context, id string, tx ...*
 	return nil
 }
 
+// GetCountTokenRules retrieves all count token rules ordered by priority ASC, created_at DESC, id ASC.
+func (s *RDBConfigStore) GetCountTokenRules(ctx context.Context) ([]tables.TableCountTokenRule, error) {
+	var rules []tables.TableCountTokenRule
+	err := s.ScopedDB(ctx).Order("priority ASC, created_at DESC, id ASC").Find(&rules).Error
+	if err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return rules, nil
+}
+
+// GetCountTokenRule retrieves a single count token rule by ID.
+func (s *RDBConfigStore) GetCountTokenRule(ctx context.Context, id string) (*tables.TableCountTokenRule, error) {
+	var rule tables.TableCountTokenRule
+	err := s.ScopedDB(ctx).First(&rule, "id = ?", id).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, s.parseGormError(err)
+	}
+	return &rule, nil
+}
+
+// CreateCountTokenRule inserts a new count token rule.
+func (s *RDBConfigStore) CreateCountTokenRule(ctx context.Context, rule *tables.TableCountTokenRule, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	return s.parseGormError(db.WithContext(ctx).Create(rule).Error)
+}
+
+// UpdateCountTokenRule updates an existing count token rule.
+func (s *RDBConfigStore) UpdateCountTokenRule(ctx context.Context, rule *tables.TableCountTokenRule, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	return s.parseGormError(db.WithContext(ctx).Save(rule).Error)
+}
+
+// DeleteCountTokenRule deletes a count token rule by ID.
+func (s *RDBConfigStore) DeleteCountTokenRule(ctx context.Context, id string, tx ...*gorm.DB) error {
+	db := s.DB()
+	if len(tx) > 0 && tx[0] != nil {
+		db = tx[0]
+	}
+	result := db.WithContext(ctx).Delete(&tables.TableCountTokenRule{}, "id = ?", id)
+	if result.Error != nil {
+		return s.parseGormError(result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // GetModelConfigs retrieves all model configs from the database.
 func (s *RDBConfigStore) GetModelConfigs(ctx context.Context) ([]tables.TableModelConfig, error) {
 	var allModelConfigs []tables.TableModelConfig

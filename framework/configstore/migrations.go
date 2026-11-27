@@ -620,6 +620,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_proxy_rules_query_column"}, run: migrationAddProxyRulesQueryColumn},
 	{IDs: []string{"add_kiro_key_config_columns"}, run: migrationAddKiroKeyConfigColumns},
 	{IDs: []string{"add_model_router_semantic_warmup_column"}, run: migrationAddModelRouterSemanticWarmupColumn},
+	{IDs: []string{"add_count_token_rules_table"}, run: migrationAddCountTokenRulesTable},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -1375,6 +1376,19 @@ func migrationAddProxyRulesQueryColumn(ctx context.Context, db *gorm.DB, logger 
 		},
 		Rollback: func(tx *gorm.DB) error {
 			return dropColumnIfExists(tx.WithContext(ctx), logger, &tables.TableProxyRule{}, "query")
+		},
+	})
+}
+
+func migrationAddCountTokenRulesTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_count_token_rules_table"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			return tx.WithContext(ctx).AutoMigrate(&tables.TableCountTokenRule{})
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: dropping the count_token_rules table would permanently delete count token rules", migrationName)
 		},
 	})
 }
