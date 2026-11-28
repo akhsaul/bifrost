@@ -9,9 +9,11 @@ import (
 	"sync/atomic"
 
 	"github.com/google/cel-go/cel"
+	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/routing"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 )
 
 // RuleProvider defines the interface to fetch count token routing rules.
@@ -248,4 +250,69 @@ func (e *Engine) Evaluate(evalCtx *EvaluationContext) *Decision {
 		}
 	}
 	return nil
+}
+
+// CanonicalModelMatchKey strips dots, hyphens, underscores, and common Gemini
+// prefixes for tolerant matching between model naming variants
+// (e.g. "gemini-3-8-flash" vs "gemini-3.8-flash").
+func CanonicalModelMatchKey(model string) string {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	lower = strings.TrimPrefix(lower, "models/")
+	lower = strings.TrimPrefix(lower, "google/")
+	replacer := strings.NewReplacer("-", "", ".", "", "_", "")
+	return replacer.Replace(lower)
+}
+
+// NormalizeModelForProvider cleans provider prefixes and, if a key whitelist
+// uses a dot/hyphen variant (e.g. "gemini-3.8-flash" vs "gemini-3-8-flash"),
+// resolves to the key-supported model ID configured in Bifrost.
+func NormalizeModelForProvider(config *lib.Config, provider schemas.ModelProvider, model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return ""
+	}
+	if parsedProv, parsedModel := schemas.ParseModelString(trimmed, provider); parsedProv != "" && parsedModel != "" {
+		trimmed = parsedModel
+	}
+	if provider == schemas.Gemini {
+		trimmed = strings.TrimPrefix(trimmed, "models/")
+		trimmed = gemini.NormalizeModelName(trimmed)
+		if idx := strings.Index(strings.ToLower(trimmed), "google/"); idx == 0 {
+			trimmed = trimmed[len("google/"):]
+		}
+		trimmed = strings.TrimPrefix(trimmed, "models/")
+	}
+
+	if config == nil || provider == "" {
+		return trimmed
+	}
+	provCfg, err := config.GetProviderConfigRaw(provider)
+	if err != nil || provCfg == nil || len(provCfg.Keys) == 0 {
+		return trimmed
+	}
+
+	// If any configured key already allows the exact model (or is unrestricted), keep it unchanged.
+	for _, k := range provCfg.Keys {
+		if k.BlacklistedModels.Contains(trimmed) {
+			continue
+		}
+		if k.Models.IsAllowed(trimmed) {
+			return trimmed
+		}
+	}
+
+	// Otherwise look for a canonical match (e.g. "gemini-3-8-flash" -> "gemini-3.8-flash").
+	targetCanonical := CanonicalModelMatchKey(trimmed)
+	for _, k := range provCfg.Keys {
+		for _, candidate := range k.Models {
+			if k.BlacklistedModels.Contains(candidate) {
+				continue
+			}
+			if CanonicalModelMatchKey(candidate) == targetCanonical {
+				return candidate
+			}
+		}
+	}
+
+	return trimmed
 }

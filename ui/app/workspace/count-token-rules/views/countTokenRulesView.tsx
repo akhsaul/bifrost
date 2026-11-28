@@ -20,6 +20,19 @@ import { CountTokenRulesTable } from "./countTokenRulesTable";
 
 const POLLING_INTERVAL = 5000;
 
+const countTokenRulesTooltip = (
+	<div className="space-y-1.5">
+		<p>
+			Manage dedicated CEL routing rules for <code>POST /v1/count_tokens</code> requests and Turn-1{" "}
+			<code>total_tokens</code> evaluation in Routing and Proxy Rules.
+		</p>
+		<p className="text-xs">
+			Conditions match the original incoming client <code>model</code>, <code>provider</code>, and <code>headers</code>{" "}
+			before routing target rewrites (unless an earlier <code>chain_rule</code> already rewrote them).
+		</p>
+	</div>
+);
+
 export function CountTokenRulesView() {
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [editingRule, setEditingRule] = useState<CountTokenRule | null>(null);
@@ -91,7 +104,7 @@ export function CountTokenRulesView() {
 	if (!isLoading && rules.length === 0 && !debouncedSearch) {
 		return (
 			<>
-				<PageTitle>Manage dedicated CEL routing rules for POST /v1/count_tokens requests</PageTitle>
+				<PageTitle>{countTokenRulesTooltip}</PageTitle>
 				<CountTokenRulesEmptyState onAddClick={handleCreateNew} canCreate={canCreate} />
 				<CountTokenRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} />
 			</>
@@ -100,7 +113,7 @@ export function CountTokenRulesView() {
 
 	return (
 		<div className="flex flex-col overflow-y-auto">
-			<PageTitle>Manage dedicated CEL routing rules for POST /v1/count_tokens requests</PageTitle>
+			<PageTitle>{countTokenRulesTooltip}</PageTitle>
 
 			<CountTokenRulesTable
 				rules={sortedRules}

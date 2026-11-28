@@ -7,7 +7,10 @@ import (
 	"time"
 
 	bifrost "github.com/maximhq/bifrost/core"
+	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -175,4 +178,45 @@ func BenchmarkEngineEvaluate_MatchingRule(b *testing.B) {
 			b.Fatal("expected decision")
 		}
 	}
+}
+
+func TestNormalizeModelForProvider(t *testing.T) {
+	cfg := &lib.Config{
+		Providers: map[schemas.ModelProvider]configstore.ProviderConfig{
+			schemas.Gemini: {
+				Keys: []schemas.Key{
+					{
+						ID:                "k1",
+						Models:            schemas.WhiteList{"gemini-3.8-flash", "gemini-2.5-pro"},
+						BlacklistedModels: schemas.BlackList{"gemini-2.5-pro"},
+					},
+					{
+						ID:     "k2",
+						Models: schemas.WhiteList{"gemini-2.5-flash"},
+					},
+				},
+			},
+			schemas.OpenAI: {
+				Keys: []schemas.Key{
+					{
+						ID:     "o1",
+						Models: schemas.WhiteList{"gpt-4o-mini"},
+					},
+				},
+			},
+		},
+	}
+
+	assert.Equal(t, "", NormalizeModelForProvider(cfg, schemas.Gemini, "   "))
+	assert.Equal(t, "gpt-4o-mini", NormalizeModelForProvider(cfg, schemas.OpenAI, "openai/gpt-4o-mini"))
+	assert.Equal(t, "gemini-3.8-flash", NormalizeModelForProvider(cfg, schemas.Gemini, "gemini/gemini-3.8-flash"))
+	assert.Equal(t, "gemini-3.8-flash", NormalizeModelForProvider(cfg, schemas.Gemini, "models/gemini-3-8-flash"))
+	assert.Equal(t, "gemini-3.8-flash", NormalizeModelForProvider(cfg, schemas.Gemini, "google/gemini-3.8-flash"))
+	assert.Equal(t, "gemini-2.5-flash", NormalizeModelForProvider(cfg, schemas.Gemini, "gemini-2-5-flash"))
+	// Blacklisted model on k1 should not be matched as allowed; returns trimmed/normalized input if no non-blacklisted key allows it.
+	assert.Equal(t, "gemini-2-5-pro", NormalizeModelForProvider(cfg, schemas.Gemini, "gemini-2-5-pro"))
+	// Nil config still strips provider and Gemini prefixes cleanly.
+	assert.Equal(t, "gemini-3.8-flash", NormalizeModelForProvider(nil, schemas.Gemini, "google/models/gemini-3.8-flash"))
+	assert.Equal(t, "gemini-3.8-flash", NormalizeModelForProvider(nil, schemas.Gemini, "models/gemini-3.8-flash"))
+	assert.Equal(t, "claude-sonnet-4-5", NormalizeModelForProvider(nil, schemas.Anthropic, "anthropic/claude-sonnet-4-5"))
 }

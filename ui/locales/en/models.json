@@ -2469,7 +2469,7 @@
 				"request": "Check request usage as percentage. Checked against max of model and provider configs.",
 				"budgetUsed": "Check budget usage as percentage. Checked against max of model and provider configs.",
 				"effort": "Reasoning effort level requested (lazy: evaluated only when referenced).",
-				"totalTokens": "Total tokens for the request. Counts via provider on turn 1 of a session, then reuses usage metadata from prior turn responses (lazy: evaluated only when referenced).",
+				"totalTokens": "Total tokens for the request. Evaluates lazily via Count Token Rules (matching the incoming model, provider, and headers) or provider fallback on turn 1, then estimates incrementally on turn 2+ (+10% for user messages, +chars/4 for tool/assistant items) and refreshes from response usage.",
 				"lastUserMessage": "Latest user-role message text in the request (lazy: evaluated only when referenced)."
 			},
 			"noProvidersConfigured": "No providers configured",

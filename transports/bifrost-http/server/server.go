@@ -2711,6 +2711,36 @@ func (s *BifrostHTTPServer) PluginInitContext() context.Context {
 	return s.Ctx
 }
 
+func (s *BifrostHTTPServer) routingCountTokenRuleResolver() routing.CountTokenRuleResolver {
+	return func(_ *schemas.BifrostContext, provider schemas.ModelProvider, model string, headers map[string]string) *routing.CountTokenRuleDecision {
+		engine := s.countTokenEngine
+		if engine == nil || !engine.HasRules() {
+			return nil
+		}
+		decision := engine.Evaluate(&counttoken.EvaluationContext{
+			Model:    model,
+			Provider: string(provider),
+			Headers:  headers,
+		})
+		if decision == nil {
+			return nil
+		}
+		targetProvider := schemas.ModelProvider(strings.TrimSpace(decision.TargetProvider))
+		rawTargetModel := strings.TrimSpace(decision.TargetModel)
+		if rawTargetModel == "" {
+			rawTargetModel = model
+		}
+		targetModel := counttoken.NormalizeModelForProvider(s.Config, targetProvider, rawTargetModel)
+		return &routing.CountTokenRuleDecision{
+			RuleID:         decision.RuleID,
+			RuleName:       decision.RuleName,
+			TargetProvider: targetProvider,
+			TargetModel:    targetModel,
+			TargetKeyID:    strings.TrimSpace(decision.TargetKeyID),
+		}
+	}
+}
+
 // ReloadPlugin reloads a plugin with new instance and updates Bifrost core.
 // The plugin is checked for LLM and MCP interfaces independently and registered
 // to the appropriate arrays based on which interfaces it implements.
@@ -2764,6 +2794,9 @@ func (s *BifrostHTTPServer) ReloadPlugin(ctx context.Context, name string, path 
 	}
 	if routingCountTokensPlugin, ok := plugin.(routing.CountTokensExecutorSetter); ok {
 		routingCountTokensPlugin.SetCountTokensRequestExecutor(s.Client.CountTokensRequest)
+	}
+	if routingCountTokenResolverPlugin, ok := plugin.(routing.CountTokenRuleResolverSetter); ok {
+		routingCountTokenResolverPlugin.SetCountTokenRuleResolver(s.routingCountTokenRuleResolver())
 	}
 	if routingCatalogPlugin, ok := plugin.(routing.ModelCatalogSetter); ok {
 		routingCatalogPlugin.SetModelCatalog(s.Config.ModelCatalog)
@@ -4127,6 +4160,7 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		routingPlugin.SetResponsesRequestExecutor(s.Client.ResponsesRequest)
 		routingPlugin.SetDecisionRequestExecutor(s.Client.DecisionRequest)
 		routingPlugin.SetCountTokensRequestExecutor(s.Client.CountTokensRequest)
+		routingPlugin.SetCountTokenRuleResolver(s.routingCountTokenRuleResolver())
 		routingPlugin.SetModelCatalog(s.Config.ModelCatalog)
 	} else {
 		go s.dropCapturesOfDisabledRouting(s.Ctx) // off the boot path
@@ -4222,6 +4256,9 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		}
 		s.stopOAuth2Background()
 		return fmt.Errorf("failed to initialize routes: %v", err)
+	}
+	if routingPlugin, err := s.getRoutingPlugin(); err == nil && s.countTokenEngine != nil {
+		routingPlugin.SetCountTokenRuleResolver(s.routingCountTokenRuleResolver())
 	}
 	// Registering inference routes
 	// The pre-auth plugin phase runs immediately before the auth middlewares so a plugin can

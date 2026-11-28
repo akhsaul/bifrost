@@ -16,7 +16,8 @@ export const baseCountTokenFields: CELFieldDefinition[] = [
 			operator === "=" || operator === "!=" || operator === "in" || operator === "notIn" ? "select" : "text",
 		operators: ["=", "!=", "in", "notIn", "contains", "beginsWith", "endsWith", "matches"],
 		defaultOperator: "=",
-		description: "Model name or custom alias sent in POST /v1/count_tokens.",
+		description:
+			"Original model name or custom alias sent by the client in POST /v1/count_tokens (and Turn-1 total_tokens routing lookups before target rewrites).",
 	},
 	{
 		name: "provider",

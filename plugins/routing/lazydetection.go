@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -47,6 +48,46 @@ func (p *RoutingPlugin) SetCountTokensRequestExecutor(executor CountTokensReques
 
 func (p *RoutingPlugin) countTokensExecutor() CountTokensRequestExecutor {
 	if ptr := p.countTokensRequestExecutor.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// CountTokenRuleDecision describes the count-token target selected by a Count Token Rule.
+type CountTokenRuleDecision struct {
+	RuleID         string
+	RuleName       string
+	TargetProvider schemas.ModelProvider
+	TargetModel    string
+	TargetKeyID    string
+}
+
+// CountTokenRuleResolver evaluates Count Token Rules for a routing/proxy total_tokens lookup.
+// Implementations must return nil when no enabled rule matches.
+type CountTokenRuleResolver func(
+	ctx *schemas.BifrostContext,
+	provider schemas.ModelProvider,
+	model string,
+	headers map[string]string,
+) *CountTokenRuleDecision
+
+// CountTokenRuleResolverSetter is implemented by routing plugins that support Count Token Rules.
+type CountTokenRuleResolverSetter interface {
+	SetCountTokenRuleResolver(CountTokenRuleResolver)
+}
+
+// SetCountTokenRuleResolver wires up the Count Token Rule resolver used during
+// Turn-1 total_tokens evaluation.
+func (p *RoutingPlugin) SetCountTokenRuleResolver(resolver CountTokenRuleResolver) {
+	if resolver == nil {
+		p.countTokenRuleResolver.Store(nil)
+		return
+	}
+	p.countTokenRuleResolver.Store(&resolver)
+}
+
+func (p *RoutingPlugin) countTokenRuleResolverValue() CountTokenRuleResolver {
+	if ptr := p.countTokenRuleResolver.Load(); ptr != nil {
 		return *ptr
 	}
 	return nil
@@ -219,42 +260,66 @@ func extractResponsesContentText(content *schemas.ResponsesMessageContent) strin
 	return strings.Join(parts, "\n")
 }
 
-// ComputeTotalTokensForRequest exposes lazy token count calculation for proxy rule evaluation.
+// ComputeTotalTokensForRequest exposes lazy token count calculation for routing and proxy rule evaluation.
 func (p *RoutingPlugin) ComputeTotalTokensForRequest(
 	ctx *schemas.BifrostContext,
 	req *schemas.BifrostRequest,
 	currentProvider schemas.ModelProvider,
 	currentModel string,
+	engine string,
 ) (int64, bool) {
 	if p == nil || ctx == nil || req == nil {
 		return 0, false
 	}
-	return p.computeTotalTokens(ctx, req, currentProvider, currentModel)
+	return p.computeTotalTokens(ctx, req, currentProvider, currentModel, engine)
 }
 
 // computeTotalTokens returns the total token count for the request.
-// On turn 2+ of a session, it reuses the provider-reported usage metadata cached
-// in KVStore by PostLLMHook. On turn 1 (or when no session is cached), it invokes
-// CountTokensRequest once against the provider matching the model's format.
+// On turn 2+ of a session, it computes an incremental estimate from the stored baseline
+// without calling CountTokensRequest again. On turn 1 (or when no session baseline is cached),
+// it resolves the token-counting target via Count Token Rules first, falling back to
+// heuristic provider resolution only when no rule matches.
 func (p *RoutingPlugin) computeTotalTokens(
 	ctx *schemas.BifrostContext,
 	req *schemas.BifrostRequest,
 	currentProvider schemas.ModelProvider,
 	currentModel string,
+	engine string,
 ) (int64, bool) {
 	if ctx == nil || req == nil {
 		return 0, false
 	}
+	if engine == "" {
+		engine = schemas.RoutingEngineRoutingRule
+	}
+
 	sessionID, _ := ctx.Value(schemas.BifrostContextKeySessionID).(string)
 	if sessionID != "" && p.tokenStore != nil {
-		if tokens, found, err := p.tokenStore.load(sessionTokenKey(ctx)); err != nil {
+		if prev, found, err := p.tokenStore.load(sessionTokenKey(ctx)); err != nil {
 			if p.logger != nil {
 				p.logger.Warn("[Routing] failed to load session total_tokens: %v", err)
 			}
-		} else if found && tokens > 0 {
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo,
-				fmt.Sprintf("Routing total_tokens reused from session usage metadata: total_tokens=%d", tokens))
-			return int64(tokens), true
+		} else if found && prev > 0 {
+			kind, charCount := classifyTrailingTurnItem(req)
+			var next int
+			switch kind {
+			case turnItemUser:
+				next = prev + prev/10
+				ctx.AppendRoutingEngineLog(engine, schemas.LogLevelInfo,
+					fmt.Sprintf("Routing total_tokens estimated for Turn 2+ (user_plus_10pct): prev=%d, total_tokens=%d", prev, next))
+			case turnItemNonUser:
+				next = prev + charCount/4
+				ctx.AppendRoutingEngineLog(engine, schemas.LogLevelInfo,
+					fmt.Sprintf("Routing total_tokens estimated for Turn 2+ (non_user_chars_div_4): prev=%d, chars=%d, total_tokens=%d", prev, charCount, next))
+			default:
+				next = prev
+				ctx.AppendRoutingEngineLog(engine, schemas.LogLevelInfo,
+					fmt.Sprintf("Routing total_tokens preserved for Turn 2+ (empty): prev=%d, total_tokens=%d", prev, next))
+			}
+			if err := p.tokenStore.save(sessionTokenKey(ctx), next, complexityTurnTierTTL(ctx)); err != nil && p.logger != nil {
+				p.logger.Warn("[Routing] failed to save Turn 2+ session total_tokens: %v", err)
+			}
+			return int64(next), true
 		}
 	}
 
@@ -263,25 +328,75 @@ func (p *RoutingPlugin) computeTotalTokens(
 		return 0, false
 	}
 
-	targetProvider, targetModel := resolveCountTokensTarget(ctx, currentProvider, currentModel, p.modelCatalog.Load())
-	if targetProvider == "" || targetModel == "" {
-		return 0, false
+	var matchedRule *CountTokenRuleDecision
+	if resolver := p.countTokenRuleResolverValue(); resolver != nil {
+		headers, _ := ctx.Value(schemas.BifrostContextKeyRequestHeaders).(map[string]string)
+		matchedRule = resolver(ctx, currentProvider, currentModel, headers)
+	}
+
+	var targetProvider schemas.ModelProvider
+	var targetModel string
+	var targetKeyID string
+	if matchedRule != nil {
+		targetProvider = matchedRule.TargetProvider
+		targetModel = strings.TrimSpace(matchedRule.TargetModel)
+		if targetModel == "" {
+			if _, bare := schemas.ParseModelString(currentModel, targetProvider); bare != "" {
+				targetModel = bare
+			} else {
+				targetModel = strings.TrimSpace(currentModel)
+			}
+		}
+		targetKeyID = strings.TrimSpace(matchedRule.TargetKeyID)
+		if targetProvider == "" || targetModel == "" {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens count_token_rule %q matched with incomplete target (provider=%q, model=%q); treating total_tokens as unavailable",
+					matchedRule.RuleName, targetProvider, targetModel))
+			return 0, false
+		}
+	} else {
+		targetProvider, targetModel = resolveCountTokensTarget(ctx, currentProvider, currentModel, p.modelCatalog.Load())
+		if targetProvider == "" || targetModel == "" {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens fallback could not resolve count_tokens target for provider=%q, model=%q", currentProvider, currentModel))
+			return 0, false
+		}
 	}
 
 	countReq := buildCountTokensResponsesRequest(req, targetProvider, targetModel)
 	if countReq == nil {
+		if matchedRule != nil {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens count_token_rule %q failed to build CountTokensRequest for %s/%s",
+					matchedRule.RuleName, targetProvider, targetModel))
+		}
 		return 0, false
 	}
 
 	countCtx := schemas.NewBifrostContext(ctx, time.Now().Add(defaultCountTokensTimeout))
 	defer countCtx.Cancel()
 	bifrost.PrepareContextForInternalRequest(countCtx)
+	if matchedRule != nil {
+		countCtx.SetValue(schemas.BifrostContextKeyCountTokenRuleMatched, true)
+		if targetKeyID != "" {
+			countCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, targetKeyID)
+		}
+	}
 
 	resp, bifrostErr := executor(countCtx, countReq)
 	if bifrostErr != nil || resp == nil {
+		errMsg := "empty response"
 		if bifrostErr != nil {
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelWarn,
-				fmt.Sprintf("Routing total_tokens count call to %s/%s failed: %s", targetProvider, targetModel, bifrostErr.GetErrorString()))
+			errMsg = bifrostErr.GetErrorString()
+		}
+		if matchedRule != nil {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens count_token_rule %q count call to %s/%s failed: %s",
+					matchedRule.RuleName, targetProvider, targetModel, errMsg))
+		} else {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens fallback count call to %s/%s failed: %s",
+					targetProvider, targetModel, errMsg))
 		}
 		return 0, false
 	}
@@ -291,6 +406,15 @@ func (p *RoutingPlugin) computeTotalTokens(
 		tokens = *resp.TotalTokens
 	}
 	if tokens <= 0 {
+		if matchedRule != nil {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens count_token_rule %q returned non-positive count (%d) from %s/%s",
+					matchedRule.RuleName, tokens, targetProvider, targetModel))
+		} else {
+			ctx.AppendRoutingEngineLog(engine, schemas.LogLevelWarn,
+				fmt.Sprintf("Routing total_tokens fallback returned non-positive count (%d) from %s/%s",
+					tokens, targetProvider, targetModel))
+		}
 		return 0, false
 	}
 
@@ -300,9 +424,271 @@ func (p *RoutingPlugin) computeTotalTokens(
 		}
 	}
 
-	ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo,
-		fmt.Sprintf("Routing total_tokens counted via %s/%s: total_tokens=%d", targetProvider, targetModel, tokens))
+	if matchedRule != nil {
+		ctx.AppendRoutingEngineLog(engine, schemas.LogLevelInfo,
+			fmt.Sprintf("Routing total_tokens counted via count_token_rule %q (%s/%s): total_tokens=%d",
+				matchedRule.RuleName, targetProvider, targetModel, tokens))
+	} else {
+		ctx.AppendRoutingEngineLog(engine, schemas.LogLevelInfo,
+			fmt.Sprintf("Routing total_tokens counted via fallback %s/%s: total_tokens=%d",
+				targetProvider, targetModel, tokens))
+	}
 	return int64(tokens), true
+}
+
+type turnItemKind uint8
+
+const (
+	turnItemEmpty turnItemKind = iota
+	turnItemUser
+	turnItemNonUser
+)
+
+// classifyTrailingTurnItem inspects the normalized trailing item of req (read-only)
+// and classifies it as empty, user message (+10%), or non-user content (+chars/4).
+func classifyTrailingTurnItem(req *schemas.BifrostRequest) (turnItemKind, int) {
+	if req == nil {
+		return turnItemEmpty, 0
+	}
+	switch {
+	case req.ResponsesRequest != nil:
+		input := req.ResponsesRequest.Input
+		if len(input) == 0 {
+			return turnItemEmpty, 0
+		}
+		last := &input[len(input)-1]
+		isUserMsg := (last.Type == nil || *last.Type == "" || *last.Type == schemas.ResponsesMessageTypeMessage) &&
+			last.Role != nil && *last.Role == schemas.ResponsesInputMessageRoleUser
+		if isUserMsg {
+			return turnItemUser, 0
+		}
+		return turnItemNonUser, countTrailingResponsesItemChars(last)
+
+	case req.ChatRequest != nil:
+		input := req.ChatRequest.Input
+		if len(input) == 0 {
+			return turnItemEmpty, 0
+		}
+		last := &input[len(input)-1]
+		if last.Role == schemas.ChatMessageRoleUser {
+			return turnItemUser, 0
+		}
+		return turnItemNonUser, countTrailingChatItemChars(last)
+
+	case req.TextCompletionRequest != nil:
+		if req.TextCompletionRequest.Input != nil && req.TextCompletionRequest.Input.PromptStr != nil &&
+			strings.TrimSpace(*req.TextCompletionRequest.Input.PromptStr) != "" {
+			return turnItemUser, 0
+		}
+		return turnItemEmpty, 0
+
+	default:
+		return turnItemEmpty, 0
+	}
+}
+
+func addRuneCountPtr(total *int, s *string) {
+	if s != nil {
+		*total += utf8.RuneCountInString(*s)
+	}
+}
+
+func addRuneCountStr(total *int, s string) {
+	if s != "" {
+		*total += utf8.RuneCountInString(s)
+	}
+}
+
+func countResponsesContentBlocksChars(blocks []schemas.ResponsesMessageContentBlock) int {
+	total := 0
+	for i := range blocks {
+		b := &blocks[i]
+		addRuneCountPtr(&total, b.Text)
+		if b.ResponsesOutputMessageContentRefusal != nil {
+			addRuneCountStr(&total, b.Refusal)
+		}
+		if b.ResponsesOutputMessageContentRenderedContent != nil {
+			addRuneCountStr(&total, b.RenderedContent)
+		}
+		if b.ResponsesOutputMessageContentCompaction != nil {
+			addRuneCountStr(&total, b.Summary)
+		}
+		addRuneCountPtr(&total, b.ToolName)
+	}
+	return total
+}
+
+func countTrailingResponsesItemChars(msg *schemas.ResponsesMessage) int {
+	if msg == nil {
+		return 0
+	}
+	total := 0
+	if msg.Content != nil {
+		addRuneCountPtr(&total, msg.Content.ContentStr)
+		total += countResponsesContentBlocksChars(msg.Content.ContentBlocks)
+	}
+	if msg.ResponsesReasoning != nil {
+		for i := range msg.Summary {
+			addRuneCountStr(&total, msg.Summary[i].Text)
+		}
+	}
+	if msg.ResponsesToolMessage != nil {
+		addRuneCountPtr(&total, msg.Name)
+		addRuneCountPtr(&total, msg.Namespace)
+		addRuneCountPtr(&total, msg.Arguments)
+		if msg.Output != nil {
+			addRuneCountPtr(&total, msg.Output.ResponsesToolCallOutputStr)
+			total += countResponsesContentBlocksChars(msg.Output.ResponsesFunctionToolCallOutputBlocks)
+			for i := range msg.Output.ResponsesShellCallOutput {
+				addRuneCountStr(&total, msg.Output.ResponsesShellCallOutput[i].Stdout)
+				addRuneCountStr(&total, msg.Output.ResponsesShellCallOutput[i].Stderr)
+			}
+		}
+		if msg.Action != nil {
+			addRuneCountPtr(&total, msg.Action.ResponsesToolCallActionStr)
+			if a := msg.Action.ResponsesWebSearchToolCallAction; a != nil {
+				addRuneCountPtr(&total, a.Query)
+				addRuneCountPtr(&total, a.URL)
+				addRuneCountPtr(&total, a.Pattern)
+				for _, q := range a.Queries {
+					addRuneCountStr(&total, q)
+				}
+				for _, q := range a.ImageQueries {
+					addRuneCountStr(&total, q)
+				}
+			}
+			if a := msg.Action.ResponsesWebFetchToolCallAction; a != nil {
+				addRuneCountStr(&total, a.URL)
+			}
+			if a := msg.Action.ResponsesLocalShellToolCallAction; a != nil {
+				for _, cmd := range a.Command {
+					addRuneCountStr(&total, cmd)
+				}
+				addRuneCountPtr(&total, a.WorkingDirectory)
+			}
+			if a := msg.Action.ResponsesShellToolCallAction; a != nil {
+				for _, cmd := range a.Commands {
+					addRuneCountStr(&total, cmd)
+				}
+			}
+			if a := msg.Action.ResponsesMCPApprovalRequestAction; a != nil {
+				addRuneCountStr(&total, a.Name)
+				addRuneCountStr(&total, a.ServerLabel)
+				addRuneCountStr(&total, a.Arguments)
+			}
+			if a := msg.Action.ResponsesComputerToolCallAction; a != nil {
+				addRuneCountPtr(&total, a.Text)
+				for _, k := range a.Keys {
+					addRuneCountStr(&total, k)
+				}
+			}
+		}
+		if msg.ResponsesCustomToolCall != nil {
+			addRuneCountStr(&total, msg.ResponsesCustomToolCall.Input)
+		}
+		if msg.ResponsesCodeInterpreterToolCall != nil {
+			addRuneCountPtr(&total, msg.ResponsesCodeInterpreterToolCall.Code)
+			for i := range msg.ResponsesCodeInterpreterToolCall.Outputs {
+				out := &msg.ResponsesCodeInterpreterToolCall.Outputs[i]
+				if out.ResponsesCodeInterpreterOutputLogs != nil {
+					addRuneCountStr(&total, out.ResponsesCodeInterpreterOutputLogs.Logs)
+				}
+				if out.ResponsesCodeInterpreterOutputImage != nil {
+					addRuneCountStr(&total, out.ResponsesCodeInterpreterOutputImage.URL)
+				}
+			}
+		}
+		if msg.ResponsesApplyPatchCall != nil && msg.ResponsesApplyPatchCall.Operation != nil {
+			op := msg.ResponsesApplyPatchCall.Operation
+			addRuneCountStr(&total, op.Type)
+			addRuneCountStr(&total, op.Path)
+			addRuneCountPtr(&total, op.Diff)
+		}
+		if msg.ResponsesAdvisorCall != nil {
+			addRuneCountPtr(&total, msg.ResponsesAdvisorCall.Text)
+		}
+		if msg.ResponsesWebFetchCall != nil {
+			addRuneCountPtr(&total, msg.ResponsesWebFetchCall.URL)
+			if msg.ResponsesWebFetchCall.Document != nil {
+				addRuneCountPtr(&total, msg.ResponsesWebFetchCall.Document.Text)
+				addRuneCountPtr(&total, msg.ResponsesWebFetchCall.Document.Title)
+				addRuneCountPtr(&total, msg.ResponsesWebFetchCall.Document.Context)
+			}
+		}
+		if msg.ResponsesCodeExecutionCall != nil {
+			ce := msg.ResponsesCodeExecutionCall
+			addRuneCountStr(&total, ce.ToolName)
+			addRuneCountPtr(&total, ce.Input)
+			addRuneCountPtr(&total, ce.Stdout)
+			addRuneCountPtr(&total, ce.Stderr)
+			addRuneCountPtr(&total, ce.FileContent)
+			for _, line := range ce.Lines {
+				addRuneCountStr(&total, line)
+			}
+		}
+		if msg.ResponsesMCPApprovalResponse != nil {
+			addRuneCountPtr(&total, msg.ResponsesMCPApprovalResponse.Reason)
+		}
+		if msg.ResponsesToolSearchCall != nil {
+			for _, ref := range msg.ResponsesToolSearchCall.ToolReferences {
+				addRuneCountStr(&total, ref)
+			}
+		}
+		if msg.Error != nil {
+			addRuneCountStr(&total, msg.Error.Text())
+		}
+	}
+	if len(msg.ToolSearchOutputTools) > 0 {
+		total += utf8.RuneCount(msg.ToolSearchOutputTools)
+	}
+	if len(msg.AdditionalTools) > 0 {
+		total += utf8.RuneCount(msg.AdditionalTools)
+	}
+	if total == 0 && msg.IsVerbatimItem() {
+		if raw, err := json.Marshal(msg); err == nil {
+			total += utf8.RuneCount(raw)
+		}
+	}
+	return total
+}
+
+func countTrailingChatItemChars(msg *schemas.ChatMessage) int {
+	if msg == nil {
+		return 0
+	}
+	total := 0
+	if msg.Content != nil {
+		addRuneCountPtr(&total, msg.Content.ContentStr)
+		for i := range msg.Content.ContentBlocks {
+			b := &msg.Content.ContentBlocks[i]
+			addRuneCountPtr(&total, b.Text)
+			addRuneCountPtr(&total, b.Refusal)
+		}
+	}
+	if msg.ChatAssistantMessage != nil {
+		addRuneCountPtr(&total, msg.ChatAssistantMessage.Refusal)
+		addRuneCountPtr(&total, msg.ChatAssistantMessage.Reasoning)
+		for i := range msg.ChatAssistantMessage.ReasoningDetails {
+			rd := &msg.ChatAssistantMessage.ReasoningDetails[i]
+			addRuneCountPtr(&total, rd.Text)
+			addRuneCountPtr(&total, rd.Summary)
+		}
+		for i := range msg.ChatAssistantMessage.ToolCalls {
+			tc := &msg.ChatAssistantMessage.ToolCalls[i]
+			addRuneCountPtr(&total, tc.Function.Name)
+			addRuneCountStr(&total, tc.Function.Arguments)
+			if tc.Custom != nil {
+				addRuneCountPtr(&total, tc.Custom.Name)
+				addRuneCountStr(&total, tc.Custom.Input)
+			}
+		}
+		for i := range msg.ChatAssistantMessage.Annotations {
+			ann := &msg.ChatAssistantMessage.Annotations[i]
+			addRuneCountStr(&total, ann.URLCitation.Title)
+			addRuneCountPtr(&total, ann.URLCitation.Text)
+		}
+	}
+	return total
 }
 
 var integrationTypeToCountProvider = map[string]schemas.ModelProvider{

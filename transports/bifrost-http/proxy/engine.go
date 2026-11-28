@@ -305,6 +305,15 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 	if !ok || bifrostCtx == nil {
 		bifrostCtx = schemas.NewBifrostContext(ctx, schemas.NoDeadline)
 	}
+	if len(evalCtx.Headers) > 0 {
+		if existing, _ := bifrostCtx.Value(schemas.BifrostContextKeyRequestHeaders).(map[string]string); len(existing) == 0 {
+			lowercased := make(map[string]string, len(evalCtx.Headers))
+			for k, v := range evalCtx.Headers {
+				lowercased[strings.ToLower(k)] = v
+			}
+			bifrostCtx.SetValue(schemas.BifrostContextKeyRequestHeaders, lowercased)
+		}
+	}
 
 	scope := rules.GovernanceScope{
 		VirtualKeyID:   bifrost.GetStringFromContext(bifrostCtx, schemas.BifrostContextKeyGovernanceVirtualKeyID),
@@ -323,7 +332,7 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 			if len(evalCtx.RawBody) == 0 {
 				return
 			}
-			respReq, _, err := ToBifrostResponsesRequestWithMetadata(bifrostCtx, evalCtx.RawBody, "", evalCtx.Model, "")
+			respReq, _, err := ToBifrostResponsesRequestWithMetadata(bifrostCtx, evalCtx.RawBody, "", evalCtx.Model)
 			if err != nil || respReq == nil {
 				return
 			}
@@ -416,7 +425,7 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 			if req == nil {
 				return 0, false
 			}
-			return rp.ComputeTotalTokensForRequest(bifrostCtx, req, provider, model)
+			return rp.ComputeTotalTokensForRequest(bifrostCtx, req, provider, model, schemas.RoutingEngineProxyRule)
 		},
 	}
 
@@ -433,15 +442,14 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 	}
 
 	if e.logger != nil {
-		e.logger.Info("[ProxyEngine] Rule %q matched (target=%s, model=%s, effort=%s)",
-			decision.MatchedRuleName, decision.Provider, decision.Model, decision.ReasoningEffort)
+		e.logger.Info("[ProxyEngine] Rule %q matched (target=%s, model=%s)",
+			decision.MatchedRuleName, decision.Provider, decision.Model)
 	}
 
 	return &ProxyDecision{
 		TargetProvider:        schemas.ModelProvider(decision.Provider),
 		TargetModel:           decision.Model,
 		TargetModelOverridden: decision.ModelOverridden,
-		TargetReasoningEffort: decision.ReasoningEffort,
 		TargetKeyID:           decision.KeyID,
 		Fallbacks:             decision.Fallbacks,
 		TTFTTimeout:           decision.TTFTTimeout,

@@ -3,13 +3,17 @@ package proxy
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/kvstore"
+	"github.com/maximhq/bifrost/plugins/routing"
 	"github.com/maximhq/bifrost/plugins/routing/rules"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,15 +29,14 @@ func (m *mockRuleProvider) GetProxyRules(ctx context.Context) ([]configstoreTabl
 func TestProxyEngine_SystemPromptMatch(t *testing.T) {
 	proxyRules := []configstoreTables.TableProxyRule{
 		{
-			ID:                    "rule-1",
-			Name:                  "Redirect Research to Zed",
-			Enabled:               bifrost.Ptr(true),
-			Priority:              10,
-			CelExpression:         `system_prompt.contains("Research subagent")`,
-			TargetProvider:        bifrost.Ptr("zed"),
-			TargetModel:           bifrost.Ptr("gpt-5-nano"),
-			TargetReasoningEffort: bifrost.Ptr("low"),
-			CreatedAt:             time.Now(),
+			ID:             "rule-1",
+			Name:           "Redirect Research to Zed",
+			Enabled:        bifrost.Ptr(true),
+			Priority:       10,
+			CelExpression:  `system_prompt.contains("Research subagent")`,
+			TargetProvider: bifrost.Ptr("zed"),
+			TargetModel:    bifrost.Ptr("gpt-5-nano"),
+			CreatedAt:      time.Now(),
 		},
 	}
 
@@ -54,7 +57,6 @@ func TestProxyEngine_SystemPromptMatch(t *testing.T) {
 	assert.Equal(t, schemas.ModelProvider("zed"), decision.TargetProvider)
 	assert.Equal(t, "gpt-5-nano", decision.TargetModel)
 	assert.True(t, decision.TargetModelOverridden)
-	assert.Equal(t, "low", decision.TargetReasoningEffort)
 	assert.Equal(t, "rule-1", decision.MatchedRuleID)
 
 	// Case 2: Does not match
@@ -308,4 +310,236 @@ func BenchmarkProxyEngine_Evaluate_LazyFields(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _ = engine.Evaluate(bCtx, evalCtx)
 	}
+}
+
+type mockCountTokenRuleProvider struct {
+	rules []configstoreTables.TableCountTokenRule
+}
+
+func (m *mockCountTokenRuleProvider) GetCountTokenRules(_ context.Context) ([]configstoreTables.TableCountTokenRule, error) {
+	return m.rules, nil
+}
+
+func newProxyRoutingPlugin(t *testing.T, ctRules []configstoreTables.TableCountTokenRule) (*routing.RoutingPlugin, schemas.KVStore) {
+	t.Helper()
+	kv, err := kvstore.New(kvstore.Config{CleanupInterval: time.Hour})
+	require.NoError(t, err)
+	ruleStore, err := rules.NewLocalStore(context.Background(), noopLogger{}, nil)
+	require.NoError(t, err)
+	rp, err := routing.InitFromStore(context.Background(), &routing.Config{KVStore: kv}, noopLogger{}, nil, ruleStore, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rp.Cleanup() })
+
+	if len(ctRules) > 0 {
+		ctEngine, err := counttoken.NewEngine(&mockCountTokenRuleProvider{rules: ctRules}, noopLogger{})
+		require.NoError(t, err)
+		rp.SetCountTokenRuleResolver(func(_ *schemas.BifrostContext, provider schemas.ModelProvider, model string, headers map[string]string) *routing.CountTokenRuleDecision {
+			d := ctEngine.Evaluate(&counttoken.EvaluationContext{
+				Model:    model,
+				Provider: string(provider),
+				Headers:  headers,
+			})
+			if d == nil {
+				return nil
+			}
+			targetProvider := schemas.ModelProvider(strings.TrimSpace(d.TargetProvider))
+			rawModel := strings.TrimSpace(d.TargetModel)
+			if rawModel == "" {
+				rawModel = model
+			}
+			return &routing.CountTokenRuleDecision{
+				RuleID:         d.RuleID,
+				RuleName:       d.RuleName,
+				TargetProvider: targetProvider,
+				TargetModel:    counttoken.NormalizeModelForProvider(nil, targetProvider, rawModel),
+				TargetKeyID:    strings.TrimSpace(d.TargetKeyID),
+			}
+		})
+	}
+	return rp, kv
+}
+
+func TestProxyEngine_TotalTokensWithCountTokenRulesAndTurn2(t *testing.T) {
+	t.Run("Turn-1 Proxy Rule uses Count Token Rule with header matching, key pin, and ProxyRule logs", func(t *testing.T) {
+		rp, _ := newProxyRoutingPlugin(t, []configstoreTables.TableCountTokenRule{
+			{
+				ID:             "ct-proxy-1",
+				Name:           "Proxy Count Rule",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       1,
+				CelExpression:  `model == "bifrost-test" && headers["x-client"] == "agy"`,
+				TargetProvider: "gemini",
+				TargetModel:    bifrost.Ptr("gemini-2.5-flash"),
+				TargetKeyID:    bifrost.Ptr("gem-key-7"),
+			},
+		})
+
+		var countCalls atomic.Int32
+		var seenProv schemas.ModelProvider
+		var seenModel string
+		var seenKeyID string
+		rp.SetCountTokensRequestExecutor(func(cCtx *schemas.BifrostContext, cReq *schemas.BifrostResponsesRequest) (*schemas.BifrostCountTokensResponse, *schemas.BifrostError) {
+			countCalls.Add(1)
+			seenProv = cReq.Provider
+			seenModel = cReq.Model
+			seenKeyID, _ = cCtx.Value(schemas.BifrostContextKeyAPIKeyID).(string)
+			return &schemas.BifrostCountTokensResponse{InputTokens: 1000}, nil
+		})
+
+		proxyRules := []configstoreTables.TableProxyRule{
+			{
+				ID:             "proxy-tok-1",
+				Name:           "Large Proxy Request",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       1,
+				CelExpression:  `model == "bifrost-test" && total_tokens >= 1000`,
+				TargetProvider: bifrost.Ptr("zed"),
+				TargetModel:    bifrost.Ptr("gpt-5-nano"),
+			},
+		}
+
+		engine, err := NewEngine(&mockRuleProvider{rules: proxyRules}, nil, WithRoutingPluginResolver(func() *routing.RoutingPlugin { return rp }))
+		require.NoError(t, err)
+
+		bCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer bCtx.Cancel()
+		bCtx.SetValue(schemas.BifrostContextKeySessionID, "proxy-sess-1")
+
+		// Deliberately pass mixed-case header without pre-populating BifrostContextKeyRequestHeaders.
+		rawBody := []byte(`{"model":"bifrost-test","request":{"contents":[{"role":"user","parts":[{"text":"hello proxy"}]}]}}`)
+		decision, err := engine.Evaluate(bCtx, &EvaluationContext{
+			Model:   "bifrost-test",
+			Headers: map[string]string{"X-Client": "agy"},
+			RawBody: rawBody,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, decision)
+		require.Equal(t, int32(1), countCalls.Load())
+		require.Equal(t, schemas.Gemini, seenProv)
+		require.Equal(t, "gemini-2.5-flash", seenModel)
+		require.Equal(t, "gem-key-7", seenKeyID)
+		require.Equal(t, schemas.ModelProvider("zed"), decision.TargetProvider)
+		require.Equal(t, "gpt-5-nano", decision.TargetModel)
+
+		var sawProxyEngineLog bool
+		for _, entry := range bCtx.GetRoutingEngineLogs() {
+			if entry.Engine == schemas.RoutingEngineProxyRule && strings.Contains(entry.Message, "Proxy Count Rule") {
+				sawProxyEngineLog = true
+			}
+		}
+		require.True(t, sawProxyEngineLog)
+
+		// Turn 2 in same session: trailing user message -> 1000 + 100 = 1100, zero external calls.
+		bCtx2 := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer bCtx2.Cancel()
+		bCtx2.SetValue(schemas.BifrostContextKeySessionID, "proxy-sess-1")
+		rawTurn2 := []byte(`{"model":"bifrost-test","request":{"contents":[{"role":"user","parts":[{"text":"hello proxy"}]},{"role":"model","parts":[{"text":"ok"}]},{"role":"user","parts":[{"text":"follow up"}]}]}}`)
+		decision2, err := engine.Evaluate(bCtx2, &EvaluationContext{
+			Model:   "bifrost-test",
+			Headers: map[string]string{"X-Client": "agy"},
+			RawBody: rawTurn2,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, decision2)
+		require.Equal(t, int32(1), countCalls.Load())
+
+		// Turn 3 in same session: trailing functionResponse (normalized to function_call_output) of 400 chars -> 1100 + 100 = 1200, zero external calls.
+		bCtx3 := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer bCtx3.Cancel()
+		bCtx3.SetValue(schemas.BifrostContextKeySessionID, "proxy-sess-1")
+		payload400 := strings.Repeat("z", 390) // plus JSON wrapping around {"result":"..."} >= 400 chars; verify >= 1200 and 0 external calls
+		rawTurn3 := []byte(`{"model":"bifrost-test","request":{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"fn","response":{"result":"` + payload400 + `"}}}]}]}}`)
+		decision3, err := engine.Evaluate(bCtx3, &EvaluationContext{
+			Model:   "bifrost-test",
+			Headers: map[string]string{"X-Client": "agy"},
+			RawBody: rawTurn3,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, decision3)
+		require.Equal(t, int32(1), countCalls.Load())
+		var sawTurn3Est bool
+		for _, entry := range bCtx3.GetRoutingEngineLogs() {
+			if entry.Engine == schemas.RoutingEngineProxyRule && strings.Contains(entry.Message, "non_user_chars_div_4") {
+				sawTurn3Est = true
+			}
+		}
+		require.True(t, sawTurn3Est)
+	})
+
+	t.Run("Proxy Rule lazy short-circuit and once-per-pass ComputeTotalTokens", func(t *testing.T) {
+		rp, _ := newProxyRoutingPlugin(t, []configstoreTables.TableCountTokenRule{
+			{
+				ID:             "ct-p-lazy",
+				Name:           "Lazy CT",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       1,
+				CelExpression:  `true`,
+				TargetProvider: "gemini",
+				TargetModel:    bifrost.Ptr("gemini-2.5-flash"),
+			},
+		})
+		var countCalls atomic.Int32
+		rp.SetCountTokensRequestExecutor(func(_ *schemas.BifrostContext, _ *schemas.BifrostResponsesRequest) (*schemas.BifrostCountTokensResponse, *schemas.BifrostError) {
+			countCalls.Add(1)
+			return &schemas.BifrostCountTokensResponse{InputTokens: 250}, nil
+		})
+
+		proxyRules := []configstoreTables.TableProxyRule{
+			{
+				ID:             "p-fast",
+				Name:           "Fast First",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       1,
+				CelExpression:  `model == "fast-proxy"`,
+				TargetProvider: bifrost.Ptr("zed"),
+				TargetModel:    bifrost.Ptr("gpt-5-nano"),
+			},
+			{
+				ID:             "p-sc",
+				Name:           "Short Circuit Tokens",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       2,
+				CelExpression:  `model == "other-proxy" && total_tokens > 0`,
+				TargetProvider: bifrost.Ptr("zed"),
+				TargetModel:    bifrost.Ptr("gpt-5-nano"),
+			},
+			{
+				ID:             "p-chain-1",
+				Name:           "Chain Tokens 1",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       3,
+				ChainRule:      true,
+				CelExpression:  `total_tokens > 100`,
+				TargetProvider: bifrost.Ptr("antigravity"),
+				TargetModel:    bifrost.Ptr("step-1"),
+			},
+			{
+				ID:             "p-chain-2",
+				Name:           "Chain Tokens 2",
+				Enabled:        bifrost.Ptr(true),
+				Priority:       4,
+				CelExpression:  `total_tokens < 500`,
+				TargetProvider: bifrost.Ptr("zed"),
+				TargetModel:    bifrost.Ptr("gpt-5-mini"),
+			},
+		}
+
+		engine, err := NewEngine(&mockRuleProvider{rules: proxyRules}, nil, WithRoutingPluginResolver(func() *routing.RoutingPlugin { return rp }))
+		require.NoError(t, err)
+
+		raw := []byte(`{"model":"x","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+
+		// 1. Matches p-fast -> 0 count calls
+		dec1, err := engine.Evaluate(context.Background(), &EvaluationContext{Model: "fast-proxy", RawBody: raw})
+		require.NoError(t, err)
+		require.NotNil(t, dec1)
+		require.Equal(t, int32(0), countCalls.Load())
+
+		// 2. Skips p-fast, short-circuits p-sc? No, hits p-chain-1 and p-chain-2 -> exactly 1 count call total!
+		dec2, err := engine.Evaluate(context.Background(), &EvaluationContext{Model: "bifrost-test", RawBody: raw})
+		require.NoError(t, err)
+		require.NotNil(t, dec2)
+		require.Equal(t, "p-chain-2", dec2.MatchedRuleID)
+		require.Equal(t, int32(1), countCalls.Load())
+	})
 }

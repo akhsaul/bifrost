@@ -138,6 +138,7 @@ type RoutingPlugin struct {
 
 	decisionRequestExecutor    atomic.Pointer[DecisionRequestExecutor]
 	countTokensRequestExecutor atomic.Pointer[CountTokensRequestExecutor]
+	countTokenRuleResolver     atomic.Pointer[CountTokenRuleResolver]
 	modelCatalog               atomic.Pointer[modelcatalog.ModelCatalog]
 }
 
@@ -656,7 +657,7 @@ func (p *RoutingPlugin) applyRoutingRules(ctx *schemas.BifrostContext, req *sche
 			return extractLastUserMessage(req)
 		},
 		ComputeTotalTokens: func(evalProvider schemas.ModelProvider, evalModel string) (int64, bool) {
-			return p.computeTotalTokens(ctx, req, evalProvider, evalModel)
+			return p.computeTotalTokens(ctx, req, evalProvider, evalModel, schemas.RoutingEngineRoutingRule)
 		},
 	}
 

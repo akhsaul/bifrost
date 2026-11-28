@@ -114,68 +114,9 @@ func detectCountTokensProvider(model string) schemas.ModelProvider {
 	}
 }
 
-// canonicalModelMatchKey strips dots and hyphens for tolerant matching between
-// model naming variants (e.g. "gemini-3-8-flash" vs "gemini-3.8-flash").
-func canonicalModelMatchKey(model string) string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	lower = strings.TrimPrefix(lower, "models/")
-	lower = strings.TrimPrefix(lower, "google/")
-	replacer := strings.NewReplacer("-", "", ".", "", "_", "")
-	return replacer.Replace(lower)
-}
-
-// normalizeCountTokensModelForProvider cleans provider prefixes and, if a key whitelist
-// uses a dot/hyphen variant (e.g. "gemini-3.8-flash" vs "gemini-3-8-flash"), resolves
-// to the key-supported model ID configured in Bifrost.
+// normalizeCountTokensModelForProvider delegates to counttoken.NormalizeModelForProvider.
 func normalizeCountTokensModelForProvider(config *lib.Config, provider schemas.ModelProvider, model string) string {
-	trimmed := strings.TrimSpace(model)
-	if trimmed == "" {
-		return ""
-	}
-	if parsedProv, parsedModel := schemas.ParseModelString(trimmed, provider); parsedProv != "" && parsedModel != "" {
-		trimmed = parsedModel
-	}
-	if provider == schemas.Gemini {
-		trimmed = strings.TrimPrefix(trimmed, "models/")
-		trimmed = gemini.NormalizeModelName(trimmed)
-		if idx := strings.Index(strings.ToLower(trimmed), "google/"); idx == 0 {
-			trimmed = trimmed[len("google/"):]
-		}
-		trimmed = strings.TrimPrefix(trimmed, "models/")
-	}
-
-	if config == nil || provider == "" {
-		return trimmed
-	}
-	provCfg, err := config.GetProviderConfigRaw(provider)
-	if err != nil || provCfg == nil || len(provCfg.Keys) == 0 {
-		return trimmed
-	}
-
-	// If any configured key already allows the exact model (or is unrestricted), keep it unchanged.
-	for _, k := range provCfg.Keys {
-		if k.BlacklistedModels.Contains(trimmed) {
-			continue
-		}
-		if k.Models.IsAllowed(trimmed) {
-			return trimmed
-		}
-	}
-
-	// Otherwise look for a canonical match (e.g. "gemini-3-8-flash" -> "gemini-3.8-flash").
-	targetCanonical := canonicalModelMatchKey(trimmed)
-	for _, k := range provCfg.Keys {
-		for _, candidate := range k.Models {
-			if k.BlacklistedModels.Contains(candidate) {
-				continue
-			}
-			if canonicalModelMatchKey(candidate) == targetCanonical {
-				return candidate
-			}
-		}
-	}
-
-	return trimmed
+	return counttoken.NormalizeModelForProvider(config, provider, model)
 }
 
 func normalizeAnthropicResponsesInputBlocks(req *schemas.BifrostResponsesRequest) {
