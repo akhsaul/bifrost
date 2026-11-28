@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import i18n from "@/lib/i18n";
+import type { ModelProvider } from "@/lib/types/config";
 // Known provider names array - centralized definition.
 // Kept alphabetically sorted: the Add-provider dropdown renders this order
 // (pinned by logs.test.ts "dropdown-facing provider list is alphabetical").
@@ -109,6 +110,34 @@ export const EmbeddingSupportedProviders: readonly ProviderName[] = [
 	"kimchi",
 	"github-copilot",
 ] as const;
+
+// Built-in providers whose Bifrost implementation supports CountTokens requests.
+// Custom providers must instead be checked via base_provider_type and allowed_requests.count_tokens.
+export const CountTokensSupportedProviders: readonly ProviderName[] = [
+	"anthropic",
+	"bedrock",
+	"bedrock_mantle",
+	"cohere",
+	"deepseek",
+	"gemini",
+	"openai",
+	"sgl",
+	"vertex",
+	"vllm",
+] as const;
+
+const countTokensSupportedProvidersSet = new Set<string>(CountTokensSupportedProviders);
+
+export function supportsCountTokens(provider: ModelProvider): boolean {
+	if (provider.custom_provider_config) {
+		const { base_provider_type, allowed_requests } = provider.custom_provider_config;
+		if (!countTokensSupportedProvidersSet.has(base_provider_type)) {
+			return false;
+		}
+		return !allowed_requests || allowed_requests.count_tokens === true;
+	}
+	return countTokensSupportedProvidersSet.has(provider.name);
+}
 
 export const Statuses = ["success", "error", "processing", "cancelled"] as const;
 

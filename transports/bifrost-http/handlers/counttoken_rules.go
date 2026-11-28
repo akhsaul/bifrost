@@ -108,6 +108,36 @@ func sendCountTokenRuleStoreError(ctx *fasthttp.RequestCtx, fallbackMsg string, 
 	SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("%s: %v", fallbackMsg, err))
 }
 
+func (h *CountTokenRulesHandler) validateTargetProvider(ctx context.Context, targetProvider string) (int, error) {
+	providerKey := schemas.ModelProvider(targetProvider)
+	prov, err := h.configStore.GetProvider(ctx, providerKey)
+	if err != nil {
+		if !errors.Is(err, configstore.ErrNotFound) {
+			return fasthttp.StatusInternalServerError, fmt.Errorf("failed to validate target_provider: %w", err)
+		}
+		if bifrost.IsStandardProvider(providerKey) {
+			if !bifrost.IsCountTokensSupportedProvider(providerKey) {
+				return fasthttp.StatusBadRequest, fmt.Errorf("target_provider %q does not support count_tokens", targetProvider)
+			}
+			return 0, nil
+		}
+		return fasthttp.StatusBadRequest, fmt.Errorf("target_provider %q is not a configured provider or does not support count_tokens", targetProvider)
+	}
+	if prov != nil && prov.CustomProviderConfig != nil {
+		if !bifrost.SupportsCountTokens(providerKey, prov.CustomProviderConfig) {
+			return fasthttp.StatusBadRequest, fmt.Errorf("target_provider %q does not support count_tokens", targetProvider)
+		}
+		return 0, nil
+	}
+	if !bifrost.IsStandardProvider(providerKey) {
+		return fasthttp.StatusBadRequest, fmt.Errorf("target_provider %q is not a configured provider or does not support count_tokens", targetProvider)
+	}
+	if !bifrost.IsCountTokensSupportedProvider(providerKey) {
+		return fasthttp.StatusBadRequest, fmt.Errorf("target_provider %q does not support count_tokens", targetProvider)
+	}
+	return 0, nil
+}
+
 func (h *CountTokenRulesHandler) getCountTokenRules(ctx *fasthttp.RequestCtx) {
 	rules, err := h.configStore.GetCountTokenRules(ctx)
 	if err != nil {
@@ -170,6 +200,11 @@ func (h *CountTokenRulesHandler) createCountTokenRule(ctx *fasthttp.RequestCtx) 
 
 	if err := counttoken.ValidateCELExpression(celExpr); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid CEL expression: %s", err.Error()))
+		return
+	}
+
+	if status, err := h.validateTargetProvider(ctx, targetProvider); err != nil {
+		SendError(ctx, status, err.Error())
 		return
 	}
 
@@ -277,6 +312,10 @@ func (h *CountTokenRulesHandler) updateCountTokenRule(ctx *fasthttp.RequestCtx) 
 		targetProvider := strings.TrimSpace(*req.TargetProvider)
 		if targetProvider == "" {
 			SendError(ctx, fasthttp.StatusBadRequest, "target_provider cannot be empty")
+			return
+		}
+		if status, err := h.validateTargetProvider(ctx, targetProvider); err != nil {
+			SendError(ctx, status, err.Error())
 			return
 		}
 		existing.TargetProvider = targetProvider

@@ -102,4 +102,11 @@ describe("isRequestTypeDisabled", () => {
 		expect(isRequestTypeDisabled("cohere", "passthrough")).toBe(true);
 		expect(isRequestTypeDisabled("bedrock", "passthrough_stream")).toBe(true);
 	});
+
+	it("enables count_tokens for bedrock and keeps unsupported bases disabled", () => {
+		expect(isRequestTypeDisabled("bedrock", "count_tokens")).toBe(false);
+		for (const base of ["antigravity", "fireworks", "replicate", "typesafe"] as const) {
+			expect(isRequestTypeDisabled(base, "count_tokens")).toBe(true);
+		}
+	});
 });

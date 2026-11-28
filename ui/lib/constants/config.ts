@@ -324,6 +324,7 @@ export const PROVIDER_SUPPORTED_REQUESTS: Record<BaseProvider, string[]> = {
 		"image_generation",
 		"image_edit",
 		"image_variation",
+		"count_tokens",
 	],
 	replicate: [
 		"list_models",

@@ -902,6 +902,37 @@ func IsStandardProvider(providerKey schemas.ModelProvider) bool {
 	return ok
 }
 
+var countTokensSupportedProvidersSet = map[schemas.ModelProvider]struct{}{
+	schemas.Anthropic:     {},
+	schemas.Bedrock:       {},
+	schemas.BedrockMantle: {},
+	schemas.Cohere:        {},
+	schemas.DeepSeek:      {},
+	schemas.Gemini:        {},
+	schemas.OpenAI:        {},
+	schemas.SGL:           {},
+	schemas.Vertex:        {},
+	schemas.VLLM:          {},
+}
+
+// IsCountTokensSupportedProvider reports whether providerKey is a built-in provider
+// whose implementation supports CountTokens requests.
+func IsCountTokensSupportedProvider(providerKey schemas.ModelProvider) bool {
+	_, ok := countTokensSupportedProvidersSet[providerKey]
+	return ok
+}
+
+// SupportsCountTokens reports whether a provider (built-in or custom) supports CountTokens.
+// When customConfig is non-nil, both customConfig.BaseProviderType must support CountTokens
+// and customConfig.IsOperationAllowed(schemas.CountTokensRequest) must be true.
+func SupportsCountTokens(providerKey schemas.ModelProvider, customConfig *schemas.CustomProviderConfig) bool {
+	if customConfig != nil {
+		return IsCountTokensSupportedProvider(customConfig.BaseProviderType) &&
+			customConfig.IsOperationAllowed(schemas.CountTokensRequest)
+	}
+	return IsCountTokensSupportedProvider(providerKey)
+}
+
 // IsStreamRequestType returns true if the given request type is a stream request.
 func IsStreamRequestType(reqType schemas.RequestType) bool {
 	return reqType == schemas.TextCompletionStreamRequest || reqType == schemas.ChatCompletionStreamRequest || reqType == schemas.ResponsesStreamRequest || reqType == schemas.ResponsesRetrieveStreamRequest || reqType == schemas.SpeechStreamRequest || reqType == schemas.TranscriptionStreamRequest || reqType == schemas.ImageGenerationStreamRequest || reqType == schemas.ImageEditStreamRequest || reqType == schemas.PassthroughStreamRequest || reqType == schemas.WebSocketResponsesRequest || reqType == schemas.RealtimeRequest

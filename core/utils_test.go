@@ -1433,3 +1433,91 @@ func TestStampRequestedAndResolvedEffort(t *testing.T) {
 		assert.Equal(t, "", proxyCtx.Value(schemas.BifrostContextKeyRequestedEffort))
 	})
 }
+
+func TestCountTokensSupportedProvider(t *testing.T) {
+	supportedBuiltIns := []schemas.ModelProvider{
+		schemas.Anthropic,
+		schemas.Bedrock,
+		schemas.BedrockMantle,
+		schemas.Cohere,
+		schemas.DeepSeek,
+		schemas.Gemini,
+		schemas.OpenAI,
+		schemas.SGL,
+		schemas.Vertex,
+		schemas.VLLM,
+	}
+	for _, provider := range supportedBuiltIns {
+		assert.True(t, IsCountTokensSupportedProvider(provider), "expected %s to support count_tokens", provider)
+		assert.True(t, SupportsCountTokens(provider, nil), "expected %s without custom config to support count_tokens", provider)
+	}
+
+	unsupportedBuiltIns := []schemas.ModelProvider{
+		schemas.Antigravity,
+		schemas.Groq,
+		schemas.Azure,
+		schemas.OpenRouter,
+		schemas.Mistral,
+		schemas.Fireworks,
+		schemas.HuggingFace,
+		schemas.Replicate,
+		schemas.SageMaker,
+		schemas.Typesafe,
+		schemas.ModelProvider("my-custom-provider"),
+	}
+	for _, provider := range unsupportedBuiltIns {
+		assert.False(t, IsCountTokensSupportedProvider(provider), "expected %s not to support count_tokens", provider)
+		assert.False(t, SupportsCountTokens(provider, nil), "expected %s without custom config not to support count_tokens", provider)
+	}
+
+	t.Run("custom providers", func(t *testing.T) {
+		supportedBases := []schemas.ModelProvider{
+			schemas.Anthropic,
+			schemas.Bedrock,
+			schemas.Cohere,
+			schemas.Gemini,
+			schemas.OpenAI,
+		}
+		for _, base := range supportedBases {
+			assert.True(t, SupportsCountTokens("custom-"+base, &schemas.CustomProviderConfig{
+				BaseProviderType: base,
+				AllowedRequests:  nil,
+			}), "nil allowed_requests should allow count_tokens for base %s", base)
+
+			assert.True(t, SupportsCountTokens("custom-"+base, &schemas.CustomProviderConfig{
+				BaseProviderType: base,
+				AllowedRequests:  &schemas.AllowedRequests{CountTokens: true},
+			}), "count_tokens=true should allow count_tokens for base %s", base)
+
+			assert.False(t, SupportsCountTokens("custom-"+base, &schemas.CustomProviderConfig{
+				BaseProviderType: base,
+				AllowedRequests:  &schemas.AllowedRequests{ChatCompletion: true, CountTokens: false},
+			}), "count_tokens=false should disallow count_tokens for base %s", base)
+		}
+
+		unsupportedBases := []schemas.ModelProvider{
+			schemas.Antigravity,
+			schemas.Fireworks,
+			schemas.HuggingFace,
+			schemas.Replicate,
+			schemas.Typesafe,
+		}
+		for _, base := range unsupportedBases {
+			assert.False(t, SupportsCountTokens("custom-"+base, &schemas.CustomProviderConfig{
+				BaseProviderType: base,
+				AllowedRequests:  nil,
+			}), "unsupported base %s with nil allowed_requests must return false", base)
+
+			assert.False(t, SupportsCountTokens("custom-"+base, &schemas.CustomProviderConfig{
+				BaseProviderType: base,
+				AllowedRequests:  &schemas.AllowedRequests{CountTokens: true},
+			}), "unsupported base %s even with count_tokens=true must return false", base)
+		}
+
+		// Standard provider carrying a custom override restricting count_tokens
+		assert.False(t, SupportsCountTokens(schemas.OpenAI, &schemas.CustomProviderConfig{
+			BaseProviderType: schemas.OpenAI,
+			AllowedRequests:  &schemas.AllowedRequests{ChatCompletion: true, CountTokens: false},
+		}))
+	})
+}

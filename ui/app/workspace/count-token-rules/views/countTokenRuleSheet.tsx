@@ -14,14 +14,14 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { resolveProviderIconKey } from "@/lib/constants/icons";
-import { getProviderLabel } from "@/lib/constants/logs";
+import { getProviderLabel, CountTokensSupportedProviders, supportsCountTokens } from "@/lib/constants/logs";
 import { getErrorMessage } from "@/lib/store";
 import { useCreateCountTokenRuleMutation, useUpdateCountTokenRuleMutation } from "@/lib/store/apis/countTokenRulesApi";
 import { useGetAllKeysQuery, useGetProvidersQuery } from "@/lib/store/apis/providersApi";
 import { CountTokenRule, CreateCountTokenRuleRequest, UpdateCountTokenRuleRequest } from "@/lib/types/countTokenRules";
 import { isValidRuleGroupType, normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import { Code2, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Code2, Sparkles, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { RuleGroupType } from "react-querybuilder";
@@ -122,13 +122,15 @@ const PRESET_CHIPS = [
 ];
 
 export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess }: CountTokenRuleDialogProps) {
-	const { data: providersData = [] } = useGetProvidersQuery();
+	const { data: providersData = [], isLoading: isProvidersLoading } = useGetProvidersQuery();
 	const { data: allKeysData = [] } = useGetAllKeysQuery();
 	const [createRule, { isLoading: isCreating }] = useCreateCountTokenRuleMutation();
 	const [updateRule, { isLoading: isUpdating }] = useUpdateCountTokenRuleMutation();
 
-	const [query, setQuery] = useState<RuleGroupType>(defaultQuery);
-	const [conditionMode, setConditionMode] = useState<ConditionMode>("builder");
+	const [query, setQuery] = useState<RuleGroupType>(() =>
+		editingRule ? normalizeRoutingRuleGroupQuery(editingRule.query) : defaultQuery,
+	);
+	const [conditionMode, setConditionMode] = useState<ConditionMode>(() => initialConditionMode(editingRule));
 	const [builderKey, setBuilderKey] = useState(0);
 	const [celError, setCelError] = useState<string | null>(null);
 
@@ -140,7 +142,18 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 		reset,
 		formState: { errors },
 	} = useForm<CountTokenRuleFormData>({
-		defaultValues: DEFAULT_FORM_DATA,
+		defaultValues: editingRule
+			? {
+					name: editingRule.name || "",
+					description: editingRule.description || "",
+					enabled: editingRule.enabled ?? true,
+					priority: editingRule.priority ?? 0,
+					cel_expression: editingRule.cel_expression || "",
+					target_provider: editingRule.target_provider || "",
+					target_model: editingRule.target_model || "",
+					target_key_id: editingRule.target_key_id || "",
+				}
+			: DEFAULT_FORM_DATA,
 	});
 
 	const isEditing = !!editingRule;
@@ -165,6 +178,21 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 		if (!targetProvider || configuredNames.has(targetProvider)) return [];
 		return [{ value: targetProvider, label: getProviderLabel(targetProvider), iconKey: resolveProviderIconKey(targetProvider) }];
 	}, [targetProvider, configuredNames]);
+
+	const selectedTargetProvider = useMemo(
+		() => providersData.find((p) => p.name === targetProvider),
+		[providersData, targetProvider],
+	);
+
+	const isTargetProviderUnsupported = useMemo(() => {
+		const trimmed = targetProvider?.trim();
+		if (!trimmed) return false;
+		if (selectedTargetProvider) {
+			return !supportsCountTokens(selectedTargetProvider);
+		}
+		if (isProvidersLoading) return false;
+		return !(CountTokensSupportedProviders as readonly string[]).includes(trimmed);
+	}, [targetProvider, selectedTargetProvider, isProvidersLoading]);
 
 	useEffect(() => {
 		if (open) {
@@ -413,11 +441,26 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 										setValue("target_provider", val);
 										setValue("target_key_id", "");
 									}}
+									filter={supportsCountTokens}
 									extraOptions={referencedProviderOptions}
+									emptyMessage="No configured providers support count_tokens"
 									placeholder="Select target provider..."
 									className="!h-9 !min-h-9"
 									noPortal
 								/>
+								{isTargetProviderUnsupported && (
+									<div
+										role="alert"
+										data-testid="count-token-target-provider-warning"
+										className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800/40 dark:bg-amber-950/40 dark:text-amber-300"
+									>
+										<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+										<span>
+											The selected provider does not support <code>count_tokens</code>. Please choose a supported target provider before
+											saving.
+										</span>
+									</div>
+								)}
 							</div>
 
 							<div className="space-y-1.5">

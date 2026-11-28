@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	CountTokensSupportedProviders,
 	KnownProvidersNames,
 	mapAppToClientApp,
 	mapUserAgentToApp,
@@ -8,7 +9,9 @@ import {
 	RequestTypeLabels,
 	RequestTypes,
 	RoutingEngineUsedLabels,
+	supportsCountTokens,
 } from "./logs";
+import type { AllowedRequests, ModelProvider } from "@/lib/types/config";
 
 describe("logs constants", () => {
 	it.each([
@@ -85,6 +88,83 @@ describe("Edge app icon identity", () => {
 			const app = mapAppToClientApp(key);
 			expect(app.icon).toBeTruthy();
 			expect(mapAppToClientApp(app.name)).toEqual(app);
+		},
+	);
+});
+
+describe("CountTokensSupportedProviders and supportsCountTokens", () => {
+	const makeProvider = (name: string, custom_provider_config?: ModelProvider["custom_provider_config"]): ModelProvider => ({
+		name: name as ModelProvider["name"],
+		provider_status: "active",
+		network_config: {
+			default_request_timeout_in_seconds: 300,
+			max_retries: 0,
+			retry_backoff_initial: 500,
+			retry_backoff_max: 5000,
+		},
+		concurrency_and_buffer_size: {
+			concurrency: 1000,
+			buffer_size: 5000,
+		},
+		custom_provider_config,
+	});
+
+	it("keeps the exact 10 supported built-in providers in alphabetical order", () => {
+		const expected = ["anthropic", "bedrock", "bedrock_mantle", "cohere", "deepseek", "gemini", "openai", "sgl", "vertex", "vllm"];
+		expect(CountTokensSupportedProviders).toEqual(expected);
+		const sorted = [...CountTokensSupportedProviders].sort((a, b) => a.localeCompare(b));
+		expect(CountTokensSupportedProviders).toEqual(sorted);
+	});
+
+	it.each(["anthropic", "bedrock", "bedrock_mantle", "cohere", "deepseek", "gemini", "openai", "sgl", "vertex", "vllm"])(
+		"returns true for supported built-in provider %s",
+		(name) => {
+			expect(supportsCountTokens(makeProvider(name))).toBe(true);
+		},
+	);
+
+	it.each(["antigravity", "groq", "azure", "openrouter", "mistral", "fireworks", "huggingface", "replicate", "typesafe"])(
+		"returns false for unsupported built-in provider %s",
+		(name) => {
+			expect(supportsCountTokens(makeProvider(name))).toBe(false);
+		},
+	);
+
+	it.each(["anthropic", "bedrock", "cohere", "gemini", "openai"] as const)(
+		"evaluates custom provider with supported base_provider_type %s",
+		(base) => {
+			expect(supportsCountTokens(makeProvider(`custom-${base}`, { base_provider_type: base }))).toBe(true);
+			expect(
+				supportsCountTokens(
+					makeProvider(`custom-${base}-allowed`, {
+						base_provider_type: base,
+						allowed_requests: { count_tokens: true } as AllowedRequests,
+					}),
+				),
+			).toBe(true);
+			expect(
+				supportsCountTokens(
+					makeProvider(`custom-${base}-denied`, {
+						base_provider_type: base,
+						allowed_requests: { chat_completion: true, count_tokens: false } as AllowedRequests,
+					}),
+				),
+			).toBe(false);
+		},
+	);
+
+	it.each(["antigravity", "fireworks", "huggingface", "replicate", "typesafe"] as const)(
+		"returns false for custom provider with unsupported base_provider_type %s regardless of allowed_requests",
+		(base) => {
+			expect(supportsCountTokens(makeProvider(`custom-${base}`, { base_provider_type: base }))).toBe(false);
+			expect(
+				supportsCountTokens(
+					makeProvider(`custom-${base}-true`, {
+						base_provider_type: base,
+						allowed_requests: { count_tokens: true } as AllowedRequests,
+					}),
+				),
+			).toBe(false);
 		},
 	);
 });

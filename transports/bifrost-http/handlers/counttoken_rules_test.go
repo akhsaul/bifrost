@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/counttoken"
@@ -19,14 +21,31 @@ import (
 
 type mockCountTokenRuleConfigStore struct {
 	configstore.ConfigStore
-	mu    sync.RWMutex
-	rules map[string]*configstoreTables.TableCountTokenRule
+	mu             sync.RWMutex
+	rules          map[string]*configstoreTables.TableCountTokenRule
+	providers      map[schemas.ModelProvider]*configstoreTables.TableProvider
+	getProviderErr error
 }
 
 func newMockCountTokenRuleConfigStore() *mockCountTokenRuleConfigStore {
 	return &mockCountTokenRuleConfigStore{
-		rules: make(map[string]*configstoreTables.TableCountTokenRule),
+		rules:     make(map[string]*configstoreTables.TableCountTokenRule),
+		providers: make(map[schemas.ModelProvider]*configstoreTables.TableProvider),
 	}
+}
+
+func (m *mockCountTokenRuleConfigStore) GetProvider(_ context.Context, provider schemas.ModelProvider) (*configstoreTables.TableProvider, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.getProviderErr != nil {
+		return nil, m.getProviderErr
+	}
+	p, exists := m.providers[provider]
+	if !exists {
+		return nil, configstore.ErrNotFound
+	}
+	copied := *p
+	return &copied, nil
 }
 
 func (m *mockCountTokenRuleConfigStore) GetCountTokenRules(_ context.Context) ([]configstoreTables.TableCountTokenRule, error) {
@@ -219,4 +238,163 @@ func TestCountTokenRulesHandler_CRUDAndEngineReload(t *testing.T) {
 func mustJSON(s string) string {
 	b, _ := sonic.Marshal(s)
 	return string(b)
+}
+
+func TestCountTokenRulesHandler_TargetProviderValidation(t *testing.T) {
+	store := newMockCountTokenRuleConfigStore()
+	store.providers["custom-openai-nil"] = &configstoreTables.TableProvider{
+		Name: "custom-openai-nil",
+		CustomProviderConfig: &schemas.CustomProviderConfig{
+			BaseProviderType: schemas.OpenAI,
+			AllowedRequests:  nil,
+		},
+	}
+	store.providers["custom-bedrock-allowed"] = &configstoreTables.TableProvider{
+		Name: "custom-bedrock-allowed",
+		CustomProviderConfig: &schemas.CustomProviderConfig{
+			BaseProviderType: schemas.Bedrock,
+			AllowedRequests:  &schemas.AllowedRequests{CountTokens: true},
+		},
+	}
+	store.providers["custom-openai-denied"] = &configstoreTables.TableProvider{
+		Name: "custom-openai-denied",
+		CustomProviderConfig: &schemas.CustomProviderConfig{
+			BaseProviderType: schemas.OpenAI,
+			AllowedRequests:  &schemas.AllowedRequests{ChatCompletion: true, CountTokens: false},
+		},
+	}
+	store.providers["custom-antigravity"] = &configstoreTables.TableProvider{
+		Name: "custom-antigravity",
+		CustomProviderConfig: &schemas.CustomProviderConfig{
+			BaseProviderType: schemas.Antigravity,
+			AllowedRequests:  &schemas.AllowedRequests{CountTokens: true},
+		},
+	}
+
+	engine, err := counttoken.NewEngine(store, nil)
+	require.NoError(t, err)
+	handler, err := NewCountTokenRulesHandler(store, engine, nil)
+	require.NoError(t, err)
+
+	t.Run("POST accepts all 10 supported built-in providers", func(t *testing.T) {
+		supported := []string{
+			"anthropic", "bedrock", "bedrock_mantle", "cohere", "deepseek",
+			"gemini", "openai", "sgl", "vertex", "vllm",
+		}
+		for _, provider := range supported {
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetBodyString(`{"name":"rule-` + provider + `","cel_expression":"true","target_provider":` + mustJSON(provider) + `}`)
+			handler.createCountTokenRule(ctx)
+			assert.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "provider=%s body=%s", provider, string(ctx.Response.Body()))
+		}
+	})
+
+	t.Run("POST rejects unsupported standard providers with 400", func(t *testing.T) {
+		unsupported := []string{"antigravity", "groq", "azure", "openrouter", "mistral", "fireworks"}
+		for _, provider := range unsupported {
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetBodyString(`{"name":"bad-` + provider + `","cel_expression":"true","target_provider":` + mustJSON(provider) + `}`)
+			handler.createCountTokenRule(ctx)
+			assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode(), "provider=%s", provider)
+			assert.Contains(t, string(ctx.Response.Body()), "does not support count_tokens")
+		}
+	})
+
+	t.Run("POST validates custom providers and standard custom overrides", func(t *testing.T) {
+		for _, validCustom := range []string{"custom-openai-nil", "custom-bedrock-allowed"} {
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetBodyString(`{"name":"valid-` + validCustom + `","cel_expression":"true","target_provider":` + mustJSON(validCustom) + `}`)
+			handler.createCountTokenRule(ctx)
+			assert.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode(), "custom=%s body=%s", validCustom, string(ctx.Response.Body()))
+		}
+
+		for _, invalidCustom := range []string{"custom-openai-denied", "custom-antigravity", "unconfigured-custom"} {
+			ctx := &fasthttp.RequestCtx{}
+			ctx.Request.SetBodyString(`{"name":"invalid-` + invalidCustom + `","cel_expression":"true","target_provider":` + mustJSON(invalidCustom) + `}`)
+			handler.createCountTokenRule(ctx)
+			assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode(), "custom=%s", invalidCustom)
+			assert.Contains(t, string(ctx.Response.Body()), "count_tokens")
+		}
+
+		// Standard provider carrying a custom override restricting count_tokens
+		store.mu.Lock()
+		store.providers[schemas.OpenAI] = &configstoreTables.TableProvider{
+			Name: string(schemas.OpenAI),
+			CustomProviderConfig: &schemas.CustomProviderConfig{
+				BaseProviderType: schemas.OpenAI,
+				AllowedRequests:  &schemas.AllowedRequests{ChatCompletion: true, CountTokens: false},
+			},
+		}
+		store.mu.Unlock()
+		defer func() {
+			store.mu.Lock()
+			delete(store.providers, schemas.OpenAI)
+			store.mu.Unlock()
+		}()
+
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"name":"openai-overridden","cel_expression":"true","target_provider":"openai"}`)
+		handler.createCountTokenRule(ctx)
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode())
+		assert.Contains(t, string(ctx.Response.Body()), "does not support count_tokens")
+	})
+
+	t.Run("POST returns 500 on unexpected configstore error", func(t *testing.T) {
+		store.mu.Lock()
+		store.getProviderErr = errors.New("db connection lost")
+		store.mu.Unlock()
+		defer func() {
+			store.mu.Lock()
+			store.getProviderErr = nil
+			store.mu.Unlock()
+		}()
+
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"name":"db-err-rule","cel_expression":"true","target_provider":"openai"}`)
+		handler.createCountTokenRule(ctx)
+		assert.Equal(t, fasthttp.StatusInternalServerError, ctx.Response.StatusCode())
+	})
+
+	t.Run("PUT validates target_provider when provided and allows partial updates on legacy unsupported rules", func(t *testing.T) {
+		enabled := true
+		legacyID := "legacy-antigravity-rule"
+		store.mu.Lock()
+		store.rules[legacyID] = &configstoreTables.TableCountTokenRule{
+			ID:             legacyID,
+			Name:           "Legacy Antigravity",
+			Enabled:        &enabled,
+			Priority:       0,
+			CelExpression:  "true",
+			TargetProvider: "antigravity",
+		}
+		store.mu.Unlock()
+
+		// Partial PUT omitting target_provider succeeds
+		toggleCtx := &fasthttp.RequestCtx{}
+		toggleCtx.SetUserValue("rule_id", legacyID)
+		toggleCtx.Request.SetBodyString(`{"enabled":false}`)
+		handler.updateCountTokenRule(toggleCtx)
+		assert.Equal(t, fasthttp.StatusOK, toggleCtx.Response.StatusCode())
+
+		// PUT supplying unsupported target_provider fails with 400
+		badUpdateCtx := &fasthttp.RequestCtx{}
+		badUpdateCtx.SetUserValue("rule_id", legacyID)
+		badUpdateCtx.Request.SetBodyString(`{"target_provider":"groq"}`)
+		handler.updateCountTokenRule(badUpdateCtx)
+		assert.Equal(t, fasthttp.StatusBadRequest, badUpdateCtx.Response.StatusCode())
+
+		// PUT supplying ineligible custom target_provider fails with 400
+		badCustomCtx := &fasthttp.RequestCtx{}
+		badCustomCtx.SetUserValue("rule_id", legacyID)
+		badCustomCtx.Request.SetBodyString(`{"target_provider":"custom-openai-denied"}`)
+		handler.updateCountTokenRule(badCustomCtx)
+		assert.Equal(t, fasthttp.StatusBadRequest, badCustomCtx.Response.StatusCode())
+
+		// PUT supplying supported built-in or eligible custom provider succeeds
+		goodUpdateCtx := &fasthttp.RequestCtx{}
+		goodUpdateCtx.SetUserValue("rule_id", legacyID)
+		goodUpdateCtx.Request.SetBodyString(`{"target_provider":"custom-bedrock-allowed"}`)
+		handler.updateCountTokenRule(goodUpdateCtx)
+		assert.Equal(t, fasthttp.StatusOK, goodUpdateCtx.Response.StatusCode())
+	})
 }
