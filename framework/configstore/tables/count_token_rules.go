@@ -15,7 +15,7 @@ type TableCountTokenRule struct {
 	ConfigHash     string         `gorm:"type:varchar(255)" json:"config_hash,omitempty"`
 	Name           string         `gorm:"type:varchar(255);not null;uniqueIndex:idx_count_token_rule_name" json:"name"`
 	Description    string         `gorm:"type:text" json:"description,omitempty"`
-	Enabled        *bool          `gorm:"not null;default:true" json:"enabled,omitempty"` // nil = true
+	Enabled        *bool          `gorm:"not null;default:true" json:"enabled,omitempty"`    // nil = true
 	Priority       int            `gorm:"type:int;not null;default:0;index" json:"priority"` // Lower = evaluated first
 	CelExpression  string         `gorm:"type:text;not null" json:"cel_expression"`
 	Query          *string        `gorm:"type:text" json:"-"`

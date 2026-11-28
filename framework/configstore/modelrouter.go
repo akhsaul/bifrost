@@ -265,12 +265,12 @@ func modelRouterFromTable(row *tables.TableModelRouter) (*ModelRouter, error) {
 	cfg.ConfigHashes = decodeModelRouterHashes(row.ConfigHashesJSON)
 	if row.SemanticProvider != nil {
 		cfg.Semantic = &ComplexitySemanticConfig{
-			Provider:            schemas.ModelProvider(*row.SemanticProvider),
-			EmbeddingModel:      valueOrZero(row.SemanticEmbeddingModel),
-			Timeout:             time.Duration(valueOrZero(row.SemanticTimeoutNS)),
-			MinSimilarity:       valueOrZero(row.SemanticMinSimilarity),
-			MessageHistoryCount: valueOrZero(row.SemanticMessageHistoryCount),
-			CountTowardBudgets:  valueOrZero(row.SemanticCountTowardBudgets),
+			Provider:                   schemas.ModelProvider(*row.SemanticProvider),
+			EmbeddingModel:             valueOrZero(row.SemanticEmbeddingModel),
+			Timeout:                    time.Duration(valueOrZero(row.SemanticTimeoutNS)),
+			MinSimilarity:              valueOrZero(row.SemanticMinSimilarity),
+			MessageHistoryCount:        valueOrZero(row.SemanticMessageHistoryCount),
+			CountTowardBudgets:         valueOrZero(row.SemanticCountTowardBudgets),
 			VectorStore:                valueOrZero(row.SemanticVectorStore),
 			WarmupMaxRequestsPerMinute: valueOrZero(row.SemanticWarmupMaxRequestsPerMinute),
 			Fallback:                   valueOrZero(row.SemanticFallback),

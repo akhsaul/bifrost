@@ -2067,6 +2067,7 @@ func MarshalVertexAWSWorkloadIdentityJSON(cfg *schemas.VertexAWSWorkloadIdentity
 	s := string(data)
 	return &s, nil
 }
+
 // anthropicWorkloadIdentityRecord is the storage form of anthropic_key_config.workload_identity,
 // reduced to reference-preserving strings the same way as vertexAWSWorkloadIdentityRecord.
 type anthropicWorkloadIdentityRecord struct {

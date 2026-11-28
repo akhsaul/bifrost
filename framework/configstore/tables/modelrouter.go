@@ -34,12 +34,12 @@ type TableModelRouter struct {
 	MediumPhrasesJSON  string `gorm:"column:medium_phrases_json;type:text" json:"-"`  // JSON []string
 	ComplexPhrasesJSON string `gorm:"column:complex_phrases_json;type:text" json:"-"` // JSON []string
 
-	SemanticProvider            *string  `gorm:"type:varchar(255)" json:"-"` // anchor: NULL means no semantic block
-	SemanticEmbeddingModel      *string  `gorm:"type:varchar(255)" json:"-"`
-	SemanticTimeoutNS           *int64   `gorm:"column:semantic_timeout_ns" json:"-"`
-	SemanticMinSimilarity       *float64 `json:"-"`
-	SemanticMessageHistoryCount *int     `json:"-"`
-	SemanticCountTowardBudgets  *bool    `json:"-"`
+	SemanticProvider                   *string  `gorm:"type:varchar(255)" json:"-"` // anchor: NULL means no semantic block
+	SemanticEmbeddingModel             *string  `gorm:"type:varchar(255)" json:"-"`
+	SemanticTimeoutNS                  *int64   `gorm:"column:semantic_timeout_ns" json:"-"`
+	SemanticMinSimilarity              *float64 `json:"-"`
+	SemanticMessageHistoryCount        *int     `json:"-"`
+	SemanticCountTowardBudgets         *bool    `json:"-"`
 	SemanticVectorStore                *string  `gorm:"type:varchar(50)" json:"-"`
 	SemanticWarmupMaxRequestsPerMinute *int     `json:"-"`
 	SemanticFallback                   *string  `gorm:"type:varchar(20)" json:"-"`
