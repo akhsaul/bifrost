@@ -7078,11 +7078,6 @@
           "minimum": 0,
           "maximum": 300000,
           "description": "Time-to-first-token deadline in milliseconds for streaming requests (0 or omitted disables it)."
-        },
-        "reasoning_effort": {
-          "type": "string",
-          "enum": ["", "low", "medium", "high", "xhigh"],
-          "description": "Optional reasoning effort override for this target."
         }
       },
       "required": ["weight"],
@@ -7184,10 +7179,6 @@
         "target_model": {
           "type": "string",
           "description": "Legacy scalar target model identifier (deprecated; prefer targets[])"
-        },
-        "target_reasoning_effort": {
-          "type": "string",
-          "description": "Legacy scalar target reasoning effort level (deprecated; prefer targets[])"
         },
         "target_key_id": {
           "type": "string",

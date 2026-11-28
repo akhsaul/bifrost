@@ -26,7 +26,6 @@ import { useCreateProxyRuleMutation, useGetProxyRulesQuery, useUpdateProxyRuleMu
 import {
 	CreateProxyRuleRequest,
 	DEFAULT_PROXY_TARGET,
-	PROXY_REASONING_EFFORTS,
 	ProxyRule,
 	ProxyRuleFormData,
 	ProxyTarget,
@@ -393,7 +392,6 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 					key_id: t.key_id || undefined,
 					weight: t.weight,
 					ttft_timeout_ms: targetTTFT,
-					reasoning_effort: t.reasoning_effort || undefined,
 				};
 			}
 			return {
@@ -403,7 +401,6 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 				weight: currentStrategy === "priority" ? 1 : t.weight,
 				priority: currentStrategy === "priority" ? t.priority : undefined,
 				ttft_timeout_ms: targetTTFT,
-				reasoning_effort: t.reasoning_effort || undefined,
 			};
 		});
 
@@ -941,30 +938,12 @@ function ProxyTargetRow({
 				</div>
 			)}
 
-			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-				<div className="space-y-1.5">
-					<Label className="text-xs">Reasoning Effort</Label>
-					<Select value={target.reasoning_effort || "auto"} onValueChange={(v) => onUpdate(index, "reasoning_effort", v === "auto" ? "" : v)}>
-						<SelectTrigger className="h-9 text-xs">
-							<SelectValue placeholder="Automatic / Client Default" />
-						</SelectTrigger>
-						<SelectContent>
-							{PROXY_REASONING_EFFORTS.map((opt) => (
-								<SelectItem key={opt.value || "auto"} value={opt.value || "auto"}>
-									{opt.label}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-				</div>
-
-				<ProviderKeySelect
-					provider={target.provider}
-					keyId={target.key_id}
-					allKeys={allKeys}
-					onChange={(keyId) => onUpdate(index, "key_id", keyId)}
-				/>
-			</div>
+			<ProviderKeySelect
+				provider={target.provider}
+				keyId={target.key_id}
+				allKeys={allKeys}
+				onChange={(keyId) => onUpdate(index, "key_id", keyId)}
+			/>
 		</div>
 	);
 }

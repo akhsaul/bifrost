@@ -2712,13 +2712,12 @@ func TestEvaluateRules_NilGovernanceStoreAndProxyRuleFields(t *testing.T) {
 				},
 			}),
 			RuleFromProxyRule(&configstoreTables.TableProxyRule{
-				ID:                    "p-match",
-				Name:                  "Subagent Rule",
-				Priority:              1,
-				Enabled:               bifrost.Ptr(true),
-				CelExpression:         `agent == "subagent" && body["request"]["generationConfig"]["thinkingLevel"] == "low"`,
-				TargetProvider:        bifrost.Ptr("openai"),
-				TargetReasoningEffort: bifrost.Ptr("low"),
+				ID:             "p-match",
+				Name:           "Subagent Rule",
+				Priority:       1,
+				Enabled:        bifrost.Ptr(true),
+				CelExpression:  `agent == "subagent" && body["request"]["generationConfig"]["thinkingLevel"] == "low"`,
+				TargetProvider: bifrost.Ptr("openai"),
 			}),
 		},
 		programs: map[string]cel.Program{
@@ -2754,7 +2753,6 @@ func TestEvaluateRules_NilGovernanceStoreAndProxyRuleFields(t *testing.T) {
 	assert.Equal(t, "openai", decision.Provider)
 	assert.Equal(t, "gemini-3-flash", decision.Model)
 	assert.False(t, decision.ModelOverridden)
-	assert.Equal(t, "low", decision.ReasoningEffort)
 	assert.Zero(t, sysPromptCalls, "short-circuited false && system_prompt must not invoke ComputeSystemPrompt")
 	assert.Nil(t, ctx.Value(schemas.BifrostContextKeyGovernanceRoutingRuleID), "proxy evaluation must not stamp routing rule ID")
 

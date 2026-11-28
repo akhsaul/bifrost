@@ -117,7 +117,6 @@ func TestProxyHandler_CRUD(t *testing.T) {
 			"cel_expression": "system_prompt.contains(\"Research subagent\")",
 			"target_provider": "zed",
 			"target_model": "gpt-5-nano",
-			"target_reasoning_effort": "low",
 			"priority": 1
 		}`
 		ctx := &fasthttp.RequestCtx{}
@@ -134,7 +133,6 @@ func TestProxyHandler_CRUD(t *testing.T) {
 		require.NotNil(t, created.TargetProvider)
 		assert.Equal(t, "zed", *created.TargetProvider)
 		assert.Equal(t, "gpt-5-nano", *created.TargetModel)
-		assert.Equal(t, "low", *created.TargetReasoningEffort)
 		require.Len(t, created.Targets, 1)
 		assert.Equal(t, 1, created.Priority)
 		assert.True(t, created.EnabledValue())
@@ -286,10 +284,10 @@ func TestProxyHandler_MultiTargetsValidationConflictAndReload(t *testing.T) {
 		"scope": "virtual_key",
 		"scope_id": "vk-1",
 		"chain_rule": true,
-		"cel_expression": "body[\"model\"] == \"gemini-3-flash\"",
+		"cel_expression": "body[\"model\"] == \"gemini-3-flash\" && effort == \"high\"",
 		"targets": [
-			{"provider": "antigravity", "weight": 0.7, "ttft_timeout_ms": 2000, "reasoning_effort": "HIGH"},
-			{"provider": "zed", "model": "gpt-5-nano", "weight": 0.3, "reasoning_effort": "low"}
+			{"provider": "antigravity", "weight": 0.7, "ttft_timeout_ms": 2000},
+			{"provider": "zed", "model": "gpt-5-nano", "weight": 0.3}
 		],
 		"fallbacks": ["anthropic/claude-sonnet-4"]
 	}`
@@ -302,7 +300,7 @@ func TestProxyHandler_MultiTargetsValidationConflictAndReload(t *testing.T) {
 	require.NoError(t, sonic.Unmarshal(ctx.Response.Body(), &created))
 	assert.Nil(t, created.TargetProvider)
 	assert.Len(t, created.Targets, 2)
-	assert.Equal(t, "high", *created.Targets[0].ReasoningEffort)
+	assert.NotContains(t, string(ctx.Response.Body()), "reasoning_effort")
 	assert.True(t, created.ChainRule)
 	assert.Equal(t, "virtual_key", created.Scope)
 	assert.Equal(t, bifrost.Ptr("vk-1"), created.ScopeID)
@@ -321,9 +319,23 @@ func TestProxyHandler_MultiTargetsValidationConflictAndReload(t *testing.T) {
 	handler.updateProxyRule(mixCtx)
 	assert.Equal(t, fasthttp.StatusBadRequest, mixCtx.Response.StatusCode())
 
-	// 4. Reject invalid reasoning_effort
+	// 4. Reject reasoning_effort on proxy rule targets (create and update) and legacy target_reasoning_effort
 	effCtx := &fasthttp.RequestCtx{}
-	effCtx.Request.SetBody([]byte(`{"name":"Bad Effort","cel_expression":"true","targets":[{"provider":"zed","weight":1.0,"reasoning_effort":"ultra"}]}`))
+	effCtx.Request.SetBody([]byte(`{"name":"Disallowed Target Effort","cel_expression":"true","targets":[{"provider":"zed","weight":1.0,"reasoning_effort":"low"}]}`))
 	handler.createProxyRule(effCtx)
 	assert.Equal(t, fasthttp.StatusBadRequest, effCtx.Response.StatusCode())
+	assert.Contains(t, string(effCtx.Response.Body()), "reasoning_effort is not allowed")
+
+	legacyEffCtx := &fasthttp.RequestCtx{}
+	legacyEffCtx.Request.SetBody([]byte(`{"name":"Disallowed Legacy Effort","cel_expression":"true","target_provider":"zed","target_reasoning_effort":"low"}`))
+	handler.createProxyRule(legacyEffCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, legacyEffCtx.Response.StatusCode())
+	assert.Contains(t, string(legacyEffCtx.Response.Body()), "target_reasoning_effort is not allowed")
+
+	updEffCtx := &fasthttp.RequestCtx{}
+	updEffCtx.SetUserValue("rule_id", created.ID)
+	updEffCtx.Request.SetBody([]byte(`{"targets":[{"provider":"zed","weight":1.0,"reasoning_effort":"high"}]}`))
+	handler.updateProxyRule(updEffCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, updEffCtx.Response.StatusCode())
+	assert.Contains(t, string(updEffCtx.Response.Body()), "reasoning_effort is not allowed")
 }

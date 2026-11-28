@@ -6,16 +6,6 @@
 import { RuleGroupType } from "react-querybuilder";
 import { RoutingFallbackFormData, RoutingFallbackWire, RoutingStrategy, TargetModelItem } from "./routingRules";
 
-export type ProxyReasoningEffort = "" | "low" | "medium" | "high" | "xhigh";
-
-export const PROXY_REASONING_EFFORTS: Array<{ value: ProxyReasoningEffort; label: string }> = [
-	{ value: "", label: "Automatic / Client Default" },
-	{ value: "low", label: "Low" },
-	{ value: "medium", label: "Medium" },
-	{ value: "high", label: "High" },
-	{ value: "xhigh", label: "X-High" },
-];
-
 export interface ProxyTarget {
 	id?: string;
 	provider?: string;
@@ -25,7 +15,6 @@ export interface ProxyTarget {
 	weight: number;
 	priority?: number;
 	ttft_timeout_ms?: number | null;
-	reasoning_effort?: string;
 }
 
 export interface ProxyTargetFormData {
@@ -36,7 +25,6 @@ export interface ProxyTargetFormData {
 	weight: number;
 	priority?: number;
 	ttft_timeout_ms?: number;
-	reasoning_effort: string;
 }
 
 export interface ProxyRule {
@@ -57,7 +45,6 @@ export interface ProxyRule {
 	// Legacy scalar fields retained for backwards compatibility
 	target_provider?: string;
 	target_model?: string;
-	target_reasoning_effort?: string;
 	target_key_id?: string;
 
 	created_at: string;
@@ -86,7 +73,6 @@ export interface CreateProxyRuleRequest {
 	// Legacy scalar fields
 	target_provider?: string;
 	target_model?: string;
-	target_reasoning_effort?: string;
 	target_key_id?: string;
 }
 
@@ -107,7 +93,6 @@ export interface UpdateProxyRuleRequest {
 	// Legacy scalar fields
 	target_provider?: string;
 	target_model?: string;
-	target_reasoning_effort?: string;
 	target_key_id?: string;
 }
 
@@ -131,5 +116,4 @@ export const DEFAULT_PROXY_TARGET: ProxyTargetFormData = {
 	key_id: "",
 	weight: 1,
 	priority: 1,
-	reasoning_effort: "",
 };

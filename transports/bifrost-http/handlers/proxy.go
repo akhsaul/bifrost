@@ -106,18 +106,11 @@ type UpdateProxyRuleRequest struct {
 	TargetKeyID           *string `json:"target_key_id,omitempty"`
 }
 
-func validateProxyReasoningEffort(effort *string) error {
-	if effort == nil {
-		return nil
+func rejectDisallowedTargetReasoningEffort(effort *string) error {
+	if effort != nil {
+		return fmt.Errorf("reasoning_effort is not allowed on proxy rule targets")
 	}
-	v := strings.ToLower(strings.TrimSpace(*effort))
-	switch v {
-	case "", "low", "medium", "high", "xhigh":
-		*effort = v
-		return nil
-	default:
-		return fmt.Errorf("invalid reasoning_effort %q: must be one of low, medium, high, xhigh", *effort)
-	}
+	return nil
 }
 
 func buildAndValidateProxyTargets(targets []ProxyTarget, strategy string) ([]configstoreTables.TableProxyTarget, error) {
@@ -127,7 +120,7 @@ func buildAndValidateProxyTargets(targets []ProxyTarget, strategy string) ([]con
 
 	rawTables := make([]configstoreTables.TableProxyTarget, 0, len(targets))
 	for _, t := range targets {
-		if err := validateProxyReasoningEffort(t.ReasoningEffort); err != nil {
+		if err := rejectDisallowedTargetReasoningEffort(t.ReasoningEffort); err != nil {
 			return nil, err
 		}
 		var models []configstoreTables.TableRoutingTargetModel
@@ -141,14 +134,13 @@ func buildAndValidateProxyTargets(targets []ProxyTarget, strategy string) ([]con
 			}
 		}
 		rawTables = append(rawTables, configstoreTables.TableProxyTarget{
-			Provider:        t.Provider,
-			Model:           t.Model,
-			Models:          models,
-			KeyID:           t.KeyID,
-			Weight:          t.Weight,
-			Priority:        t.Priority,
-			TTFTTimeoutMs:   t.TTFTTimeoutMs,
-			ReasoningEffort: t.ReasoningEffort,
+			Provider:      t.Provider,
+			Model:         t.Model,
+			Models:        models,
+			KeyID:         t.KeyID,
+			Weight:        t.Weight,
+			Priority:      t.Priority,
+			TTFTTimeoutMs: t.TTFTTimeoutMs,
 		})
 	}
 
@@ -159,9 +151,6 @@ func buildAndValidateProxyTargets(targets []ProxyTarget, strategy string) ([]con
 
 	routingTargets := make([]RoutingTarget, 0, len(normalized))
 	for i := range normalized {
-		if err := validateProxyReasoningEffort(normalized[i].ReasoningEffort); err != nil {
-			return nil, err
-		}
 		if err := validateRoutingTTFTTimeout(normalized[i].TTFTTimeoutMs); err != nil {
 			return nil, err
 		}
@@ -249,7 +238,11 @@ func (h *ProxyHandler) createProxyRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	hasLegacyScalar := strings.TrimSpace(req.TargetProvider) != "" || req.TargetModel != nil || req.TargetReasoningEffort != nil || req.TargetKeyID != nil
+	if req.TargetReasoningEffort != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "target_reasoning_effort is not allowed on proxy rule targets")
+		return
+	}
+	hasLegacyScalar := strings.TrimSpace(req.TargetProvider) != "" || req.TargetModel != nil || req.TargetKeyID != nil
 	if len(req.Targets) > 0 && hasLegacyScalar {
 		SendError(ctx, fasthttp.StatusBadRequest, "cannot mix targets with legacy target_provider fields")
 		return
@@ -302,7 +295,6 @@ func (h *ProxyHandler) createProxyRule(ctx *fasthttp.RequestCtx) {
 					KeyID:    req.TargetKeyID,
 					Weight:   1.0,
 				},
-				ReasoningEffort: req.TargetReasoningEffort,
 			},
 		}
 	}
@@ -351,7 +343,6 @@ func (h *ProxyHandler) createProxyRule(ctx *fasthttp.RequestCtx) {
 		tp := strings.TrimSpace(req.TargetProvider)
 		rule.TargetProvider = &tp
 		rule.TargetModel = req.TargetModel
-		rule.TargetReasoningEffort = req.TargetReasoningEffort
 		rule.TargetKeyID = req.TargetKeyID
 	}
 
@@ -399,7 +390,11 @@ func (h *ProxyHandler) updateProxyRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	hasLegacyScalar := req.TargetProvider != nil || req.TargetModel != nil || req.TargetReasoningEffort != nil || req.TargetKeyID != nil
+	if req.TargetReasoningEffort != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "target_reasoning_effort is not allowed on proxy rule targets")
+		return
+	}
+	hasLegacyScalar := req.TargetProvider != nil || req.TargetModel != nil || req.TargetKeyID != nil
 	if req.Targets != nil && hasLegacyScalar {
 		SendError(ctx, fasthttp.StatusBadRequest, "cannot mix targets with legacy target_provider fields")
 		return
@@ -500,7 +495,6 @@ func (h *ProxyHandler) updateProxyRule(ctx *fasthttp.RequestCtx) {
 		// Clear legacy scalar columns once targets[] is explicitly supplied.
 		existing.TargetProvider = nil
 		existing.TargetModel = nil
-		existing.TargetReasoningEffort = nil
 		existing.TargetKeyID = nil
 	} else if hasLegacyScalar {
 		if req.TargetProvider != nil && strings.TrimSpace(*req.TargetProvider) != "" {
@@ -510,24 +504,16 @@ func (h *ProxyHandler) updateProxyRule(ctx *fasthttp.RequestCtx) {
 		if req.TargetModel != nil {
 			existing.TargetModel = req.TargetModel
 		}
-		if req.TargetReasoningEffort != nil {
-			if err := validateProxyReasoningEffort(req.TargetReasoningEffort); err != nil {
-				SendError(ctx, fasthttp.StatusBadRequest, err.Error())
-				return
-			}
-			existing.TargetReasoningEffort = req.TargetReasoningEffort
-		}
 		if req.TargetKeyID != nil {
 			existing.TargetKeyID = req.TargetKeyID
 		}
 		// Keep legacy Targets[0] in sync with updated legacy scalar fields.
 		existing.Targets = []configstoreTables.TableProxyTarget{
 			{
-				Provider:        existing.TargetProvider,
-				Model:           existing.TargetModel,
-				KeyID:           existing.TargetKeyID,
-				ReasoningEffort: existing.TargetReasoningEffort,
-				Weight:          1.0,
+				Provider: existing.TargetProvider,
+				Model:    existing.TargetModel,
+				KeyID:    existing.TargetKeyID,
+				Weight:   1.0,
 			},
 		}
 	} else if req.Strategy != nil && len(existing.Targets) > 0 {

@@ -39,6 +39,8 @@ func setupRDBTestStore(t *testing.T) *RDBConfigStore {
 		&tables.TableModelConfig{},
 		&tables.TableRoutingRule{},
 		&tables.TableRoutingTarget{},
+		&tables.TableProxyRule{},
+		&tables.TableProxyTarget{},
 		&tables.TablePricingOverride{},
 		&tables.TableDatasheetOverride{},
 		&tables.TableVirtualKey{},

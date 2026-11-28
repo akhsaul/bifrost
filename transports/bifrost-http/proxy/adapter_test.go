@@ -39,15 +39,14 @@ func TestToBifrostResponsesRequest_ShortPrompt(t *testing.T) {
 
 	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
 
-	bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano", "low")
+	bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano")
 	require.NoError(t, err)
 	require.NotNil(t, bifrostReq)
 
 	assert.Equal(t, schemas.Zed, bifrostReq.Provider)
 	assert.Equal(t, "gpt-5-nano", bifrostReq.Model)
 	require.NotNil(t, bifrostReq.Params)
-	require.NotNil(t, bifrostReq.Params.Reasoning)
-	assert.Equal(t, "low", *bifrostReq.Params.Reasoning.Effort)
+	assert.Nil(t, bifrostReq.Params.Reasoning)
 	assert.Equal(t, 16, *bifrostReq.Params.MaxOutputTokens)
 
 	// Check messages: system prompt + user message
@@ -135,8 +134,8 @@ func TestToBifrostResponsesRequest_ThinkingConfigConversion(t *testing.T) {
 			}`)
 
 			ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
-			// Passing empty targetReasoningEffort to verify automatic conversion from thinkingConfig
-			bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano", "")
+			// Verify automatic conversion from thinkingConfig
+			bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.Zed, "gpt-5-nano")
 			require.NoError(t, err)
 			require.NotNil(t, bifrostReq)
 			require.NotNil(t, bifrostReq.Params)
@@ -184,7 +183,6 @@ func TestToBifrostResponsesRequestWithMetadata_CatalogEffortNormalization(t *tes
 		rawPayload,
 		schemas.OpencodeZenFree,
 		"deepseek-v4.1-flash-free",
-		"",
 	)
 	require.NoError(t, err)
 	require.NotNil(t, bifrostReq)
@@ -208,7 +206,7 @@ func TestToBifrostResponsesRequestWithMetadata_InnerRequestModelFallback(t *test
 	}`)
 
 	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
-	bifrostReq, meta, err := ToBifrostResponsesRequestWithMetadata(ctx, rawPayload, schemas.Antigravity, "", "")
+	bifrostReq, meta, err := ToBifrostResponsesRequestWithMetadata(ctx, rawPayload, schemas.Antigravity, "")
 	require.NoError(t, err)
 	require.NotNil(t, bifrostReq)
 	require.NotNil(t, meta)

@@ -53,6 +53,7 @@ describe("proxy CEL fields and utilities", () => {
 		};
 		const targets = resolveProxyRuleTargets(legacyRule);
 		expect(targets).toHaveLength(1);
+		expect("reasoning_effort" in targets[0]).toBe(false);
 		expect(formatProxyTargetLabel(targets[0])).toContain("gpt-5-nano");
 		expect(matchesProxyRuleSearch(legacyRule, "gpt-5")).toBe(true);
 		expect(matchesProxyRuleSearch(legacyRule, "nonexistent")).toBe(false);

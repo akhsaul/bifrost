@@ -25,7 +25,6 @@ type ProxyDecision struct {
 	TargetProvider        schemas.ModelProvider               `json:"target_provider"`
 	TargetModel           string                              `json:"target_model"`
 	TargetModelOverridden bool                                `json:"target_model_overridden"`
-	TargetReasoningEffort string                              `json:"target_reasoning_effort"`
 	TargetKeyID           string                              `json:"target_key_id"`
 	Fallbacks             []configstoreTables.RoutingFallback `json:"fallbacks,omitempty"`
 	TTFTTimeout           time.Duration                       `json:"ttft_timeout,omitempty"`

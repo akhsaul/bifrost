@@ -10,13 +10,12 @@ export function resolveProxyRuleTargets(rule: ProxyRule): ProxyTarget[] {
 	if (rule.targets && rule.targets.length > 0) {
 		return rule.targets;
 	}
-	if (rule.target_provider || rule.target_model || rule.target_key_id || rule.target_reasoning_effort) {
+	if (rule.target_provider || rule.target_model || rule.target_key_id) {
 		return [
 			{
 				provider: rule.target_provider || undefined,
 				model: rule.target_model || undefined,
 				key_id: rule.target_key_id || undefined,
-				reasoning_effort: rule.target_reasoning_effort || undefined,
 				weight: 1.0,
 				priority: 1,
 			},
@@ -42,7 +41,6 @@ export function toProxyTargetFormData(rule?: ProxyRule | null): ProxyTargetFormD
 		weight: t.weight ?? 1.0,
 		priority: t.priority ?? index + 1,
 		ttft_timeout_ms: t.ttft_timeout_ms ?? undefined,
-		reasoning_effort: t.reasoning_effort || "",
 	}));
 }
 
@@ -72,7 +70,6 @@ export function matchesProxyRuleSearch(rule: ProxyRule, searchQuery: string): bo
 	return resolveProxyRuleTargets(rule).some(
 		(t) =>
 			(t.provider && t.provider.toLowerCase().includes(q)) ||
-			(t.model && t.model.toLowerCase().includes(q)) ||
-			(t.reasoning_effort && t.reasoning_effort.toLowerCase().includes(q)),
+			(t.model && t.model.toLowerCase().includes(q)),
 	);
 }

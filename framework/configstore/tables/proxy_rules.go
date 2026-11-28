@@ -22,7 +22,6 @@ type TableProxyTarget struct {
 	Weight          float64                   `gorm:"not null;default:1.0" json:"weight"`
 	Priority        *int                      `gorm:"type:int" json:"priority,omitempty"`
 	TTFTTimeoutMs   *int                      `gorm:"type:int" json:"ttft_timeout_ms,omitempty"`
-	ReasoningEffort *string                   `gorm:"type:varchar(50)" json:"reasoning_effort,omitempty"`
 }
 
 // TableName returns the table name for TableProxyTarget.
@@ -56,10 +55,9 @@ type TableProxyRule struct {
 	ChainRule       bool               `gorm:"not null;default:false" json:"chain_rule"`
 
 	// Legacy scalar columns retained nullable for migration and import compatibility only.
-	TargetProvider        *string `gorm:"type:varchar(100)" json:"target_provider,omitempty"`
-	TargetModel           *string `gorm:"type:varchar(255)" json:"target_model,omitempty"`
-	TargetReasoningEffort *string `gorm:"type:varchar(50)" json:"target_reasoning_effort,omitempty"`
-	TargetKeyID           *string `gorm:"type:varchar(255)" json:"target_key_id,omitempty"`
+	TargetProvider *string `gorm:"type:varchar(100)" json:"target_provider,omitempty"`
+	TargetModel    *string `gorm:"type:varchar(255)" json:"target_model,omitempty"`
+	TargetKeyID    *string `gorm:"type:varchar(255)" json:"target_key_id,omitempty"`
 
 	CreatedAt time.Time `gorm:"index;not null" json:"created_at"`
 	UpdatedAt time.Time `gorm:"index;not null" json:"updated_at"`
@@ -145,18 +143,17 @@ func NormalizeLegacyProxyRule(r *TableProxyRule) {
 	}
 	if len(r.Targets) == 0 && r.TargetProvider != nil && strings.TrimSpace(*r.TargetProvider) != "" {
 		r.Targets = []TableProxyTarget{{
-			RuleID:          r.ID,
-			Provider:        trimOptionalStringPtr(r.TargetProvider),
-			Model:           trimOptionalStringPtr(r.TargetModel),
-			KeyID:           trimOptionalStringPtr(r.TargetKeyID),
-			ReasoningEffort: trimOptionalStringPtr(r.TargetReasoningEffort),
-			Weight:          1.0,
+			RuleID:   r.ID,
+			Provider: trimOptionalStringPtr(r.TargetProvider),
+			Model:    trimOptionalStringPtr(r.TargetModel),
+			KeyID:    trimOptionalStringPtr(r.TargetKeyID),
+			Weight:   1.0,
 		}}
 	}
 }
 
 // NormalizeProxyTargetModels expands group_adaptive Models[] entries into concrete TableProxyTarget
-// rows with sequential priority ranks while preserving shared fields including ReasoningEffort.
+// rows with sequential priority ranks while preserving shared fields.
 func NormalizeProxyTargetModels(targets []TableProxyTarget) []TableProxyTarget {
 	result := make([]TableProxyTarget, 0, len(targets))
 	for _, t := range targets {
@@ -176,7 +173,6 @@ func NormalizeProxyTargetModels(targets []TableProxyTarget) []TableProxyTarget {
 					Weight:          t.Weight,
 					Priority:        &prio,
 					TTFTTimeoutMs:   t.TTFTTimeoutMs,
-					ReasoningEffort: t.ReasoningEffort,
 				})
 			}
 		} else if len(t.Models) == 1 {
@@ -197,7 +193,6 @@ func NormalizeProxyTargetModels(targets []TableProxyTarget) []TableProxyTarget {
 				Weight:          t.Weight,
 				Priority:        &prio,
 				TTFTTimeoutMs:   t.TTFTTimeoutMs,
-				ReasoningEffort: t.ReasoningEffort,
 			})
 		} else {
 			result = append(result, t)

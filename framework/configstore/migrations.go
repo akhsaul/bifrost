@@ -1415,15 +1415,15 @@ func migrationUpgradeProxyRulesParity(ctx context.Context, db *gorm.DB, logger s
 					}
 					needsRebuild := !hasStrategy || !hasScope || !hasChainRule || targetProviderNotNull || mg.HasIndex(&tables.TableProxyRule{}, "idx_proxy_rule_name")
 					if needsRebuild && len(existingCols) > 0 {
-						quotedCols := make([]string, 0, len(existingCols))
+						dumpCols := make([]string, 0, len(existingCols))
 						for _, colName := range existingCols {
-							quotedCols = append(quotedCols, quoteSQLiteIdentifier(colName))
+							dumpCols = append(dumpCols, quoteSQLiteIdentifier(colName))
 						}
-						colList := strings.Join(quotedCols, ", ")
+						dumpColList := strings.Join(dumpCols, ", ")
 						if err := tx.Exec(`DROP TABLE IF EXISTS "proxy_rules__dump"`).Error; err != nil {
 							return fmt.Errorf("failed to clean dump table: %w", err)
 						}
-						if err := tx.Exec(fmt.Sprintf(`CREATE TABLE "proxy_rules__dump" AS SELECT %s FROM "proxy_rules"`, colList)).Error; err != nil {
+						if err := tx.Exec(fmt.Sprintf(`CREATE TABLE "proxy_rules__dump" AS SELECT %s FROM "proxy_rules"`, dumpColList)).Error; err != nil {
 							return fmt.Errorf("failed to dump proxy_rules: %w", err)
 						}
 						if err := tx.Exec(`DROP TABLE "proxy_rules"`).Error; err != nil {
@@ -1432,8 +1432,17 @@ func migrationUpgradeProxyRulesParity(ctx context.Context, db *gorm.DB, logger s
 						if err := mg.CreateTable(&tables.TableProxyRule{}); err != nil {
 							return fmt.Errorf("failed to recreate proxy_rules table: %w", err)
 						}
-						if err := tx.Exec(fmt.Sprintf(`INSERT INTO "proxy_rules" (%s) SELECT %s FROM "proxy_rules__dump"`, colList, colList)).Error; err != nil {
-							return fmt.Errorf("failed to restore proxy_rules rows: %w", err)
+						restoreCols := make([]string, 0, len(existingCols))
+						for _, colName := range existingCols {
+							if mg.HasColumn(&tables.TableProxyRule{}, colName) {
+								restoreCols = append(restoreCols, quoteSQLiteIdentifier(colName))
+							}
+						}
+						if len(restoreCols) > 0 {
+							restoreColList := strings.Join(restoreCols, ", ")
+							if err := tx.Exec(fmt.Sprintf(`INSERT INTO "proxy_rules" (%s) SELECT %s FROM "proxy_rules__dump"`, restoreColList, restoreColList)).Error; err != nil {
+								return fmt.Errorf("failed to restore proxy_rules rows: %w", err)
+							}
 						}
 						if err := tx.Exec(`DROP TABLE "proxy_rules__dump"`).Error; err != nil {
 							return fmt.Errorf("failed to drop proxy_rules dump table: %w", err)
@@ -1469,15 +1478,14 @@ func migrationUpgradeProxyRulesParity(ctx context.Context, db *gorm.DB, logger s
 				return fmt.Errorf("failed to backfill proxy_rules scope: %w", err)
 			}
 			type legacyProxyRow struct {
-				ID                    string
-				TargetProvider        *string
-				TargetModel           *string
-				TargetKeyID           *string
-				TargetReasoningEffort *string
+				ID             string
+				TargetProvider *string
+				TargetModel    *string
+				TargetKeyID    *string
 			}
 			var legacyRows []legacyProxyRow
 			if err := tx.Table("proxy_rules").
-				Select("id, target_provider, target_model, target_key_id, target_reasoning_effort").
+				Select("id, target_provider, target_model, target_key_id").
 				Scan(&legacyRows).Error; err != nil {
 				return fmt.Errorf("failed to scan proxy_rules for target backfill: %w", err)
 			}
@@ -1514,10 +1522,6 @@ func migrationUpgradeProxyRulesParity(ctx context.Context, db *gorm.DB, logger s
 				if row.TargetKeyID != nil && strings.TrimSpace(*row.TargetKeyID) != "" {
 					k := strings.TrimSpace(*row.TargetKeyID)
 					target.KeyID = &k
-				}
-				if row.TargetReasoningEffort != nil && strings.TrimSpace(*row.TargetReasoningEffort) != "" {
-					re := strings.TrimSpace(*row.TargetReasoningEffort)
-					target.ReasoningEffort = &re
 				}
 				if err := tx.Create(&target).Error; err != nil {
 					return fmt.Errorf("failed to backfill proxy_target for rule %s: %w", row.ID, err)

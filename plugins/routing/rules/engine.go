@@ -32,7 +32,6 @@ type ScopeLevel struct {
 type RuleTarget struct {
 	ID string
 	configstoreTables.TableRoutingTarget
-	ReasoningEffort string
 }
 
 // Rule is the normalized evaluation contract shared by routing rules and proxy rules.
@@ -91,10 +90,6 @@ func RuleFromProxyRule(r *configstoreTables.TableProxyRule) Rule {
 	expanded := configstoreTables.NormalizeProxyTargetModels(copied.Targets)
 	targets := make([]RuleTarget, len(expanded))
 	for i, t := range expanded {
-		re := ""
-		if t.ReasoningEffort != nil {
-			re = *t.ReasoningEffort
-		}
 		targets[i] = RuleTarget{
 			ID: t.ID,
 			TableRoutingTarget: configstoreTables.TableRoutingTarget{
@@ -106,7 +101,6 @@ func RuleFromProxyRule(r *configstoreTables.TableProxyRule) Rule {
 				Priority:      t.Priority,
 				TTFTTimeoutMs: t.TTFTTimeoutMs,
 			},
-			ReasoningEffort: re,
 		}
 	}
 	return Rule{
@@ -159,12 +153,11 @@ func (s *routingRuleSource) GetProgram(ctx context.Context, rule Rule) (cel.Prog
 }
 
 // Decision is the output of routing/proxy rule evaluation.
-// Represents which provider/model/reasoning effort to route to and fallback chain.
+// Represents which provider/model to route to and fallback chain.
 type Decision struct {
 	Provider        string                              // Primary provider (e.g., "openai", "azure")
 	Model           string                              // Model to use (or empty to use original)
 	ModelOverridden bool                                // True when any matched target in the rule/chain specified a non-empty Model
-	ReasoningEffort string                              // Optional reasoning effort override from target
 	KeyID           string                              // Optional: pin a specific API key by UUID ("" = no pin)
 	Fallbacks       []configstoreTables.RoutingFallback // Fallback chain, each optionally pinning a provider key
 	TTFTTimeout     time.Duration                       // TTFT deadline for streaming attempts (0 = none); comes from the selected target
@@ -569,7 +562,6 @@ func (re *Engine) EvaluateRules(ctx *schemas.BifrostContext, routingCtx *Evaluat
 					Provider:        provider,
 					Model:           model,
 					ModelOverridden: modelOverridden,
-					ReasoningEffort: selectedTarget.ReasoningEffort,
 					KeyID:           keyID,
 					Fallbacks:       combinedFallbacks,
 					TTFTTimeout:     targetTTFTTimeout(selectedTarget.TableRoutingTarget),

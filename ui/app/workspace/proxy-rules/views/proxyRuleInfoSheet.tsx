@@ -263,11 +263,6 @@ export function ProxyRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigat
 															Weight {(target.weight ?? 1).toFixed(2)}
 														</Badge>
 													)}
-													{target.reasoning_effort && (
-														<Badge variant="outline" className="text-xs">
-															Effort: {target.reasoning_effort}
-														</Badge>
-													)}
 													{target.ttft_timeout_ms && target.ttft_timeout_ms > 0 && (
 														<Badge variant="outline" className="gap-1 text-xs">
 															<Clock className="h-3 w-3" />

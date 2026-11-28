@@ -28012,7 +28012,6 @@ func TestLoadConfig_ProxyRulesSyncAndPruning(t *testing.T) {
       {
         "provider": "antigravity",
         "weight": 1.0,
-        "reasoning_effort": "low",
         "models": [
           {"model": "gemini-3-flash", "priority": 1},
           {"model": "gemini-3-pro", "priority": 2}
@@ -28040,7 +28039,7 @@ func TestLoadConfig_ProxyRulesSyncAndPruning(t *testing.T) {
 		byID[r.ID] = r
 	}
 	require.Len(t, byID["proxy-r1"].Targets, 2)
-	assert.Equal(t, "low", *byID["proxy-r1"].Targets[0].ReasoningEffort)
+	assert.Equal(t, "gemini-3-flash", *byID["proxy-r1"].Targets[0].Model)
 	require.Len(t, byID["proxy-r2"].Targets, 1)
 	assert.Equal(t, "openai", *byID["proxy-r2"].Targets[0].Provider)
 	assert.Equal(t, "gpt-4o", *byID["proxy-r2"].Targets[0].Model)
@@ -28058,7 +28057,6 @@ func TestLoadConfig_ProxyRulesSyncAndPruning(t *testing.T) {
       {
         "provider": "antigravity",
         "weight": 1.0,
-        "reasoning_effort": "low",
         "models": [
           {"model": "gemini-3-flash", "priority": 1},
           {"model": "gemini-3-pro", "priority": 2}

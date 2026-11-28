@@ -80,7 +80,7 @@ func TestMigrationAddProxyRulesQueryColumn(t *testing.T) {
 	err = db.Select(
 		"id", "config_hash", "name", "description", "enabled", "priority",
 		"cel_expression", "query", "target_provider", "target_model",
-		"target_reasoning_effort", "target_key_id", "created_at", "updated_at",
+		"target_key_id", "created_at", "updated_at",
 	).Create(rule).Error
 	require.NoError(t, err, "Insert into proxy_rules with query column must succeed after migration")
 
@@ -89,7 +89,7 @@ func TestMigrationAddProxyRulesQueryColumn(t *testing.T) {
 	err = db.Select(
 		"id", "config_hash", "name", "description", "enabled", "priority",
 		"cel_expression", "query", "target_provider", "target_model",
-		"target_reasoning_effort", "target_key_id", "created_at", "updated_at",
+		"target_key_id", "created_at", "updated_at",
 	).First(&loaded, "id = ?", rule.ID).Error
 	require.NoError(t, err)
 	assert.Equal(t, "Test Proxy Rule", loaded.Name)
@@ -140,7 +140,6 @@ func TestMigrationUpgradeProxyRulesParityAndRDBPersistence(t *testing.T) {
 	require.Len(t, targets, 1)
 	assert.Equal(t, "openai", *targets[0].Provider)
 	assert.Equal(t, "gpt-5-nano", *targets[0].Model)
-	assert.Equal(t, "low", *targets[0].ReasoningEffort)
 	assert.Equal(t, "key-1", *targets[0].KeyID)
 	assert.Equal(t, 1.0, targets[0].Weight)
 
@@ -158,9 +157,8 @@ func TestMigrationUpgradeProxyRulesParityAndRDBPersistence(t *testing.T) {
 		ChainRule:       true,
 		Targets: tables.NormalizeProxyTargetModels([]tables.TableProxyTarget{
 			{
-				Provider:        bifrost.Ptr("antigravity"),
-				Weight:          1.0,
-				ReasoningEffort: bifrost.Ptr("medium"),
+				Provider: bifrost.Ptr("antigravity"),
+				Weight:   1.0,
 				Models: []tables.TableRoutingTargetModel{
 					{Model: "gemini-3-flash", Priority: 1},
 					{Model: "gemini-3-pro", Priority: 2},
@@ -173,7 +171,6 @@ func TestMigrationUpgradeProxyRulesParityAndRDBPersistence(t *testing.T) {
 	loaded, err := store.GetProxyRule(ctx, "multi-1")
 	require.NoError(t, err)
 	require.Len(t, loaded.Targets, 2)
-	assert.Equal(t, "medium", *loaded.Targets[0].ReasoningEffort)
 	assert.Len(t, loaded.ParsedFallbacks, 1)
 
 	// Verify caller transaction is honored cleanly in SQLite without deadlock and clears stale Fallbacks/Query.

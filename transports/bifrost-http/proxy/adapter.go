@@ -18,9 +18,8 @@ func ToBifrostResponsesRequest(
 	body []byte,
 	targetProvider schemas.ModelProvider,
 	targetModel string,
-	targetReasoningEffort string,
 ) (*schemas.BifrostResponsesRequest, error) {
-	req, _, err := ToBifrostResponsesRequestWithMetadata(ctx, body, targetProvider, targetModel, targetReasoningEffort)
+	req, _, err := ToBifrostResponsesRequestWithMetadata(ctx, body, targetProvider, targetModel)
 	return req, err
 }
 
@@ -32,7 +31,6 @@ func ToBifrostResponsesRequestWithMetadata(
 	body []byte,
 	targetProvider schemas.ModelProvider,
 	targetModel string,
-	targetReasoningEffort string,
 ) (*schemas.BifrostResponsesRequest, *ConversionMetadata, error) {
 	var envelope antigravity.AntigravityRequestEnvelope
 	if err := sonic.Unmarshal(body, &envelope); err != nil {
@@ -89,15 +87,6 @@ func ToBifrostResponsesRequestWithMetadata(
 
 	if bifrostReq.Params != nil && bifrostReq.Params.Reasoning != nil && bifrostReq.Params.Reasoning.Effort != nil {
 		meta.ClientEffort = *bifrostReq.Params.Reasoning.Effort
-	}
-
-	if targetReasoningEffort != "" {
-		if bifrostReq.Params == nil {
-			bifrostReq.Params = &schemas.ResponsesParameters{}
-		}
-		bifrostReq.Params.Reasoning = &schemas.ResponsesParametersReasoning{
-			Effort: schemas.Ptr(targetReasoningEffort),
-		}
 	}
 
 	if bifrostReq.Params != nil && bifrostReq.Params.Reasoning != nil && bifrostReq.Params.Reasoning.Effort != nil && *bifrostReq.Params.Reasoning.Effort != "" {
