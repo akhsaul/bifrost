@@ -33,6 +33,10 @@ func extractCallerAuthorization(safeHeaders map[string]string) string {
 	return ""
 }
 
+func isAntigravityInferencePassthroughPath(path string) bool {
+	return strings.Contains(path, "streamGenerateContent") || strings.Contains(path, "generateContent")
+}
+
 func isHTTPSBaseURL(baseURL string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(baseURL)), "https://")
 }
@@ -70,7 +74,9 @@ func buildPassthroughRequest(
 	if !skipProjectInject {
 		body = injectAntigravityProject(body, projectID)
 	}
-	body = CustomizeAntigravitySystemInstruction(body)
+	if isAntigravityInferencePassthroughPath(req.Path) {
+		body = CustomizeAntigravitySystemInstruction(body)
+	}
 	req.Body = body
 	fasthttpReq.SetBody(body)
 

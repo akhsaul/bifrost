@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	bifrost "github.com/maximhq/bifrost/core"
-	"github.com/maximhq/bifrost/core/providers/antigravity"
 	"github.com/maximhq/bifrost/core/providers/bedrock"
 	"github.com/maximhq/bifrost/core/providers/elevenlabs"
 	"github.com/maximhq/bifrost/core/providers/gemini"
@@ -15,6 +14,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/passthroughparse"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/valyala/fasthttp"
 )
 
@@ -307,7 +307,7 @@ func NewGenAIPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.Handler
 func NewAntigravityPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.HandlerStore, accessResolver AccessResolver, logger schemas.Logger) *PassthroughRouter {
 	return NewPassthroughRouter(client, handlerStore, accessResolver, logger, &PassthroughConfig{
 		Provider:      schemas.Antigravity,
-		TransformBody: antigravity.CustomizeAntigravitySystemInstruction,
+		TransformBody: proxy.CustomizeProxySystemInstruction,
 		StripPrefix: []string{
 			"/antigravity_passthrough",
 			"/antigravity",

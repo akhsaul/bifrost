@@ -550,3 +550,88 @@ func BenchmarkCustomizeAntigravitySystemInstruction_FullOverrideEnabled(b *testi
 		}
 	}
 }
+
+func TestCustomizeSystemInstructionWithConfig_StatelessAndSpecialOps(t *testing.T) {
+	t.Run("provider defaults keep guidelines enabled and full override disabled", func(t *testing.T) {
+		assert.False(t, HardcodedFullSystemPrompt.Enabled)
+		foundGuidelines := false
+		for _, block := range HardcodedInstructionBlocks {
+			if block.Tag == "guidelines" {
+				foundGuidelines = true
+				assert.True(t, block.Enabled)
+			}
+		}
+		assert.True(t, foundGuidelines)
+	})
+
+	t.Run("stateless helpers isolate config from provider globals", func(t *testing.T) {
+		customFull := FullSystemPromptOverride{Enabled: false}
+		customBlocks := []CustomInstructionBlock{
+			{
+				Tag:         "user_rules",
+				Replacement: "STATELESS_RULE",
+				WrapWithTag: true,
+				Enabled:     true,
+			},
+		}
+		input := `<user_rules>OLD</user_rules><guidelines>KEEP_ME</guidelines>`
+		out := ApplyInstructionOverridesWithConfig(input, customFull, customBlocks)
+		assert.Contains(t, out, "<user_rules>\nSTATELESS_RULE\n</user_rules>")
+		assert.Contains(t, out, "<guidelines>KEEP_ME</guidelines>")
+	})
+
+	t.Run("block overrides skip checkpoint and web_search special operations", func(t *testing.T) {
+		blocks := []CustomInstructionBlock{
+			{
+				Tag:         "guidelines",
+				Replacement: "SHOULD_NOT_APPLY",
+				WrapWithTag: true,
+				Enabled:     true,
+			},
+		}
+		checkpointBody := []byte(`{
+			"requestType":"checkpoint",
+			"request":{"systemInstruction":{"parts":[{"text":"You are a conversation title generator. <guidelines>orig</guidelines>"}]}}
+		}`)
+		assert.Equal(t, checkpointBody, CustomizeSystemInstructionWithConfig(checkpointBody, FullSystemPromptOverride{}, blocks))
+
+		webSearchBody := []byte(`{
+			"requestType":"web_search",
+			"request":{"systemInstruction":{"parts":[{"text":"You are a search engine bot. <guidelines>orig</guidelines>"}]}}
+		}`)
+		assert.Equal(t, webSearchBody, CustomizeSystemInstructionWithConfig(webSearchBody, FullSystemPromptOverride{}, blocks))
+	})
+}
+
+func BenchmarkCustomizeSystemInstructionWithConfig_DisabledZeroAlloc(b *testing.B) {
+	full := FullSystemPromptOverride{Enabled: false}
+	blocks := []CustomInstructionBlock{
+		{Tag: "user_rules", Replacement: "x", WrapWithTag: true, Enabled: false},
+		{Tag: "guidelines", Replacement: "y", WrapWithTag: true, Enabled: false},
+	}
+	body := []byte(`{"model":"gemini-3.8-flash","request":{"systemInstruction":{"parts":[{"text":"<user_rules>old</user_rules>"}]}}}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := CustomizeSystemInstructionWithConfig(body, full, blocks)
+		if len(res) == 0 {
+			b.Fatal("unexpected empty result")
+		}
+	}
+}
+
+func BenchmarkCustomizeSystemInstructionWithConfig_BlockMatched(b *testing.B) {
+	full := FullSystemPromptOverride{Enabled: false}
+	blocks := []CustomInstructionBlock{
+		{Tag: "user_rules", Replacement: "- Custom rule", WrapWithTag: true, Enabled: true},
+	}
+	body := []byte(`{"model":"gemini-3.8-flash","request":{"systemInstruction":{"parts":[{"text":"<user_rules>\nOld\n</user_rules>"}]}}}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := CustomizeSystemInstructionWithConfig(body, full, blocks)
+		if !strings.Contains(string(res), "- Custom rule") {
+			b.Fatal("unexpected result")
+		}
+	}
+}

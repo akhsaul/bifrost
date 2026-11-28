@@ -681,6 +681,12 @@ func TestAntigravityProvider_Responses(t *testing.T) {
 	if resp == nil {
 		t.Fatal("expected non-nil response")
 	}
+	if resp.ExtraFields.ConvertedRequestType != schemas.ChatCompletionRequest {
+		t.Errorf("expected ExtraFields.ConvertedRequestType = %q, got %q", schemas.ChatCompletionRequest, resp.ExtraFields.ConvertedRequestType)
+	}
+	if len(resp.Output) == 0 {
+		t.Fatal("expected non-empty Responses output")
+	}
 }
 
 func TestAntigravityProvider_UnsupportedMethods(t *testing.T) {
@@ -1367,4 +1373,152 @@ func TestExchangeAuthCodePKCE_MissingVerifierError(t *testing.T) {
 	if !strings.Contains(err.Error(), "PKCE code_verifier is required") {
 		t.Errorf("expected 'PKCE code_verifier is required' error, got %v", err)
 	}
+}
+
+func TestAntigravityProvider_ResponsesStream_RawCaptureAndEOF(t *testing.T) {
+	ClearTokenCache()
+
+	runStream := func(t *testing.T, sendRawReq, sendRawResp, omitFinishReason bool) ([]*schemas.BifrostStreamChunk, []schemas.BifrostResponse) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "streamGenerateContent") {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				chunk1 := `{"response":{"responseId":"resp-ag-1","candidates":[{"content":{"parts":[{"text":"Hello "}],"role":"model"}}]}}`
+				var chunk2 string
+				if omitFinishReason {
+					chunk2 = `{"response":{"responseId":"resp-ag-1","candidates":[{"content":{"parts":[{"text":"World"}],"role":"model"}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4,"totalTokenCount":9}}}`
+				} else {
+					chunk2 = `{"response":{"responseId":"resp-ag-1","candidates":[{"content":{"parts":[{"text":"World"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4,"totalTokenCount":9}}}`
+				}
+				_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk1, chunk2)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+			NetworkConfig:       schemas.NetworkConfig{BaseURL: server.URL},
+			SendBackRawRequest:  sendRawReq,
+			SendBackRawResponse: sendRawResp,
+		}, nil)
+		if err != nil {
+			t.Fatalf("failed to create provider: %v", err)
+		}
+
+		key := schemas.Key{
+			ID: "test-stream-key",
+			AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+				ProjectID:   schemas.NewSecretVar("test-proj"),
+				AccessToken: schemas.NewSecretVar("mock-access-token"),
+			},
+		}
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		req := &schemas.BifrostResponsesRequest{
+			Model: "gemini-3.6-flash-high",
+			Input: []schemas.ResponsesMessage{
+				{
+					Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+					Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("Hello")},
+				},
+			},
+		}
+
+		var hookResponses []schemas.BifrostResponse
+		postHookRunner := func(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+			if resp != nil {
+				hookResponses = append(hookResponses, *resp)
+			}
+			return resp, bErr
+		}
+
+		ch, bErr := provider.ResponsesStream(ctx, postHookRunner, nil, key, req)
+		if bErr != nil {
+			t.Fatalf("ResponsesStream failed: %v", bErr.Error.Message)
+		}
+
+		var chunks []*schemas.BifrostStreamChunk
+		for chunk := range ch {
+			chunks = append(chunks, chunk)
+		}
+		return chunks, hookResponses
+	}
+
+	t.Run("raw capture enabled emits BifrostResponsesStreamResponse with RawResponse and terminal RawRequest", func(t *testing.T) {
+		chunks, _ := runStream(t, true, true, false)
+		if len(chunks) == 0 {
+			t.Fatal("expected stream chunks")
+		}
+
+		var hasDelta, hasCompleted, hasRawResp, hasRawReq bool
+		for _, c := range chunks {
+			if c.BifrostChatResponse != nil {
+				t.Fatalf("expected BifrostChatResponse == nil on ResponsesStream fallback, got %+v", c.BifrostChatResponse)
+			}
+			if c.BifrostResponsesStreamResponse == nil {
+				t.Fatalf("expected non-nil BifrostResponsesStreamResponse")
+			}
+			sr := c.BifrostResponsesStreamResponse
+			if sr.ExtraFields.ConvertedRequestType != schemas.ChatCompletionRequest {
+				t.Errorf("expected ConvertedRequestType=%q, got %q", schemas.ChatCompletionRequest, sr.ExtraFields.ConvertedRequestType)
+			}
+			if sr.Type == schemas.ResponsesStreamResponseTypeOutputTextDelta {
+				hasDelta = true
+			}
+			if sr.ExtraFields.RawResponse != nil && sr.ExtraFields.RawResponse != "" {
+				hasRawResp = true
+			}
+			if sr.Type == schemas.ResponsesStreamResponseTypeCompleted {
+				hasCompleted = true
+				if sr.ExtraFields.RawRequest != nil {
+					hasRawReq = true
+				}
+				if sr.Response == nil || sr.Response.Usage == nil || sr.Response.Usage.TotalTokens != 9 {
+					t.Errorf("expected terminal usage total=9, got %+v", sr.Response)
+				}
+			}
+		}
+		if !hasDelta || !hasCompleted || !hasRawResp || !hasRawReq {
+			t.Fatalf("missing expected flags: delta=%v completed=%v rawResp=%v rawReq=%v", hasDelta, hasCompleted, hasRawResp, hasRawReq)
+		}
+	})
+
+	t.Run("raw capture disabled keeps RawRequest and RawResponse nil/empty", func(t *testing.T) {
+		chunks, _ := runStream(t, false, false, false)
+		if len(chunks) == 0 {
+			t.Fatal("expected stream chunks")
+		}
+		for _, c := range chunks {
+			if c.BifrostResponsesStreamResponse == nil {
+				t.Fatalf("expected non-nil BifrostResponsesStreamResponse")
+			}
+			sr := c.BifrostResponsesStreamResponse
+			if sr.ExtraFields.RawRequest != nil {
+				t.Errorf("expected nil RawRequest when disabled, got %v", sr.ExtraFields.RawRequest)
+			}
+			if sr.ExtraFields.RawResponse != nil {
+				t.Errorf("expected nil RawResponse when disabled, got %v", sr.ExtraFields.RawResponse)
+			}
+		}
+	})
+
+	t.Run("clean io.EOF without finishReason synthesizes terminal event", func(t *testing.T) {
+		chunks, _ := runStream(t, true, true, true)
+		if len(chunks) == 0 {
+			t.Fatal("expected stream chunks")
+		}
+		last := chunks[len(chunks)-1]
+		if last.BifrostResponsesStreamResponse == nil {
+			t.Fatalf("expected final chunk to carry BifrostResponsesStreamResponse")
+		}
+		sr := last.BifrostResponsesStreamResponse
+		if sr.Type != schemas.ResponsesStreamResponseTypeCompleted && sr.Type != schemas.ResponsesStreamResponseTypeIncomplete {
+			t.Errorf("expected terminal completed/incomplete event on EOF, got %s", sr.Type)
+		}
+		if sr.ExtraFields.RawRequest == nil {
+			t.Errorf("expected RawRequest on synthesized terminal event")
+		}
+	})
 }

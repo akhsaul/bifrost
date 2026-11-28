@@ -211,13 +211,21 @@ func ShouldSkipSystemPromptOverride(body []byte, existingText string) bool {
 }
 
 // ApplyCustomInstructionOverrides searches for configured block tags in text and replaces them
-// with their designated custom contents. When HardcodedFullSystemPrompt.Enabled is true, it replaces
-// standard chat system instructions with the hardcoded prompt, while preserving special operations.
+// with their designated custom contents using provider-level Antigravity defaults.
 func ApplyCustomInstructionOverrides(text string) string {
-	if HardcodedFullSystemPrompt.Enabled {
-		if !ShouldSkipSystemPromptOverride(nil, text) {
-			return normalizeReplacementNewlines(HardcodedFullSystemPrompt.Prompt)
-		}
+	return ApplyInstructionOverridesWithConfig(text, HardcodedFullSystemPrompt, HardcodedInstructionBlocks)
+}
+
+// ApplyInstructionOverridesWithConfig searches for configured block tags in text and replaces them
+// with their designated custom contents using the supplied fullOverride and blocks configuration.
+// Special operations (title generation, internal web search) preserve their dedicated instructions.
+func ApplyInstructionOverridesWithConfig(text string, fullOverride FullSystemPromptOverride, blocks []CustomInstructionBlock) string {
+	if ShouldSkipSystemPromptOverride(nil, text) {
+		return text
+	}
+
+	if fullOverride.Enabled {
+		return normalizeReplacementNewlines(fullOverride.Prompt)
 	}
 
 	if text == "" {
@@ -225,7 +233,7 @@ func ApplyCustomInstructionOverrides(text string) string {
 	}
 
 	result := text
-	for _, block := range HardcodedInstructionBlocks {
+	for _, block := range blocks {
 		if !block.Enabled || block.Tag == "" {
 			continue
 		}
@@ -253,20 +261,26 @@ var systemInstructionPaths = []string{
 }
 
 // CustomizeAntigravitySystemInstruction inspects the request JSON payload, locates systemInstruction,
-// and replaces active instruction blocks. When HardcodedFullSystemPrompt.Enabled is true, it replaces
-// the full system prompt for standard chat/agent requests with zero overhead when disabled.
+// and applies provider-level Antigravity custom instruction overrides.
 func CustomizeAntigravitySystemInstruction(body []byte) []byte {
+	return CustomizeSystemInstructionWithConfig(body, HardcodedFullSystemPrompt, HardcodedInstructionBlocks)
+}
+
+// CustomizeSystemInstructionWithConfig inspects the request JSON payload, locates systemInstruction,
+// and replaces active instruction blocks using the supplied fullOverride and blocks configuration.
+// When all overrides are disabled, it exits immediately with zero allocations.
+func CustomizeSystemInstructionWithConfig(body []byte, fullOverride FullSystemPromptOverride, blocks []CustomInstructionBlock) []byte {
 	if len(body) == 0 {
 		return body
 	}
 
 	// Full System Prompt Override path
-	if HardcodedFullSystemPrompt.Enabled {
+	if fullOverride.Enabled {
 		if ShouldSkipSystemPromptOverride(body, "") {
 			return body
 		}
 
-		prompt := normalizeReplacementNewlines(HardcodedFullSystemPrompt.Prompt)
+		prompt := normalizeReplacementNewlines(fullOverride.Prompt)
 
 		// Locate systemInstruction parts array
 		var matchedPath string
@@ -313,7 +327,19 @@ func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 		return newBody
 	}
 
-	// Below: Standard Tag Block Overrides (Fast-paths ensure 0 allocs when nothing is active)
+	// Fast-path 0: if no block override is enabled, exit immediately with zero allocations.
+	hasEnabledBlock := false
+	for _, block := range blocks {
+		if block.Enabled && block.Tag != "" {
+			hasEnabledBlock = true
+			break
+		}
+	}
+	if !hasEnabledBlock {
+		return body
+	}
+
+	// Below: Standard Tag Block Overrides (Fast-paths ensure 0 allocs when nothing matches)
 	// Fast-path 1: verify if systemInstruction keyword is present anywhere in payload
 	if !bytes.Contains(body, []byte("systemInstruction")) && !bytes.Contains(body, []byte("system_instruction")) {
 		return body
@@ -321,7 +347,7 @@ func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 
 	// Fast-path 2: check if ANY enabled tag opening is present in payload
 	hasActiveTag := false
-	for _, block := range HardcodedInstructionBlocks {
+	for _, block := range blocks {
 		if !block.Enabled || block.Tag == "" {
 			continue
 		}
@@ -331,6 +357,10 @@ func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 		}
 	}
 	if !hasActiveTag {
+		return body
+	}
+
+	if ShouldSkipSystemPromptOverride(body, "") {
 		return body
 	}
 
@@ -357,7 +387,7 @@ func CustomizeAntigravitySystemInstruction(body []byte) []byte {
 			continue
 		}
 
-		overridden := ApplyCustomInstructionOverrides(text)
+		overridden := ApplyInstructionOverridesWithConfig(text, fullOverride, blocks)
 		if overridden != text {
 			modified = true
 			var err error

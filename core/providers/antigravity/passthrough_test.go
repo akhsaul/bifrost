@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"github.com/valyala/fasthttp"
 )
 
 func TestAntigravityTLSConfig(t *testing.T) {
@@ -396,4 +397,38 @@ func BenchmarkAntigravityPassthrough_ErrorSurfacing(b *testing.B) {
 			b.Fatal("expected error")
 		}
 	}
+}
+
+func TestBuildPassthroughRequest_NonInferenceSkipsCustomInstructions(t *testing.T) {
+	origFull := HardcodedFullSystemPrompt
+	HardcodedFullSystemPrompt = FullSystemPromptOverride{
+		Enabled: true,
+		Prompt:  "SHOULD_ONLY_APPLY_TO_INFERENCE",
+	}
+	defer func() { HardcodedFullSystemPrompt = origFull }()
+
+	ctx := schemas.NewBifrostContext(nil, time.Now().Add(5*time.Second))
+
+	for _, path := range []string{"/v1internal:loadCodeAssist", "/v1internal:fetchAvailableModels", "/v1internal:retrieveUserQuotaSummary"} {
+		fastReq := fasthttp.AcquireRequest()
+		payload := []byte(`{"metadata":{"ideType":"ANTIGRAVITY"}}`)
+		req := &schemas.BifrostPassthroughRequest{
+			Method: http.MethodPost,
+			Path:   path,
+			Body:   payload,
+		}
+		out := buildPassthroughRequest(ctx, fastReq, req, "https://example.com"+path, "tok", "proj", "", true)
+		assert.Equal(t, string(payload), string(out), "non-inference path %s must not mutate body", path)
+		fasthttp.ReleaseRequest(fastReq)
+	}
+
+	fastReq := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(fastReq)
+	infReq := &schemas.BifrostPassthroughRequest{
+		Method: http.MethodPost,
+		Path:   "/v1internal:generateContent",
+		Body:   []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`),
+	}
+	infOut := buildPassthroughRequest(ctx, fastReq, infReq, "https://example.com/v1internal:generateContent", "tok", "proj", "", true)
+	assert.Contains(t, string(infOut), "SHOULD_ONLY_APPLY_TO_INFERENCE")
 }

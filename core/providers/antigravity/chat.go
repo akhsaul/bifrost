@@ -550,6 +550,13 @@ func HandleAntigravityChatCompletionStream(
 		return nil, providerUtils.EnrichError(ctx, parseAntigravityError(resp, rawModel, schemas.ChatCompletionRequest), jsonBody, respBody, sendBackRawRequest, sendBackRawResponse, latency)
 	}
 
+	isResponsesToChatCompletionsFallback := false
+	var responsesStreamState *schemas.ChatToResponsesStreamState
+	if fallback, ok := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool); ok && fallback {
+		isResponsesToChatCompletionsFallback = true
+		responsesStreamState = schemas.AcquireChatToResponsesStreamState()
+	}
+
 	responseChan := make(chan *schemas.BifrostStreamChunk, schemas.DefaultStreamBufferSize)
 
 	go func() {
@@ -559,6 +566,9 @@ func HandleAntigravityChatCompletionStream(
 				providerUtils.HandleStreamCancellation(ctx, postHookRunner, responseChan, logger, postHookSpanFinalizer, jsonBody)
 			} else if ctx.Err() == context.DeadlineExceeded {
 				providerUtils.HandleStreamTimeout(ctx, postHookRunner, responseChan, logger, postHookSpanFinalizer, jsonBody)
+			}
+			if responsesStreamState != nil {
+				schemas.ReleaseChatToResponsesStreamState(responsesStreamState)
 			}
 			providerUtils.CloseStream(ctx, responseChan)
 		}()
@@ -592,6 +602,34 @@ func HandleAntigravityChatCompletionStream(
 		streamUsage := &schemas.BifrostLLMUsage{}
 		ctx.SetValue(schemas.BifrostContextKeyStreamAccumulatedUsage, streamUsage)
 
+		var pendingRawFrames []string
+		pendingRawBytes := 0
+		rawCaptureTruncated := false
+		const maxPendingRawBytes = 1 << 20 // 1 MiB
+		queueRawFrame := func(frame string) {
+			if pendingRawBytes+len(frame) > maxPendingRawBytes {
+				if !rawCaptureTruncated {
+					rawCaptureTruncated = true
+					if logger != nil {
+						logger.Warn("antigravity streamed over %d bytes of frames that produce no client chunk; raw response capture is truncated for this request", maxPendingRawBytes)
+					}
+				}
+				return
+			}
+			pendingRawFrames = append(pendingRawFrames, frame)
+			pendingRawBytes += len(frame)
+		}
+		drainPendingRawFrames := func() string {
+			if len(pendingRawFrames) == 0 {
+				return ""
+			}
+			joined := strings.Join(pendingRawFrames, "\n\n")
+			pendingRawFrames = pendingRawFrames[:0]
+			pendingRawBytes = 0
+			return joined
+		}
+		var pendingFinalEvent *schemas.BifrostResponsesStreamResponse
+
 	readLoop:
 		for {
 			if ctx.Err() != nil {
@@ -604,6 +642,10 @@ func HandleAntigravityChatCompletionStream(
 			if readErr != nil {
 				if ctx.Err() != nil {
 					return
+				}
+				if isResponsesToChatCompletionsFallback && errors.Is(readErr, providerUtils.ErrStreamIdleTimeout) && pendingFinalEvent != nil {
+					ctx.SetValue(schemas.BifrostContextKeyStreamParkedAfterFinish, true)
+					break
 				}
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 				if logger != nil {
@@ -625,6 +667,10 @@ func HandleAntigravityChatCompletionStream(
 				continue
 			}
 
+			if isResponsesToChatCompletionsFallback && sendBackRawResponse {
+				queueRawFrame(string(eventData))
+			}
+
 			if geminiResponse.ResponseID != "" && responseID == "" {
 				responseID = geminiResponse.ResponseID
 			}
@@ -634,6 +680,81 @@ func HandleAntigravityChatCompletionStream(
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, bifrostErr, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, logger, postHookSpanFinalizer)
 				return
+			}
+
+			if isResponsesToChatCompletionsFallback {
+				if len(responses) == 0 && geminiResponse.UsageMetadata != nil {
+					streamUsage.PromptTokens = int(geminiResponse.UsageMetadata.PromptTokenCount)
+					streamUsage.CompletionTokens = int(geminiResponse.UsageMetadata.CandidatesTokenCount)
+					streamUsage.TotalTokens = int(geminiResponse.UsageMetadata.TotalTokenCount)
+					if geminiResponse.UsageMetadata.CachedContentTokenCount > 0 {
+						streamUsage.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
+							CachedReadTokens: int(geminiResponse.UsageMetadata.CachedContentTokenCount),
+						}
+					}
+				}
+				for _, response := range responses {
+					if response == nil {
+						continue
+					}
+					response.ID = responseID
+					if rawModel != "" {
+						response.Model = rawModel
+					}
+					if response.Usage != nil {
+						*streamUsage = *response.Usage
+					}
+					response.ExtraFields = schemas.BifrostResponseExtraFields{
+						Provider:    schemas.Antigravity,
+						RequestType: schemas.ResponsesStreamRequest,
+					}
+					convStart := time.Now()
+					spreadResponses := response.ToBifrostResponsesStreamResponse(responsesStreamState)
+					schemas.AddStreamConvert(ctx, time.Since(convStart))
+					rawIdx := providerUtils.ResponsesStreamRawIndex(spreadResponses, 0)
+					for j, sr := range spreadResponses {
+						if sr == nil {
+							continue
+						}
+						if sr.Type == schemas.ResponsesStreamResponseTypeError {
+							errOut := &schemas.BifrostError{
+								Type:           schemas.Ptr(string(schemas.ResponsesStreamResponseTypeError)),
+								IsBifrostError: false,
+								Error:          &schemas.ErrorField{},
+							}
+							if sr.Message != nil {
+								errOut.Error.Message = *sr.Message
+							}
+							if sr.Param != nil {
+								errOut.Error.Param = *sr.Param
+							}
+							if sr.Code != nil {
+								errOut.Error.Code = sr.Code
+							}
+							ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+							providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, errOut, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency), responseChan, logger, postHookSpanFinalizer)
+							return
+						}
+						sr.ExtraFields.Provider = schemas.Antigravity
+						sr.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+						sr.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+						sr.ExtraFields.ChunkIndex = sr.SequenceNumber
+						if sendBackRawResponse && j == rawIdx {
+							if drained := drainPendingRawFrames(); drained != "" {
+								sr.ExtraFields.RawResponse = drained
+							}
+						}
+						if sr.Type == schemas.ResponsesStreamResponseTypeCompleted || sr.Type == schemas.ResponsesStreamResponseTypeIncomplete {
+							pendingFinalEvent = sr
+							providerUtils.SSEEndOnCommentAfterFinish(sseReader)
+							continue
+						}
+						sr.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+						lastChunkTime = time.Now()
+						providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, nil, sr, nil, nil, nil), responseChan, postHookSpanFinalizer)
+					}
+				}
+				continue
 			}
 
 			for i, response := range responses {
@@ -675,6 +796,57 @@ func HandleAntigravityChatCompletionStream(
 
 				// Process response through post-hooks and send to channel
 				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, response, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+			}
+		}
+
+		if isResponsesToChatCompletionsFallback && ctx.Err() == nil {
+			if pendingFinalEvent == nil {
+				final := providerUtils.CreateBifrostChatCompletionChunkResponse(responseID, streamUsage, schemas.Ptr("stop"), chunkIndex, rawModel, 0)
+				final.ExtraFields.Provider = schemas.Antigravity
+				final.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+				convStart := time.Now()
+				spreadResponses := final.ToBifrostResponsesStreamResponse(responsesStreamState)
+				schemas.AddStreamConvert(ctx, time.Since(convStart))
+				for _, sr := range spreadResponses {
+					if sr == nil {
+						continue
+					}
+					sr.ExtraFields.Provider = schemas.Antigravity
+					sr.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+					sr.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+					sr.ExtraFields.ChunkIndex = sr.SequenceNumber
+					if sr.Type == schemas.ResponsesStreamResponseTypeCompleted || sr.Type == schemas.ResponsesStreamResponseTypeIncomplete {
+						pendingFinalEvent = sr
+						continue
+					}
+					sr.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+					lastChunkTime = time.Now()
+					providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, nil, sr, nil, nil, nil), responseChan, postHookSpanFinalizer)
+				}
+			}
+			if pendingFinalEvent != nil {
+				if pendingFinalEvent.Response != nil && (streamUsage.PromptTokens > 0 || streamUsage.CompletionTokens > 0 || streamUsage.TotalTokens > 0) {
+					pendingFinalEvent.Response.Usage = streamUsage.ToResponsesResponseUsage()
+				}
+				if sendBackRawRequest {
+					providerUtils.ParseAndSetRawRequest(&pendingFinalEvent.ExtraFields, jsonBody)
+				}
+				if sendBackRawResponse {
+					if trailing := drainPendingRawFrames(); trailing != "" {
+						if existing, ok := pendingFinalEvent.ExtraFields.RawResponse.(string); ok && existing != "" {
+							pendingFinalEvent.ExtraFields.RawResponse = existing + "\n\n" + trailing
+						} else {
+							pendingFinalEvent.ExtraFields.RawResponse = trailing
+						}
+					}
+				}
+				pendingFinalEvent.ExtraFields.Provider = schemas.Antigravity
+				pendingFinalEvent.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+				pendingFinalEvent.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+				pendingFinalEvent.ExtraFields.ChunkIndex = pendingFinalEvent.SequenceNumber
+				pendingFinalEvent.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, nil, pendingFinalEvent, nil, nil, nil), responseChan, postHookSpanFinalizer)
 			}
 		}
 	}()

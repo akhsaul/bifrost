@@ -474,7 +474,11 @@ func (provider *AntigravityProvider) Responses(
 	if bErr != nil {
 		return nil, bErr
 	}
-	return chatResp.ToBifrostResponsesResponse(), nil
+	responsesResp := chatResp.ToBifrostResponsesResponse()
+	if responsesResp != nil {
+		responsesResp.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+	}
+	return responsesResp, nil
 }
 
 // ResponsesStream performs a streaming responses request using the Antigravity Responses converter.

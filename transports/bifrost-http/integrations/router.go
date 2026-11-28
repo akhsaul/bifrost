@@ -846,8 +846,8 @@ func (g *GenericRouter) handleAntigravityProxy(
 	}
 
 	if g.logger != nil {
-		g.logger.Info("[AntigravityProxy] Proxying Antigravity request to provider=%s model=%s effort=%s (rule: %s)",
-			decision.TargetProvider, decision.TargetModel, decision.TargetReasoningEffort, decision.MatchedRuleName)
+		g.logger.Info("[AntigravityProxy] Proxying Antigravity request to provider=%s model=%s (rule: %s)",
+			decision.TargetProvider, decision.TargetModel, decision.MatchedRuleName)
 	}
 
 	bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
@@ -858,34 +858,8 @@ func (g *GenericRouter) handleAntigravityProxy(
 
 	isStreaming := strings.Contains(path, "streamGenerateContent") || passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString()))
 
-	// Unconverted fast-path when staying on Antigravity without model/reasoning/fallback overrides.
-	if decision.TargetProvider == schemas.Antigravity &&
-		!decision.TargetModelOverridden &&
-		decision.TargetReasoningEffort == "" &&
-		len(decision.Fallbacks) == 0 {
-		forwardedBody := body
-		if g.passthroughCfg.TransformBody != nil {
-			forwardedBody = g.passthroughCfg.TransformBody(forwardedBody)
-		}
-		safeHeaders, callerAuth := extractPassthroughSafeHeaders(ctx, g.passthroughCfg.PreserveProxyHeaders)
-		_ = applyPassthroughCallerAuth(bifrostCtx, safeHeaders, schemas.Antigravity, callerAuth, g.passthroughCfg.UpstreamURL, false)
-		passthroughReq := &schemas.BifrostPassthroughRequest{
-			Method:       string(ctx.Method()),
-			Path:         path,
-			RawQuery:     string(ctx.URI().QueryString()),
-			UpstreamURL:  g.passthroughCfg.UpstreamURL,
-			Body:         forwardedBody,
-			SafeHeaders:  safeHeaders,
-			Provider:     schemas.Antigravity,
-			BaseProvider: schemas.Antigravity,
-			Model:        clientModel,
-		}
-		if isStreaming {
-			g.handlePassthroughStream(ctx, bifrostCtx, cancel, schemas.Antigravity, passthroughReq)
-		} else {
-			g.handlePassthroughNonStream(ctx, bifrostCtx, cancel, schemas.Antigravity, passthroughReq)
-		}
-		return true
+	if g.passthroughCfg.TransformBody != nil {
+		body = g.passthroughCfg.TransformBody(body)
 	}
 
 	bifrostReq, convMeta, convErr := proxy.ToBifrostResponsesRequestWithMetadata(
@@ -893,7 +867,6 @@ func (g *GenericRouter) handleAntigravityProxy(
 		body,
 		decision.TargetProvider,
 		decision.TargetModel,
-		decision.TargetReasoningEffort,
 	)
 	if convErr != nil {
 		cancel()
@@ -4331,7 +4304,7 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 		if g.handleAntigravityProxy(ctx, path, body) {
 			return
 		}
-		if cfg.TransformBody != nil {
+		if cfg.TransformBody != nil && (cfg.Provider != schemas.Antigravity || isAntigravityInferencePath(path)) {
 			body = cfg.TransformBody(body)
 		}
 		// Parse body once to get both model and stream flag.
