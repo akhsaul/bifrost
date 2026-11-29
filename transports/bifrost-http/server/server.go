@@ -3585,7 +3585,9 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	if proxyHandler != nil {
 		proxyHandler.RegisterRoutes(s.Router, middlewares...)
 	}
-	handlers.NewProxyLogsHandler(s.Config).RegisterRoutes(s.Router, middlewares...)
+	proxyLogsHandler := handlers.NewProxyLogsHandler(s.Config)
+	proxyLogsHandler.SetForwardProxy(s.forwardProxy)
+	proxyLogsHandler.RegisterRoutes(s.Router, middlewares...)
 	if countTokenRulesHandler != nil {
 		countTokenRulesHandler.RegisterRoutes(s.Router, middlewares...)
 	}
@@ -4322,6 +4324,12 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 			listenAddr = net.JoinHostPort(host, s.Port)
 		}
 		s.forwardProxy = proxy.NewForwardProxy(s.blockEngine, s.proxyLogWriter, logger, listenAddr)
+		if proxyCA, caErr := proxy.LoadOrCreateProxyCA(GetDefaultConfigDir(s.AppDir)); caErr != nil {
+			logger.Warn("failed to initialize proxy MITM CA (CONNECT tunnels will pass through encrypted): %v", caErr)
+		} else {
+			s.forwardProxy.SetCA(proxyCA)
+			logger.Info("initialized proxy MITM CA at %s", proxyCA.CertPath())
+		}
 	}
 
 	bifrostMCPMiddlewares := slices.Clone(apiMiddlewares)

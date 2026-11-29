@@ -10,17 +10,19 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/fasthttp/router"
-	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/valyala/fasthttp"
 )
 
 const proxyLogsMaxLimit = 1000
 
-// ProxyLogsHandler serves read/stats/filterdata/delete endpoints for Antigravity proxy logs.
+// ProxyLogsHandler serves read/stats/filterdata/delete and CA endpoints for Antigravity proxy logs.
 type ProxyLogsHandler struct {
-	config *lib.Config
+	config       *lib.Config
+	forwardProxy *proxy.ForwardProxy
 }
 
 // NewProxyLogsHandler creates a new ProxyLogsHandler.
@@ -28,7 +30,12 @@ func NewProxyLogsHandler(config *lib.Config) *ProxyLogsHandler {
 	return &ProxyLogsHandler{config: config}
 }
 
-// RegisterRoutes registers /api/proxy/logs* endpoints.
+// SetForwardProxy attaches the forward proxy instance so CA endpoints can expose its MITM root cert.
+func (h *ProxyLogsHandler) SetForwardProxy(fp *proxy.ForwardProxy) {
+	h.forwardProxy = fp
+}
+
+// RegisterRoutes registers /api/proxy/logs* and /api/proxy/ca* endpoints.
 func (h *ProxyLogsHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
 	register := func(method, path string, handler fasthttp.RequestHandler) {
 		r.Handle(method, path, lib.ChainMiddlewares(handler, middlewares...))
@@ -39,6 +46,8 @@ func (h *ProxyLogsHandler) RegisterRoutes(r *router.Router, middlewares ...schem
 	register(fasthttp.MethodGet, "/api/proxy/logs/filterdata", h.getFilterData)
 	register(fasthttp.MethodGet, "/api/proxy/logs/{log_id}", h.getLog)
 	register(fasthttp.MethodDelete, "/api/proxy/logs", h.deleteLogs)
+	register(fasthttp.MethodGet, "/api/proxy/ca-info", h.getCAInfo)
+	register(fasthttp.MethodGet, "/api/proxy/ca.crt", h.getCACert)
 }
 
 func safeProxyContext(ctx *fasthttp.RequestCtx) context.Context {
@@ -272,4 +281,30 @@ func (h *ProxyLogsHandler) deleteLogs(ctx *fasthttp.RequestCtx) {
 	}
 	lib.RecordAuditChange(ctx, "proxy_logs.deleted", "proxy_logs", "proxy_logs", "Proxy logs", auditDeletedIDs(req.IDs), nil)
 	SendJSON(ctx, map[string]any{"message": "Proxy logs deleted successfully"})
+}
+
+func (h *ProxyLogsHandler) getCAInfo(ctx *fasthttp.RequestCtx) {
+	var ca *proxy.ProxyCA
+	if h.forwardProxy != nil {
+		ca = h.forwardProxy.CA()
+	}
+	SendJSON(ctx, map[string]any{
+		"enabled":      ca != nil && len(ca.CertPEM()) > 0,
+		"ca_cert_path": ca.CertPath(),
+	})
+}
+
+func (h *ProxyLogsHandler) getCACert(ctx *fasthttp.RequestCtx) {
+	var ca *proxy.ProxyCA
+	if h.forwardProxy != nil {
+		ca = h.forwardProxy.CA()
+	}
+	if ca == nil || len(ca.CertPEM()) == 0 {
+		SendError(ctx, fasthttp.StatusNotFound, "proxy MITM CA is not initialized")
+		return
+	}
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.Response.Header.Set("Content-Type", "application/x-pem-file")
+	ctx.Response.Header.Set("Content-Disposition", `attachment; filename="bifrost-proxy-ca.crt"`)
+	ctx.SetBody(ca.CertPEM())
 }

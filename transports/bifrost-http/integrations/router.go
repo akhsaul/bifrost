@@ -861,6 +861,10 @@ func (g *GenericRouter) newAntigravityLogMeta(ctx *fasthttp.RequestCtx, start ti
 	if v := strings.TrimSpace(string(ctx.Request.Header.Peek("User-Agent"))); v != "" {
 		ua = &v
 	}
+	var clonedBody []byte
+	if len(reqBody) > 0 {
+		clonedBody = append([]byte(nil), reqBody...)
+	}
 	return antigravityProxyLogMeta{
 		start:        start,
 		entryChannel: entryChannel,
@@ -868,7 +872,7 @@ func (g *GenericRouter) newAntigravityLogMeta(ctx *fasthttp.RequestCtx, start ti
 		rawPath:      rawPath,
 		rawQuery:     string(ctx.URI().QueryString()),
 		reqHeaders:   reqHeaders,
-		reqBody:      reqBody,
+		reqBody:      clonedBody,
 		method:       string(ctx.Method()),
 		userAgent:    ua,
 		clientIP:     proxy.ExtractClientIP(ctx),
@@ -1207,6 +1211,11 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		proxyScope.ReleasePluginScope()
 	}
 
+	var routedOutgoingHeaders map[string]string
+	if g.proxyLogWriter != nil {
+		routedOutgoingHeaders, _ = extractPassthroughSafeHeaders(ctx, true)
+	}
+
 	if !isStreaming {
 		defer cancel()
 		resp, bifrostErr := g.client.ResponsesRequest(bifrostCtx, bifrostReq)
@@ -1216,7 +1225,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 			if bifrostErr.Error != nil {
 				errText = bifrostErr.Error.Message
 			}
-			g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+			g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 			return true
 		}
 		if resp != nil {
@@ -1224,7 +1233,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		}
 		respForConverter := responsesResponseForConverter(bifrostCtx, resp)
 		g.sendSuccess(ctx, bifrostCtx, geminiErrorConverter, proxy.ToAntigravityGenerateContentResponse(respForConverter), nil)
-		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionRouted, proxy.LogStatusSuccess, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), "")
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionRouted, proxy.LogStatusSuccess, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), "")
 		return true
 	}
 
@@ -1240,7 +1249,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		if bifrostErr.Error != nil {
 			errText = bifrostErr.Error.Message
 		}
-		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 		return true
 	}
 
@@ -1249,14 +1258,14 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		cancel()
 		msg := "upstream stream ended before first chunk"
 		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, msg))
-		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 	if firstChunk == nil {
 		cancel()
 		msg := "upstream stream returned nil first chunk"
 		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, msg))
-		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 	if firstChunk.BifrostError != nil {
@@ -1266,7 +1275,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		if firstChunk.BifrostError.Error != nil {
 			errText = firstChunk.BifrostError.Error.Message
 		}
-		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 		return true
 	}
 
@@ -1306,7 +1315,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 				if streamErr != nil {
 					disp, st, errStr = proxy.DispositionError, proxy.LogStatusError, streamErr.Error()
 				}
-				g.recordAntigravityProxyLog(bifrostCtx, meta, path, disp, st, fasthttp.StatusOK, true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, capWriter.preview.Bytes(), capWriter.total, errStr)
+				g.recordAntigravityProxyLog(bifrostCtx, meta, path, disp, st, fasthttp.StatusOK, true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, routedOutgoingHeaders, capWriter.preview.Bytes(), capWriter.total, errStr)
 			}
 			cancel()
 		}()

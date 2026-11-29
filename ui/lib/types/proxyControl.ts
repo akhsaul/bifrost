@@ -139,3 +139,8 @@ export interface UpdateProxyBlockRuleRequest {
 	action?: ProxyBlockAction;
 	response_body?: string | null;
 }
+
+export interface ProxyCAInfo {
+	enabled: boolean;
+	ca_cert_path?: string;
+}

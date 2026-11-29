@@ -1,8 +1,14 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/logstore"
@@ -21,9 +28,12 @@ import (
 )
 
 const (
-	antigravityProxyPrefix = "/antigravity/proxy"
-	defaultDialTimeout     = 15 * time.Second
-	defaultHTTPProxyTimeout = 60 * time.Second
+	antigravityProxyPrefix   = "/antigravity/proxy"
+	defaultDialTimeout       = 15 * time.Second
+	defaultHTTPProxyTimeout  = 60 * time.Second
+	maxMITMRequestBodyBytes  = 32 << 20
+	mitmPeekTimeout          = 5 * time.Second
+	mitmIdleRequestTimeout   = 60 * time.Second
 )
 
 var (
@@ -35,16 +45,18 @@ var (
 
 // ForwardProxy handles HTTP_PROXY / HTTPS_PROXY (CONNECT tunnels + absolute-form HTTP)
 // and explicit /antigravity/proxy requests with strict credential isolation, BlockEngine
-// enforcement, and 100% ProxyLog capture.
+// enforcement, optional TLS MITM inspection when CA is set, and 100% ProxyLog capture.
 type ForwardProxy struct {
-	blockEngine *BlockEngine
-	logWriter   *ProxyLogWriter
-	logger      schemas.Logger
-	httpClient  *http.Client
+	blockEngine     *BlockEngine
+	logWriter       *ProxyLogWriter
+	logger          schemas.Logger
+	httpClient      *http.Client
+	ca              *ProxyCA
+	upstreamRootCAs *x509.CertPool
 
-	mu          sync.RWMutex
-	selfAddrs   map[string]struct{}
-	selfPorts   map[string]struct{}
+	mu        sync.RWMutex
+	selfAddrs map[string]struct{}
+	selfPorts map[string]struct{}
 }
 
 // NewForwardProxy constructs a ForwardProxy handler.
@@ -74,6 +86,28 @@ func NewForwardProxy(blockEngine *BlockEngine, logWriter *ProxyLogWriter, logger
 	return fp
 }
 
+// SetCA attaches a root CA for transparent TLS MITM inspection of HTTPS CONNECT requests.
+func (fp *ForwardProxy) SetCA(ca *ProxyCA) {
+	if fp != nil {
+		fp.ca = ca
+	}
+}
+
+// SetUpstreamRootCAs overrides upstream root CAs (mainly for TLS test servers).
+func (fp *ForwardProxy) SetUpstreamRootCAs(pool *x509.CertPool) {
+	if fp != nil {
+		fp.upstreamRootCAs = pool
+	}
+}
+
+// CA returns the configured ProxyCA, if any.
+func (fp *ForwardProxy) CA() *ProxyCA {
+	if fp == nil {
+		return nil
+	}
+	return fp.ca
+}
+
 // SetListenAddrs records the gateway's listening host:port pairs for self-dial loop prevention.
 func (fp *ForwardProxy) SetListenAddrs(addrs ...string) {
 	if fp == nil {
@@ -93,9 +127,9 @@ func (fp *ForwardProxy) SetListenAddrs(addrs ...string) {
 	}
 }
 
-// ShouldHandle returns true if ctx is a CONNECT tunnel, an absolute-form HTTP/HTTPS proxy request,
-// or an explicit /antigravity/proxy request. Regular /v1/* and /api/* requests return false in ~3ns
-// with zero heap allocations.
+// ShouldHandle returns true if ctx is a CONNECT tunnel, an absolute-form HTTP/HTTPS proxy request
+// (excluding local requests aimed at non-/antigravity/proxy gateway routes), or an explicit
+// /antigravity/proxy request. Regular /v1/* and /api/* requests return false in ~30ns with 0 allocs.
 func (fp *ForwardProxy) ShouldHandle(ctx *fasthttp.RequestCtx) bool {
 	if fp == nil || ctx == nil {
 		return false
@@ -105,11 +139,63 @@ func (fp *ForwardProxy) ShouldHandle(ctx *fasthttp.RequestCtx) bool {
 	}
 	rawURI := ctx.Request.Header.RequestURI()
 	if bytes.HasPrefix(rawURI, httpSchemePrefixBytes) || bytes.HasPrefix(rawURI, httpsSchemePrefixBytes) {
+		// When HTTP_PROXY points at this gateway without NO_PROXY=127.0.0.1, clients send
+		// absolute-form HTTP URIs like "http://127.0.0.1:8080/antigravity/..." straight to us.
+		// Let non-/antigravity/proxy self-targeted HTTP requests fall through to the normal router.
+		if bytes.HasPrefix(rawURI, httpSchemePrefixBytes) {
+			rest := rawURI[len(httpSchemePrefixBytes):]
+			slashIdx := bytes.IndexByte(rest, '/')
+			var authority, reqPath []byte
+			if slashIdx >= 0 {
+				authority = rest[:slashIdx]
+				reqPath = rest[slashIdx:]
+			} else {
+				authority = rest
+			}
+			if !bytes.HasPrefix(reqPath, antigravityProxyPrefixBytes) && fp.isSelfAuthorityBytes(authority) {
+				return false
+			}
+		}
 		return true
 	}
 	path := ctx.Path()
 	if bytes.HasPrefix(path, antigravityProxyPrefixBytes) {
 		if len(path) == len(antigravityProxyPrefixBytes) || path[len(antigravityProxyPrefixBytes)] == '/' {
+			return true
+		}
+	}
+	return false
+}
+
+func (fp *ForwardProxy) isSelfAuthorityBytes(authority []byte) bool {
+	if len(authority) == 0 {
+		return false
+	}
+	fp.mu.RLock()
+	defer fp.mu.RUnlock()
+	if len(fp.selfAddrs) == 0 && len(fp.selfPorts) == 0 {
+		return false
+	}
+	var host, port string
+	if colonIdx := bytes.LastIndexByte(authority, ':'); colonIdx > 0 && !bytes.ContainsRune(authority[colonIdx:], ']') {
+		host = string(authority[:colonIdx])
+		port = string(authority[colonIdx+1:])
+	} else {
+		host = string(authority)
+		port = "80"
+	}
+	return fp.matchSelfLocked(strings.ToLower(strings.TrimSpace(host)), port)
+}
+
+func (fp *ForwardProxy) matchSelfLocked(host, port string) bool {
+	if _, ok := fp.selfAddrs[net.JoinHostPort(host, port)]; ok {
+		return true
+	}
+	if _, portMatches := fp.selfPorts[port]; portMatches {
+		if host == "localhost" || host == "0.0.0.0" || host == "::" {
+			return true
+		}
+		if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
 			return true
 		}
 	}
@@ -132,18 +218,16 @@ func (fp *ForwardProxy) isSelfDial(target string) bool {
 	}
 	fp.mu.RLock()
 	defer fp.mu.RUnlock()
-	if _, ok := fp.selfAddrs[net.JoinHostPort(host, port)]; ok {
-		return true
-	}
-	if _, portMatches := fp.selfPorts[port]; portMatches {
-		if host == "localhost" || host == "0.0.0.0" || host == "::" {
-			return true
-		}
-		if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
-			return true
-		}
-	}
-	return false
+	return fp.matchSelfLocked(host, port)
+}
+
+type peekedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *peekedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
 
 func (fp *ForwardProxy) handleConnect(ctx *fasthttp.RequestCtx) {
@@ -238,49 +322,593 @@ func (fp *ForwardProxy) handleConnect(ctx *fasthttp.RequestCtx) {
 			return
 		}
 
-		var bytesIn, bytesOut atomic.Int64
-		var wg sync.WaitGroup
-		wg.Add(2)
+		if fp.ca != nil {
+			br := bufio.NewReaderSize(clientConn, 4096)
+			_ = clientConn.SetReadDeadline(time.Now().Add(mitmPeekTimeout))
+			firstByte, peekErr := br.Peek(1)
+			_ = clientConn.SetReadDeadline(time.Time{})
+			pConn := &peekedConn{Conn: clientConn, reader: br}
 
-		go func() {
-			defer wg.Done()
-			n, _ := io.Copy(upstreamConn, clientConn)
-			bytesIn.Store(n)
-			if tc, ok := upstreamConn.(*net.TCPConn); ok {
-				_ = tc.CloseWrite()
+			if peekErr == nil && len(firstByte) == 1 && firstByte[0] == 0x16 {
+				fp.handleConnectMITM(pConn, upstreamConn, target, start, reqHeaders, ua, clientIP)
+				return
 			}
-		}()
+			fp.relayTCPTunnel(pConn, upstreamConn, target, start, reqHeaders, ua, clientIP)
+			return
+		}
 
-		go func() {
-			defer wg.Done()
-			n, _ := io.Copy(clientConn, upstreamConn)
-			bytesOut.Store(n)
-			if tc, ok := clientConn.(*net.TCPConn); ok {
-				_ = tc.CloseWrite()
-			}
-		}()
+		fp.relayTCPTunnel(clientConn, upstreamConn, target, start, reqHeaders, ua, clientIP)
+	})
+}
 
-		wg.Wait()
-		latency := float64(time.Since(start).Microseconds()) / 1000.0
+func (fp *ForwardProxy) relayTCPTunnel(
+	clientConn net.Conn,
+	upstreamConn net.Conn,
+	target string,
+	start time.Time,
+	reqHeaders map[string]string,
+	ua, clientIP *string,
+) {
+	var bytesIn, bytesOut atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(upstreamConn, clientConn)
+		bytesIn.Store(n)
+		if tc, ok := upstreamConn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(clientConn, upstreamConn)
+		bytesOut.Store(n)
+		if tc, ok := clientConn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+
+	wg.Wait()
+	latency := float64(time.Since(start).Microseconds()) / 1000.0
+	fp.recordLog(&logstore.ProxyLog{
+		ID:                   uuid.NewString(),
+		Timestamp:            start,
+		ProxyScope:           ProxyScopeAntigravity,
+		EntryChannel:         EntryChannelForwardProxy,
+		HTTPMethod:           fasthttp.MethodConnect,
+		TargetDomain:         target,
+		EndpointPath:         "",
+		Disposition:          DispositionTunneled,
+		Status:               LogStatusSuccess,
+		StatusCode:           fasthttp.StatusOK,
+		Latency:              &latency,
+		BytesIn:              bytesIn.Load(),
+		BytesOut:             bytesOut.Load(),
+		UserAgent:            ua,
+		ClientIP:             clientIP,
+		RequestHeadersParsed: reqHeaders,
+	})
+}
+
+func (fp *ForwardProxy) handleConnectMITM(
+	clientConn net.Conn,
+	upstreamConn net.Conn,
+	target string,
+	connectStart time.Time,
+	connectHeaders map[string]string,
+	ua, clientIP *string,
+) {
+	hostOnly := stripHostPortForCert(target)
+	tlsCfg := fp.ca.TLSConfigForHost(hostOnly)
+
+	clientTLS := tls.Server(clientConn, tlsCfg)
+	if err := clientTLS.Handshake(); err != nil {
+		latency := float64(time.Since(connectStart).Microseconds()) / 1000.0
+		hint := ""
+		if fp.ca.CertPath() != "" {
+			hint = fmt.Sprintf(" — trust Bifrost Proxy CA (%s) via NODE_EXTRA_CA_CERTS or SSL_CERT_FILE", fp.ca.CertPath())
+		}
 		fp.recordLog(&logstore.ProxyLog{
 			ID:                   uuid.NewString(),
-			Timestamp:            start,
+			Timestamp:            connectStart,
 			ProxyScope:           ProxyScopeAntigravity,
 			EntryChannel:         EntryChannelForwardProxy,
 			HTTPMethod:           fasthttp.MethodConnect,
 			TargetDomain:         target,
-			EndpointPath:         "",
-			Disposition:          DispositionTunneled,
-			Status:               LogStatusSuccess,
-			StatusCode:           fasthttp.StatusOK,
+			Disposition:          DispositionError,
+			Status:               LogStatusError,
+			StatusCode:           fasthttp.StatusBadGateway,
 			Latency:              &latency,
-			BytesIn:              bytesIn.Load(),
-			BytesOut:             bytesOut.Load(),
 			UserAgent:            ua,
 			ClientIP:             clientIP,
-			RequestHeadersParsed: reqHeaders,
+			RequestHeadersParsed: connectHeaders,
+			ErrorMessage:         schemas.Ptr(fmt.Sprintf("TLS MITM client handshake failed%s: %v", hint, err)),
 		})
+		return
+	}
+	defer clientTLS.Close()
+
+	serverName := clientTLS.ConnectionState().ServerName
+	if serverName == "" {
+		serverName = hostOnly
+	}
+	upstreamTLS := tls.Client(upstreamConn, &tls.Config{
+		ServerName:         serverName,
+		NextProtos:         []string{"http/1.1"},
+		MinVersion:         tls.VersionTLS12,
+		RootCAs:            fp.upstreamRootCAs,
+		InsecureSkipVerify: false,
 	})
+	if err := upstreamTLS.Handshake(); err != nil {
+		latency := float64(time.Since(connectStart).Microseconds()) / 1000.0
+		fp.recordLog(&logstore.ProxyLog{
+			ID:                   uuid.NewString(),
+			Timestamp:            connectStart,
+			ProxyScope:           ProxyScopeAntigravity,
+			EntryChannel:         EntryChannelForwardProxy,
+			HTTPMethod:           fasthttp.MethodConnect,
+			TargetDomain:         target,
+			Disposition:          DispositionError,
+			Status:               LogStatusError,
+			StatusCode:           fasthttp.StatusBadGateway,
+			Latency:              &latency,
+			UserAgent:            ua,
+			ClientIP:             clientIP,
+			RequestHeadersParsed: connectHeaders,
+			ErrorMessage:         schemas.Ptr(fmt.Sprintf("TLS MITM upstream handshake failed: %v", err)),
+		})
+		return
+	}
+	defer upstreamTLS.Close()
+
+	clientReader := bufio.NewReader(clientTLS)
+	upstreamReader := bufio.NewReader(upstreamTLS)
+	handledRequests := 0
+
+	for {
+		_ = clientTLS.SetReadDeadline(time.Now().Add(mitmIdleRequestTimeout))
+		req, err := http.ReadRequest(clientReader)
+		_ = clientTLS.SetReadDeadline(time.Time{})
+		if err != nil {
+			if handledRequests == 0 && !errors.Is(err, io.EOF) {
+				latency := float64(time.Since(connectStart).Microseconds()) / 1000.0
+				fp.recordLog(&logstore.ProxyLog{
+					ID:                   uuid.NewString(),
+					Timestamp:            connectStart,
+					ProxyScope:           ProxyScopeAntigravity,
+					EntryChannel:         EntryChannelForwardProxy,
+					HTTPMethod:           fasthttp.MethodConnect,
+					TargetDomain:         target,
+					Disposition:          DispositionError,
+					Status:               LogStatusError,
+					StatusCode:           fasthttp.StatusBadRequest,
+					Latency:              &latency,
+					UserAgent:            ua,
+					ClientIP:             clientIP,
+					RequestHeadersParsed: connectHeaders,
+					ErrorMessage:         schemas.Ptr(fmt.Sprintf("failed to read HTTPS request in tunnel: %v", err)),
+				})
+			}
+			return
+		}
+
+		handledRequests++
+		reqStart := time.Now().UTC()
+		reqBody, readBodyErr := io.ReadAll(io.LimitReader(req.Body, maxMITMRequestBodyBytes))
+		_ = req.Body.Close()
+
+		reqHost := req.Host
+		if reqHost == "" {
+			reqHost = target
+		}
+		targetDomain := reqHost
+		endpointPath := req.URL.Path
+		if endpointPath == "" {
+			endpointPath = "/"
+		}
+		rawQuery := req.URL.RawQuery
+
+		reqHeaders := extractStdHTTPHeadersMap(req.Header, reqHost)
+		reqUA := ua
+		if v := strings.TrimSpace(req.Header.Get("User-Agent")); v != "" {
+			reqUA = &v
+		}
+		reqBodyForLog := decodeBodyForLog(req.Header.Get("Content-Encoding"), reqBody)
+
+		if readBodyErr != nil {
+			errMsg := fmt.Sprintf("failed to read HTTPS request body: %v", readBodyErr)
+			_ = writeMITMJSONError(clientTLS, http.StatusBadRequest, errMsg)
+			latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+			fp.recordLog(&logstore.ProxyLog{
+				ID:                   uuid.NewString(),
+				Timestamp:            reqStart,
+				ProxyScope:           ProxyScopeAntigravity,
+				EntryChannel:         EntryChannelForwardProxy,
+				HTTPMethod:           req.Method,
+				TargetDomain:         targetDomain,
+				EndpointPath:         endpointPath,
+				RawQuery:             rawQuery,
+				Disposition:          DispositionError,
+				Status:               LogStatusError,
+				StatusCode:           http.StatusBadRequest,
+				Latency:              &latency,
+				BytesIn:              int64(len(reqBody)),
+				UserAgent:            reqUA,
+				ClientIP:             clientIP,
+				RequestHeadersParsed: reqHeaders,
+				RequestBody:          optionalTextPtr(reqBodyForLog),
+				ErrorMessage:         &errMsg,
+			})
+			return
+		}
+
+		if fp.blockEngine != nil {
+			if match := fp.blockEngine.Match(targetDomain, endpointPath, req.Method); match != nil {
+				statusCode, respBodyBytes := writeMITMBlockResponse(clientTLS, match)
+				latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+				fp.recordLog(&logstore.ProxyLog{
+					ID:                   uuid.NewString(),
+					Timestamp:            reqStart,
+					ProxyScope:           ProxyScopeAntigravity,
+					EntryChannel:         EntryChannelForwardProxy,
+					HTTPMethod:           req.Method,
+					TargetDomain:         targetDomain,
+					EndpointPath:         endpointPath,
+					RawQuery:             rawQuery,
+					Disposition:          DispositionBlocked,
+					Status:               LogStatusBlocked,
+					StatusCode:           statusCode,
+					Latency:              &latency,
+					BytesIn:              int64(len(reqBody)),
+					BytesOut:             int64(len(respBodyBytes)),
+					BlockRuleID:          &match.RuleID,
+					BlockRuleName:        &match.RuleName,
+					BlockAction:          &match.Action,
+					UserAgent:            reqUA,
+					ClientIP:             clientIP,
+					RequestHeadersParsed: reqHeaders,
+					RequestBody:          optionalTextPtr(reqBodyForLog),
+					ResponseBody:         optionalTextPtr(respBodyBytes),
+					ErrorMessage:         schemas.Ptr("blocked by proxy block rule: " + match.RuleName),
+				})
+				if req.Close {
+					return
+				}
+				continue
+			}
+		}
+
+		// Strict credential isolation: strip Proxy-Authorization, Proxy-Connection, hop-by-hop, and x-bf-* headers.
+		targetURL := "https://" + reqHost + req.URL.RequestURI()
+		outReq, buildErr := http.NewRequest(req.Method, targetURL, bytes.NewReader(reqBody))
+		if buildErr != nil {
+			errMsg := buildErr.Error()
+			_ = writeMITMJSONError(clientTLS, http.StatusBadRequest, errMsg)
+			latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+			fp.recordLog(&logstore.ProxyLog{
+				ID:                   uuid.NewString(),
+				Timestamp:            reqStart,
+				ProxyScope:           ProxyScopeAntigravity,
+				EntryChannel:         EntryChannelForwardProxy,
+				HTTPMethod:           req.Method,
+				TargetDomain:         targetDomain,
+				EndpointPath:         endpointPath,
+				RawQuery:             rawQuery,
+				Disposition:          DispositionError,
+				Status:               LogStatusError,
+				StatusCode:           http.StatusBadRequest,
+				Latency:              &latency,
+				BytesIn:              int64(len(reqBody)),
+				UserAgent:            reqUA,
+				ClientIP:             clientIP,
+				RequestHeadersParsed: reqHeaders,
+				RequestBody:          optionalTextPtr(reqBodyForLog),
+				ErrorMessage:         &errMsg,
+			})
+			return
+		}
+		outReq.Host = reqHost
+		outReq.ContentLength = int64(len(reqBody))
+		outgoingHeaders := make(map[string]string, len(req.Header)+1)
+		for k, vals := range req.Header {
+			lower := strings.ToLower(strings.TrimSpace(k))
+			if shouldStripForwardProxyHeader(lower) || lower == "host" {
+				continue
+			}
+			for _, v := range vals {
+				outReq.Header.Add(k, v)
+			}
+			outgoingHeaders[lower] = strings.Join(vals, ", ")
+		}
+		outgoingHeaders["host"] = reqHost
+
+		if writeErr := outReq.Write(upstreamTLS); writeErr != nil {
+			errMsg := fmt.Sprintf("failed to send upstream HTTPS request: %v", writeErr)
+			_ = writeMITMJSONError(clientTLS, http.StatusBadGateway, errMsg)
+			latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+			fp.recordLog(&logstore.ProxyLog{
+				ID:                    uuid.NewString(),
+				Timestamp:             reqStart,
+				ProxyScope:            ProxyScopeAntigravity,
+				EntryChannel:          EntryChannelForwardProxy,
+				HTTPMethod:            req.Method,
+				TargetDomain:          targetDomain,
+				EndpointPath:          endpointPath,
+				RawQuery:              rawQuery,
+				Disposition:           DispositionError,
+				Status:                LogStatusError,
+				StatusCode:            http.StatusBadGateway,
+				Latency:               &latency,
+				BytesIn:               int64(len(reqBody)),
+				UserAgent:             reqUA,
+				ClientIP:              clientIP,
+				RequestHeadersParsed:  reqHeaders,
+				OutgoingHeadersParsed: outgoingHeaders,
+				RequestBody:           optionalTextPtr(reqBodyForLog),
+				ErrorMessage:          &errMsg,
+			})
+			return
+		}
+
+		resp, respErr := http.ReadResponse(upstreamReader, outReq)
+		if respErr != nil {
+			errMsg := fmt.Sprintf("failed to read upstream HTTPS response: %v", respErr)
+			_ = writeMITMJSONError(clientTLS, http.StatusBadGateway, errMsg)
+			latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+			fp.recordLog(&logstore.ProxyLog{
+				ID:                    uuid.NewString(),
+				Timestamp:             reqStart,
+				ProxyScope:            ProxyScopeAntigravity,
+				EntryChannel:          EntryChannelForwardProxy,
+				HTTPMethod:            req.Method,
+				TargetDomain:          targetDomain,
+				EndpointPath:          endpointPath,
+				RawQuery:              rawQuery,
+				Disposition:           DispositionError,
+				Status:                LogStatusError,
+				StatusCode:            http.StatusBadGateway,
+				Latency:               &latency,
+				BytesIn:               int64(len(reqBody)),
+				UserAgent:             reqUA,
+				ClientIP:              clientIP,
+				RequestHeadersParsed:  reqHeaders,
+				OutgoingHeadersParsed: outgoingHeaders,
+				RequestBody:           optionalTextPtr(reqBodyForLog),
+				ErrorMessage:          &errMsg,
+			})
+			return
+		}
+
+		respPreview, bytesOut, relayErr := relayAndCaptureMITMResponse(clientTLS, resp)
+		_ = resp.Body.Close()
+
+		isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+		decodedRespPreview := decodeBodyForLog(resp.Header.Get("Content-Encoding"), respPreview)
+		latency := float64(time.Since(reqStart).Microseconds()) / 1000.0
+		status := LogStatusSuccess
+		disposition := DispositionPassthrough
+		var errMsg *string
+		if relayErr != nil {
+			status = LogStatusError
+			disposition = DispositionError
+			s := relayErr.Error()
+			errMsg = &s
+		} else if resp.StatusCode >= 400 {
+			status = LogStatusError
+			disposition = DispositionError
+			s := fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode)
+			errMsg = &s
+		}
+
+		fp.recordLog(&logstore.ProxyLog{
+			ID:                    uuid.NewString(),
+			Timestamp:             reqStart,
+			ProxyScope:            ProxyScopeAntigravity,
+			EntryChannel:          EntryChannelForwardProxy,
+			HTTPMethod:            req.Method,
+			TargetDomain:          targetDomain,
+			EndpointPath:          endpointPath,
+			RawQuery:              rawQuery,
+			Disposition:           disposition,
+			Status:                status,
+			StatusCode:            resp.StatusCode,
+			Stream:                isSSE,
+			Latency:               &latency,
+			BytesIn:               int64(len(reqBody)),
+			BytesOut:              bytesOut,
+			UserAgent:             reqUA,
+			ClientIP:              clientIP,
+			RequestHeadersParsed:  reqHeaders,
+			OutgoingHeadersParsed: outgoingHeaders,
+			RequestBody:           optionalTextPtr(reqBodyForLog),
+			ResponseBody:          optionalTextPtr(decodedRespPreview),
+			ErrorMessage:          errMsg,
+		})
+
+		if relayErr != nil || req.Close || resp.Close {
+			return
+		}
+	}
+}
+
+func relayAndCaptureMITMResponse(dst net.Conn, resp *http.Response) ([]byte, int64, error) {
+	statusText := http.StatusText(resp.StatusCode)
+	if resp.Status != "" {
+		if _, after, ok := strings.Cut(resp.Status, " "); ok {
+			statusText = after
+		}
+	}
+	var hdrBuf bytes.Buffer
+	fmt.Fprintf(&hdrBuf, "HTTP/1.1 %d %s\r\n", resp.StatusCode, statusText)
+	chunked := resp.ContentLength < 0 && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified && resp.StatusCode >= 200
+	for k, vals := range resp.Header {
+		lower := strings.ToLower(k)
+		switch lower {
+		case "connection", "transfer-encoding", "keep-alive", "proxy-authenticate", "proxy-connection":
+			continue
+		case "content-length":
+			if chunked {
+				continue
+			}
+		}
+		for _, v := range vals {
+			fmt.Fprintf(&hdrBuf, "%s: %s\r\n", k, v)
+		}
+	}
+	if chunked {
+		hdrBuf.WriteString("Transfer-Encoding: chunked\r\n")
+	}
+	hdrBuf.WriteString("\r\n")
+
+	if _, err := dst.Write(hdrBuf.Bytes()); err != nil {
+		return nil, 0, err
+	}
+
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified || (resp.StatusCode >= 100 && resp.StatusCode < 200) {
+		return nil, 0, nil
+	}
+
+	var total int64
+	var preview bytes.Buffer
+	buf := make([]byte, 16*1024)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			total += int64(n)
+			if rem := maxProxyLogBodyBytes - preview.Len(); rem > 0 {
+				take := n
+				if take > rem {
+					take = rem
+				}
+				preview.Write(chunk[:take])
+			}
+			if chunked {
+				if _, wErr := fmt.Fprintf(dst, "%x\r\n", n); wErr != nil {
+					return preview.Bytes(), total, wErr
+				}
+				if _, wErr := dst.Write(chunk); wErr != nil {
+					return preview.Bytes(), total, wErr
+				}
+				if _, wErr := dst.Write([]byte("\r\n")); wErr != nil {
+					return preview.Bytes(), total, wErr
+				}
+			} else {
+				if _, wErr := dst.Write(chunk); wErr != nil {
+					return preview.Bytes(), total, wErr
+				}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if chunked {
+					if _, wErr := dst.Write([]byte("0\r\n\r\n")); wErr != nil {
+						return preview.Bytes(), total, wErr
+					}
+				}
+				return preview.Bytes(), total, nil
+			}
+			return preview.Bytes(), total, readErr
+		}
+	}
+}
+
+func writeMITMBlockResponse(dst net.Conn, match *BlockMatch) (int, []byte) {
+	if match == nil {
+		body := []byte(`{"error":{"code":403,"message":"blocked by proxy block rule","status":"PERMISSION_DENIED"}}`)
+		_, _ = fmt.Fprintf(dst, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		return fasthttp.StatusForbidden, body
+	}
+	switch match.Action {
+	case BlockActionSilent204:
+		_, _ = io.WriteString(dst, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+		return fasthttp.StatusNoContent, nil
+	case BlockActionSilent200:
+		bodyStr := match.ResponseBody
+		if bodyStr == "" {
+			bodyStr = "{}"
+		}
+		body := []byte(bodyStr)
+		_, _ = fmt.Fprintf(dst, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		return fasthttp.StatusOK, body
+	default:
+		bodyStr := match.ResponseBody
+		if bodyStr == "" {
+			bodyStr = `{"error":{"code":403,"message":"blocked by proxy block rule","status":"PERMISSION_DENIED"}}`
+		}
+		body := []byte(bodyStr)
+		_, _ = fmt.Fprintf(dst, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		return fasthttp.StatusForbidden, body
+	}
+}
+
+func writeMITMJSONError(dst net.Conn, statusCode int, msg string) error {
+	body := fmt.Sprintf(`{"error":{"code":%d,"message":%q}}`, statusCode, msg)
+	_, err := fmt.Fprintf(dst, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", statusCode, http.StatusText(statusCode), len(body), body)
+	return err
+}
+
+func extractStdHTTPHeadersMap(h http.Header, host string) map[string]string {
+	out := make(map[string]string, len(h)+1)
+	if host != "" {
+		out["host"] = host
+	}
+	for k, vals := range h {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "" {
+			continue
+		}
+		out[lower] = strings.Join(vals, ", ")
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func decodeBodyForLog(contentEncoding string, raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	if enc == "" && len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b {
+		enc = "gzip"
+	}
+	switch {
+	case strings.Contains(enc, "gzip"):
+		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return raw
+		}
+		defer gr.Close()
+		decoded, err := io.ReadAll(io.LimitReader(gr, maxProxyLogBodyBytes+1))
+		if err != nil && len(decoded) == 0 {
+			return raw
+		}
+		return decoded
+	case strings.Contains(enc, "br"):
+		decoded, err := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(raw)), maxProxyLogBodyBytes+1))
+		if err != nil && len(decoded) == 0 {
+			return raw
+		}
+		return decoded
+	case strings.Contains(enc, "deflate"):
+		zr, err := zlib.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return raw
+		}
+		defer zr.Close()
+		decoded, err := io.ReadAll(io.LimitReader(zr, maxProxyLogBodyBytes+1))
+		if err != nil && len(decoded) == 0 {
+			return raw
+		}
+		return decoded
+	default:
+		return raw
+	}
 }
 
 func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
@@ -317,6 +945,7 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 	}
 
 	reqBody := append([]byte(nil), ctx.Request.Body()...)
+	reqBodyForLog := decodeBodyForLog(string(ctx.Request.Header.Peek("Content-Encoding")), reqBody)
 
 	if fp.blockEngine != nil {
 		if match := fp.blockEngine.Match(targetDomain, endpointPath, method); match != nil {
@@ -343,7 +972,7 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 				UserAgent:            ua,
 				ClientIP:             clientIP,
 				RequestHeadersParsed: reqHeaders,
-				RequestBody:          optionalTextPtr(reqBody),
+				RequestBody:          optionalTextPtr(reqBodyForLog),
 				ResponseBody:         optionalTextPtr(ctx.Response.Body()),
 				ErrorMessage:         schemas.Ptr("blocked by proxy block rule: " + match.RuleName),
 			})
@@ -410,7 +1039,7 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 			ClientIP:              clientIP,
 			RequestHeadersParsed:  reqHeaders,
 			OutgoingHeadersParsed: outgoingHeaders,
-			RequestBody:           optionalTextPtr(reqBody),
+			RequestBody:           optionalTextPtr(reqBodyForLog),
 			ResponseBody:          &errBody,
 			ErrorMessage:          schemas.Ptr(err.Error()),
 		})
@@ -441,7 +1070,7 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 			ClientIP:              clientIP,
 			RequestHeadersParsed:  reqHeaders,
 			OutgoingHeadersParsed: outgoingHeaders,
-			RequestBody:           optionalTextPtr(reqBody),
+			RequestBody:           optionalTextPtr(reqBodyForLog),
 			ErrorMessage:          schemas.Ptr(readErr.Error()),
 		})
 		return
@@ -461,6 +1090,7 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 	}
 	ctx.Response.SetBodyRaw(respBody)
 
+	respBodyForLog := decodeBodyForLog(resp.Header.Get("Content-Encoding"), respBody)
 	latency := float64(time.Since(start).Microseconds()) / 1000.0
 	status := LogStatusSuccess
 	disposition := DispositionPassthrough
@@ -491,8 +1121,8 @@ func (fp *ForwardProxy) handleHTTP(ctx *fasthttp.RequestCtx) {
 		ClientIP:              clientIP,
 		RequestHeadersParsed:  reqHeaders,
 		OutgoingHeadersParsed: outgoingHeaders,
-		RequestBody:           optionalTextPtr(reqBody),
-		ResponseBody:          optionalTextPtr(respBody),
+		RequestBody:           optionalTextPtr(reqBodyForLog),
+		ResponseBody:          optionalTextPtr(respBodyForLog),
 		ErrorMessage:          errMsg,
 	})
 }

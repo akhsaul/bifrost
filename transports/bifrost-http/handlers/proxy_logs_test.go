@@ -11,6 +11,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
@@ -158,5 +159,24 @@ func TestProxyLogsHandler_SearchFilterDataDetailAndDelete(t *testing.T) {
 		rcGet.SetUserValue("log_id", "plog-2")
 		handler.getLog(&rcGet)
 		assert.Equal(t, fasthttp.StatusNotFound, rcGet.Response.StatusCode())
+	})
+
+	t.Run("GET /api/proxy/ca-info and /api/proxy/ca.crt expose ProxyCA", func(t *testing.T) {
+		ca, err := proxy.LoadOrCreateProxyCA(t.TempDir())
+		require.NoError(t, err)
+		fp := proxy.NewForwardProxy(nil, nil, nil)
+		fp.SetCA(ca)
+		handler.SetForwardProxy(fp)
+
+		var infoCtx fasthttp.RequestCtx
+		handler.getCAInfo(&infoCtx)
+		require.Equal(t, fasthttp.StatusOK, infoCtx.Response.StatusCode())
+		assert.Contains(t, string(infoCtx.Response.Body()), `"enabled":true`)
+		assert.Contains(t, string(infoCtx.Response.Body()), `proxy-ca.crt`)
+
+		var certCtx fasthttp.RequestCtx
+		handler.getCACert(&certCtx)
+		require.Equal(t, fasthttp.StatusOK, certCtx.Response.StatusCode())
+		assert.Contains(t, string(certCtx.Response.Body()), "BEGIN CERTIFICATE")
 	})
 }

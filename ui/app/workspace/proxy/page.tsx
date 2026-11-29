@@ -22,13 +22,15 @@ import {
 	getErrorMessage,
 	useCreateProxyBlockRuleMutation,
 	useGetProxyBlockRulesQuery,
+	useGetProxyCAInfoQuery,
 	useGetProxyLogFilterDataQuery,
 	useGetProxyLogsQuery,
 	useGetProxyLogStatsQuery,
 } from "@/lib/store";
 import type { ProxyBlockAction, ProxyDisposition, ProxyEntryChannel, ProxyLog, ProxyLogFilters, ProxyLogPagination, ProxyLogStatus } from "@/lib/types/proxyControl";
+import { getApiBaseUrl } from "@/lib/utils/port";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import { AlertCircle, RefreshCw, ShieldBan, ShieldCheck } from "lucide-react";
+import { AlertCircle, Copy, Download, RefreshCw, ShieldBan, ShieldCheck } from "lucide-react";
 import { parseAsInteger, useQueryStates } from "nuqs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -135,6 +137,7 @@ export default function ProxyDashboardPage() {
 	});
 	const { data: filterData, refetch: refetchFilterData } = useGetProxyLogFilterDataQuery();
 	const { data: blockRulesData } = useGetProxyBlockRulesQuery();
+	const { data: caInfo } = useGetProxyCAInfoQuery();
 	const [createBlockRule, { isLoading: isCreatingBlock }] = useCreateProxyBlockRuleMutation();
 
 	const handleRefresh = useCallback(() => {
@@ -274,6 +277,47 @@ export default function ProxyDashboardPage() {
 			)}
 
 			<ProxyMetricStrip stats={stats} loading={isLoading} />
+
+			{caInfo?.enabled && (
+				<div className="bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs" data-testid="proxy-ca-banner">
+					<div className="flex min-w-0 flex-wrap items-center gap-2">
+						<Badge variant="outline" className="text-[11px]">
+							HTTPS MITM Active
+						</Badge>
+						<span className="text-muted-foreground">
+							To inspect HTTPS request/response headers &amp; bodies via <code className="font-mono">HTTPS_PROXY</code>, trust CA:
+						</span>
+						{caInfo.ca_cert_path && (
+							<code className="bg-background max-w-[360px] truncate rounded border px-1.5 py-0.5 font-mono text-[11px]" title={caInfo.ca_cert_path}>
+								{caInfo.ca_cert_path}
+							</code>
+						)}
+					</div>
+					<div className="flex items-center gap-1.5">
+						{caInfo.ca_cert_path && (
+							<Button
+								variant="outline"
+								size="sm"
+								className="h-7 px-2 text-xs"
+								onClick={() => {
+									const cmd = `NODE_EXTRA_CA_CERTS="${caInfo.ca_cert_path}" SSL_CERT_FILE="${caInfo.ca_cert_path}" CLOUD_CODE_URL="${window.location.origin}/antigravity" HTTP_PROXY="${window.location.origin}/antigravity/proxy" HTTPS_PROXY="${window.location.origin}/antigravity/proxy" agy`;
+									void navigator.clipboard?.writeText(cmd);
+									toast.success("Copied env command with CA trust flags");
+								}}
+							>
+								<Copy className="mr-1 h-3 w-3" />
+								Copy CLI Env
+							</Button>
+						)}
+						<Button variant="outline" size="sm" className="h-7 px-2 text-xs" asChild>
+							<a href={`${getApiBaseUrl()}/proxy/ca.crt`} download="bifrost-proxy-ca.crt">
+								<Download className="mr-1 h-3 w-3" />
+								CA Cert
+							</a>
+						</Button>
+					</div>
+				</div>
+			)}
 
 			<Tabs
 				value={urlState.tab === "blocklist" ? "blocklist" : "traffic"}

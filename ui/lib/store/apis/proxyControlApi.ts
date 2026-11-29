@@ -2,6 +2,7 @@ import type {
 	CreateProxyBlockRuleRequest,
 	GetProxyBlockRulesResponse,
 	ProxyBlockRule,
+	ProxyCAInfo,
 	ProxyLog,
 	ProxyLogFilterData,
 	ProxyLogFilters,
@@ -80,6 +81,10 @@ export const proxyControlApi = baseApi.injectEndpoints({
 			query: (id) => ({ url: `/proxy/block-rules/${encodeURIComponent(id)}`, method: "DELETE" }),
 			invalidatesTags: ["ProxyBlockRules"],
 		}),
+
+		getProxyCAInfo: builder.query<ProxyCAInfo, void>({
+			query: () => ({ url: "/proxy/ca-info", method: "GET" }),
+		}),
 	}),
 });
 
@@ -94,4 +99,5 @@ export const {
 	useCreateProxyBlockRuleMutation,
 	useUpdateProxyBlockRuleMutation,
 	useDeleteProxyBlockRuleMutation,
+	useGetProxyCAInfoQuery,
 } = proxyControlApi;

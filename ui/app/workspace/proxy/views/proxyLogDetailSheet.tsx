@@ -5,7 +5,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { useGetProxyLogQuery } from "@/lib/store";
 import type { ProxyLog } from "@/lib/types/proxyControl";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, EyeOff, Globe, ShieldBan } from "lucide-react";
+import { ArrowUpRight, Copy, EyeOff, Globe, ShieldBan } from "lucide-react";
+import { toast } from "sonner";
 
 interface ProxyLogDetailSheetProps {
 	log: ProxyLog | null;
@@ -48,6 +49,45 @@ function HeadersSection({ title, headers }: { title: string; headers?: Record<st
 					))}
 				</div>
 			)}
+		</div>
+	);
+}
+
+function BodySection({ title, raw }: { title: string; raw?: string }) {
+	const isDecodedBinary = Boolean(raw?.startsWith("<binary content omitted:"));
+	const isProtobuf = Boolean(raw?.includes("[Protobuf Wire Fields]"));
+	const formatted = raw ? tryPrettyJSON(raw) : "(empty body)";
+
+	return (
+		<div className="space-y-1.5">
+			<div className="flex items-center justify-between gap-2">
+				<div className="flex items-center gap-2">
+					<h4 className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase">{title}</h4>
+					{isDecodedBinary && (
+						<Badge variant="outline" className="text-[10px]">
+							{isProtobuf ? "Decoded Protobuf + Hex" : "Binary Hex Preview"}
+						</Badge>
+					)}
+				</div>
+				{raw && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						className="h-6 px-2 text-[11px]"
+						onClick={() => {
+							void navigator.clipboard?.writeText(formatted);
+							toast.success(`Copied ${title}`);
+						}}
+					>
+						<Copy className="mr-1 h-3 w-3" />
+						Copy
+					</Button>
+				)}
+			</div>
+			<pre className="bg-muted/30 max-h-80 overflow-auto rounded-md border p-3 font-mono text-[11px] whitespace-pre-wrap break-all">
+				{formatted}
+			</pre>
 		</div>
 	);
 }
@@ -202,18 +242,8 @@ export function ProxyLogDetailSheet({ log, onOpenChange, onBlockEndpoint, onBloc
 							</div>
 						) : (
 							<>
-								<div className="space-y-1.5">
-									<h4 className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase">Request Body</h4>
-									<pre className="bg-muted/30 max-h-64 overflow-auto rounded-md border p-3 font-mono text-[11px] whitespace-pre-wrap break-all">
-										{detail.request_body ? tryPrettyJSON(detail.request_body) : "(empty body)"}
-									</pre>
-								</div>
-								<div className="space-y-1.5">
-									<h4 className="text-muted-foreground text-[11px] font-medium tracking-wider uppercase">Response Body</h4>
-									<pre className="bg-muted/30 max-h-64 overflow-auto rounded-md border p-3 font-mono text-[11px] whitespace-pre-wrap break-all">
-										{detail.response_body ? tryPrettyJSON(detail.response_body) : "(empty body)"}
-									</pre>
-								</div>
+								<BodySection title="Request Body" raw={detail.request_body} />
+								<BodySection title="Response Body" raw={detail.response_body} />
 							</>
 						)}
 					</div>

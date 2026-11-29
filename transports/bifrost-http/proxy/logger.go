@@ -324,7 +324,7 @@ func redactProxyQuery(raw string) string {
 	return strings.Join(parts, "&")
 }
 
-// SafeTextBody converts raw bytes to a valid, bounded UTF-8 string, omitting binary payloads.
+// SafeTextBody converts raw bytes to a valid, bounded UTF-8 string, decoding binary/Protobuf previews safely.
 func SafeTextBody(body []byte) string {
 	if len(body) == 0 {
 		return ""
@@ -337,12 +337,12 @@ func SafeTextBody(body []byte) string {
 			}
 		}
 		if isLikelyBinary(truncated) {
-			return fmt.Sprintf("<binary content omitted: %d bytes>", len(body))
+			return formatBinaryPayloadPreview(body)
 		}
 		return string(truncated) + fmt.Sprintf("\n...[truncated %d bytes]", len(body)-len(truncated))
 	}
 	if !utf8.Valid(body) || isLikelyBinary(body) {
-		return fmt.Sprintf("<binary content omitted: %d bytes>", len(body))
+		return formatBinaryPayloadPreview(body)
 	}
 	return string(body)
 }
