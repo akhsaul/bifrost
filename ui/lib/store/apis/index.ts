@@ -25,6 +25,8 @@ export * from "./oauth2SessionsApi";
 export * from "./pluginsApi";
 export * from "./relaysApi";
 export * from "./providersApi";
+export * from "./proxyControlApi";
+export * from "./proxyRulesApi";
 export * from "./promptsApi";
 export * from "./sessionApi";
 export * from "./skillsApi";

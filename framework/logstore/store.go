@@ -282,6 +282,17 @@ type LogStore interface {
 	DeleteRelayLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	FlushRelayLogs(ctx context.Context, since time.Time) error
 
+	// Proxy log methods (Antigravity Proxy Dashboard).
+	BatchCreateProxyLogsIfNotExists(ctx context.Context, entries []*ProxyLog) ([]string, error)
+	FindProxyLog(ctx context.Context, id string) (*ProxyLog, error)
+	SearchProxyLogs(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error)
+	GetProxyLogStats(ctx context.Context, filters ProxyLogFilters) (*ProxyLogStats, error)
+	GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilterData, error)
+	HasProxyLogs(ctx context.Context) (bool, error)
+	DeleteProxyLogs(ctx context.Context, ids []string) error
+	DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	FlushProxyLogs(ctx context.Context, since time.Time) error
+
 	// Async Job methods
 	CreateAsyncJob(ctx context.Context, job *AsyncJob) error
 	FindAsyncJobByID(ctx context.Context, id string) (*AsyncJob, error)

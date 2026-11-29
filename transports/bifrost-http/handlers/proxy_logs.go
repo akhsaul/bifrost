@@ -1,0 +1,275 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bytedance/sonic"
+	"github.com/fasthttp/router"
+	"github.com/maximhq/bifrost/framework/logstore"
+	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/valyala/fasthttp"
+)
+
+const proxyLogsMaxLimit = 1000
+
+// ProxyLogsHandler serves read/stats/filterdata/delete endpoints for Antigravity proxy logs.
+type ProxyLogsHandler struct {
+	config *lib.Config
+}
+
+// NewProxyLogsHandler creates a new ProxyLogsHandler.
+func NewProxyLogsHandler(config *lib.Config) *ProxyLogsHandler {
+	return &ProxyLogsHandler{config: config}
+}
+
+// RegisterRoutes registers /api/proxy/logs* endpoints.
+func (h *ProxyLogsHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
+	register := func(method, path string, handler fasthttp.RequestHandler) {
+		r.Handle(method, path, lib.ChainMiddlewares(handler, middlewares...))
+	}
+
+	register(fasthttp.MethodGet, "/api/proxy/logs", h.listLogs)
+	register(fasthttp.MethodGet, "/api/proxy/logs/stats", h.getStats)
+	register(fasthttp.MethodGet, "/api/proxy/logs/filterdata", h.getFilterData)
+	register(fasthttp.MethodGet, "/api/proxy/logs/{log_id}", h.getLog)
+	register(fasthttp.MethodDelete, "/api/proxy/logs", h.deleteLogs)
+}
+
+func safeProxyContext(ctx *fasthttp.RequestCtx) context.Context {
+	if ctx == nil || ctx.Conn() == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (h *ProxyLogsHandler) store(ctx *fasthttp.RequestCtx) logstore.LogStore {
+	if h.config == nil || h.config.LogsStore == nil {
+		SendError(ctx, fasthttp.StatusServiceUnavailable, "logs store is not available")
+		return nil
+	}
+	return h.config.LogsStore
+}
+
+func parseProxyLogTimeParam(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		u := t.UTC()
+		return &u, nil
+	}
+	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if sec > 1e12 {
+			u := time.UnixMilli(sec).UTC()
+			return &u, nil
+		}
+		u := time.Unix(sec, 0).UTC()
+		return &u, nil
+	}
+	return nil, fmt.Errorf("invalid timestamp %q", raw)
+}
+
+func parseProxyLogFilters(ctx *fasthttp.RequestCtx) (logstore.ProxyLogFilters, error) {
+	args := ctx.QueryArgs()
+	value := func(name string) string { return strings.TrimSpace(string(args.Peek(name))) }
+	multi := func(name string) []string {
+		var out []string
+		seen := make(map[string]struct{})
+		for _, raw := range args.PeekMulti(name) {
+			for _, part := range strings.Split(string(raw), ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					if _, ok := seen[trimmed]; !ok {
+						seen[trimmed] = struct{}{}
+						out = append(out, trimmed)
+					}
+				}
+			}
+		}
+		return out
+	}
+
+	scope := value("proxy_scope")
+	if scope == "" {
+		scope = "antigravity"
+	}
+
+	f := logstore.ProxyLogFilters{
+		ProxyScope:     scope,
+		Status:         multi("status"),
+		Dispositions:   multi("dispositions"),
+		EntryChannels:  multi("entry_channels"),
+		TargetDomains:  multi("target_domains"),
+		HTTPMethods:    multi("http_methods"),
+		BlockRuleIDs:   multi("block_rule_ids"),
+		MatchedRuleIDs: multi("matched_rule_ids"),
+		EndpointPath:   value("endpoint_path"),
+		Search:         value("search"),
+	}
+
+	if raw := value("start_time"); raw != "" {
+		t, err := parseProxyLogTimeParam(raw)
+		if err != nil {
+			return f, err
+		}
+		f.StartTime = t
+	}
+	if raw := value("end_time"); raw != "" {
+		t, err := parseProxyLogTimeParam(raw)
+		if err != nil {
+			return f, err
+		}
+		f.EndTime = t
+	}
+	if period := value("period"); period != "" {
+		start, end := ResolvePeriod(period, value("timezone"))
+		if start == nil {
+			return f, fmt.Errorf("invalid period: must be one of 1h, 6h, 24h, 7d, 30d, today, this_week, this_month")
+		}
+		f.StartTime, f.EndTime = start, end
+	}
+	return f, nil
+}
+
+func (h *ProxyLogsHandler) listLogs(ctx *fasthttp.RequestCtx) {
+	store := h.store(ctx)
+	if store == nil {
+		return
+	}
+	filters, err := parseProxyLogFilters(ctx)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+
+	pagination := logstore.PaginationOptions{
+		Limit:  25,
+		SortBy: strings.TrimSpace(string(ctx.QueryArgs().Peek("sort_by"))),
+		Order:  strings.TrimSpace(string(ctx.QueryArgs().Peek("order"))),
+	}
+	if raw := strings.TrimSpace(string(ctx.QueryArgs().Peek("limit"))); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit <= 0 || limit > proxyLogsMaxLimit {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid limit: must be between 1 and %d", proxyLogsMaxLimit))
+			return
+		}
+		pagination.Limit = limit
+	}
+	if raw := strings.TrimSpace(string(ctx.QueryArgs().Peek("offset"))); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid offset: must be zero or more")
+			return
+		}
+		pagination.Offset = offset
+	}
+	if pagination.SortBy == "" {
+		pagination.SortBy = "timestamp"
+	}
+	if pagination.Order == "" {
+		pagination.Order = "desc"
+	}
+
+	reqCtx := safeProxyContext(ctx)
+	result, err := store.SearchProxyLogs(reqCtx, filters, pagination)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to search proxy logs")
+		return
+	}
+	stats, err := store.GetProxyLogStats(reqCtx, filters)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log stats")
+		return
+	}
+	if result.Logs == nil {
+		result.Logs = []*logstore.ProxyLog{}
+	}
+	result.Stats = stats
+	SendJSON(ctx, result)
+}
+
+func (h *ProxyLogsHandler) getStats(ctx *fasthttp.RequestCtx) {
+	store := h.store(ctx)
+	if store == nil {
+		return
+	}
+	filters, err := parseProxyLogFilters(ctx)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+	stats, err := store.GetProxyLogStats(safeProxyContext(ctx), filters)
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log stats")
+		return
+	}
+	SendJSON(ctx, stats)
+}
+
+func (h *ProxyLogsHandler) getFilterData(ctx *fasthttp.RequestCtx) {
+	store := h.store(ctx)
+	if store == nil {
+		return
+	}
+	data, err := store.GetProxyLogFilterData(safeProxyContext(ctx))
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log filter data")
+		return
+	}
+	SendJSON(ctx, data)
+}
+
+func (h *ProxyLogsHandler) getLog(ctx *fasthttp.RequestCtx) {
+	store := h.store(ctx)
+	if store == nil {
+		return
+	}
+	logID, _ := ctx.UserValue("log_id").(string)
+	if strings.TrimSpace(logID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "log_id is required")
+		return
+	}
+	entry, err := store.FindProxyLog(safeProxyContext(ctx), logID)
+	if err != nil {
+		if errors.Is(err, logstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "proxy log not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to fetch proxy log")
+		return
+	}
+	// Ensure headers are deserialized and content_hidden is enforced on read as well.
+	_ = entry.DeserializeFields()
+	if entry.ContentHidden {
+		entry.RequestBody = nil
+		entry.ResponseBody = nil
+		entry.RawQuery = ""
+	}
+	SendJSON(ctx, entry)
+}
+
+func (h *ProxyLogsHandler) deleteLogs(ctx *fasthttp.RequestCtx) {
+	store := h.store(ctx)
+	if store == nil {
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := sonic.Unmarshal(ctx.PostBody(), &req); err != nil || len(req.IDs) == 0 {
+		SendError(ctx, fasthttp.StatusBadRequest, "ids are required")
+		return
+	}
+	if err := store.DeleteProxyLogs(safeProxyContext(ctx), req.IDs); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "failed to delete proxy logs")
+		return
+	}
+	lib.RecordAuditChange(ctx, "proxy_logs.deleted", "proxy_logs", "proxy_logs", "Proxy logs", auditDeletedIDs(req.IDs), nil)
+	SendJSON(ctx, map[string]any{"message": "Proxy logs deleted successfully"})
+}

@@ -168,11 +168,35 @@ func webSocketPeer(conn *ws.Conn) (remote string) {
 	return conn.RemoteAddr().String()
 }
 
+// ForwardProxyHandler intercepts HTTP_PROXY / HTTPS_PROXY (CONNECT & absolute-form HTTP)
+// and /antigravity/proxy requests before route dispatch.
+type ForwardProxyHandler interface {
+	ShouldHandle(ctx *fasthttp.RequestCtx) bool
+	Handle(ctx *fasthttp.RequestCtx)
+}
+
 // ServerRootHandler wraps the router with the server-level middlewares. The
 // base-path middleware is added outermost only when server.base_path is
 // configured, so the default chain is unchanged.
 func ServerRootHandler(cors *CorsMiddleware, config *lib.Config, router fasthttp.RequestHandler) fasthttp.RequestHandler {
-	return RequestBodyMiddleware(config)(BasePathRootHandler(config, SecurityHeadersMiddleware()(cors.Middleware()(RecoveryMiddleware(cors)(RequestDecompressionMiddleware(config)(router))))))
+	return ServerRootHandlerWithForwardProxy(cors, config, nil, router)
+}
+
+// ServerRootHandlerWithForwardProxy wraps the router with server-level middlewares and an optional
+// forward-proxy interceptor evaluated inside RecoveryMiddleware with zero extra allocations on regular routes.
+func ServerRootHandlerWithForwardProxy(cors *CorsMiddleware, config *lib.Config, forwardProxy ForwardProxyHandler, router fasthttp.RequestHandler) fasthttp.RequestHandler {
+	next := RequestDecompressionMiddleware(config)(router)
+	if forwardProxy != nil {
+		downstream := next
+		next = func(ctx *fasthttp.RequestCtx) {
+			if forwardProxy.ShouldHandle(ctx) {
+				forwardProxy.Handle(ctx)
+				return
+			}
+			downstream(ctx)
+		}
+	}
+	return RequestBodyMiddleware(config)(BasePathRootHandler(config, SecurityHeadersMiddleware()(cors.Middleware()(RecoveryMiddleware(cors)(next)))))
 }
 
 // drainRequestBodyStream discards what the handler left unread of a streamed request body, so the

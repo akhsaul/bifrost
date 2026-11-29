@@ -56,6 +56,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -574,6 +575,7 @@ type PassthroughConfig struct {
 	// AllowedRoutes, when non-empty, restricts the passthrough catch-all to exactly
 	// these method+path pairs instead of forwarding every request under StripPrefix.
 	AllowedRoutes        []PassthroughRoute
+	BarePrefixes         []string                         // optional: exact prefix paths to register without trailing /{path:*} (e.g. "/antigravity", "/antigravity/chat")
 	DirectRoutes         []string                         // optional: additional raw route patterns to register (e.g. "/v1internal:{path:*}")
 	StreamingPath        func(method, path string) bool   // optional: decides which requests stream, replacing the generic markers
 	ModelFreePath        func(method, path string) bool   // optional: requests that run no model, so model allowlists are skipped
@@ -643,11 +645,23 @@ type GenericRouter struct {
 	accessResolver    AccessResolver    // What a request may reach, for the models listing. Nil lists as before.
 	proxyEngineOnce   sync.Once
 	proxyEngine       *proxy.Engine
+	blockEngine       *proxy.BlockEngine
+	proxyLogWriter    *proxy.ProxyLogWriter
 }
 
 // SetProxyEngine sets the proxy engine for testing or custom configuration.
 func (g *GenericRouter) SetProxyEngine(engine *proxy.Engine) {
 	g.proxyEngine = engine
+}
+
+// SetBlockEngine sets the proxy blocklist engine for testing or server wiring.
+func (g *GenericRouter) SetBlockEngine(engine *proxy.BlockEngine) {
+	g.blockEngine = engine
+}
+
+// SetProxyLogWriter sets the async ProxyLog writer for Antigravity proxy traffic capture.
+func (g *GenericRouter) SetProxyLogWriter(writer *proxy.ProxyLogWriter) {
+	g.proxyLogWriter = writer
 }
 
 func (g *GenericRouter) getProxyEngine() *proxy.Engine {
@@ -790,6 +804,222 @@ func (g *GenericRouter) handleAntigravityProxy(
 	path string,
 	body []byte,
 ) (handled bool) {
+	return g.handleAntigravityProxyWithMeta(ctx, path, body, time.Now().UTC(), "", "", nil, true)
+}
+
+type antigravityProxyLogMeta struct {
+	start        time.Time
+	entryChannel string
+	targetDomain string
+	rawPath      string
+	rawQuery     string
+	reqHeaders   map[string]string
+	reqBody      []byte
+	method       string
+	userAgent    *string
+	clientIP     *string
+}
+
+func (g *GenericRouter) antigravityTargetDomain(ctx *fasthttp.RequestCtx) string {
+	if g.passthroughCfg != nil && g.passthroughCfg.UpstreamURL != "" {
+		if u, err := url.Parse(g.passthroughCfg.UpstreamURL); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	if host := strings.TrimSpace(string(ctx.Request.Header.Peek("X-Target-Host"))); host != "" {
+		return host
+	}
+	if u, err := url.Parse(antigravity.DefaultRuntimeBaseURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "daily-cloudcode-pa.googleapis.com"
+}
+
+func (g *GenericRouter) newAntigravityLogMeta(ctx *fasthttp.RequestCtx, start time.Time, rawPath, entryChannel, targetDomain string, reqHeaders map[string]string, reqBody []byte) antigravityProxyLogMeta {
+	if start.IsZero() {
+		start = time.Now().UTC()
+	}
+	if rawPath == "" {
+		rawPath = string(ctx.Path())
+	}
+	if targetDomain == "" {
+		targetDomain = g.antigravityTargetDomain(ctx)
+	}
+	if entryChannel == "" {
+		if rawPath == "/antigravity/chat" || strings.HasPrefix(rawPath, "/antigravity/chat/") {
+			entryChannel = proxy.EntryChannelChat
+		} else if isAntigravityInferencePath(rawPath) {
+			entryChannel = proxy.EntryChannelInference
+		} else {
+			entryChannel = proxy.EntryChannelPassthrough
+		}
+	}
+	if reqHeaders == nil {
+		reqHeaders = proxy.ExtractRequestHeadersMap(ctx)
+	}
+	var ua *string
+	if v := strings.TrimSpace(string(ctx.Request.Header.Peek("User-Agent"))); v != "" {
+		ua = &v
+	}
+	return antigravityProxyLogMeta{
+		start:        start,
+		entryChannel: entryChannel,
+		targetDomain: targetDomain,
+		rawPath:      rawPath,
+		rawQuery:     string(ctx.URI().QueryString()),
+		reqHeaders:   reqHeaders,
+		reqBody:      reqBody,
+		method:       string(ctx.Method()),
+		userAgent:    ua,
+		clientIP:     proxy.ExtractClientIP(ctx),
+	}
+}
+
+func writeAntigravityBlockResponse(ctx *fasthttp.RequestCtx, match *proxy.BlockMatch) int {
+	if match == nil {
+		ctx.SetStatusCode(fasthttp.StatusForbidden)
+		return fasthttp.StatusForbidden
+	}
+	switch match.Action {
+	case proxy.BlockActionSilent204:
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+		ctx.SetBody(nil)
+		return fasthttp.StatusNoContent
+	case proxy.BlockActionSilent200:
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		body := match.ResponseBody
+		if body == "" {
+			body = "{}"
+		}
+		ctx.SetBodyString(body)
+		return fasthttp.StatusOK
+	default:
+		ctx.SetStatusCode(fasthttp.StatusForbidden)
+		ctx.SetContentType("application/json")
+		body := match.ResponseBody
+		if body == "" {
+			body = `{"error":{"code":403,"message":"blocked by proxy block rule","status":"PERMISSION_DENIED"}}`
+		}
+		ctx.SetBodyString(body)
+		return fasthttp.StatusForbidden
+	}
+}
+
+func (g *GenericRouter) recordAntigravityProxyLog(
+	bifrostCtx *schemas.BifrostContext,
+	meta antigravityProxyLogMeta,
+	endpointPath string,
+	disposition string,
+	status string,
+	statusCode int,
+	stream bool,
+	provider string,
+	model string,
+	matchedRuleID *string,
+	matchedRuleName *string,
+	blockMatch *proxy.BlockMatch,
+	outgoingHeaders map[string]string,
+	respBody []byte,
+	bytesOut int64,
+	errMsg string,
+) {
+	if g.proxyLogWriter == nil {
+		return
+	}
+	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
+		return
+	}
+	latency := float64(time.Since(meta.start).Microseconds()) / 1000.0
+	entry := &logstore.ProxyLog{
+		Timestamp:             meta.start,
+		ProxyScope:            proxy.ProxyScopeAntigravity,
+		EntryChannel:          meta.entryChannel,
+		HTTPMethod:            meta.method,
+		TargetDomain:          meta.targetDomain,
+		EndpointPath:          endpointPath,
+		RawQuery:              meta.rawQuery,
+		Disposition:           disposition,
+		Status:                status,
+		StatusCode:            statusCode,
+		Stream:                stream,
+		Latency:               &latency,
+		BytesIn:               int64(len(meta.reqBody)),
+		BytesOut:              bytesOut,
+		Provider:              provider,
+		Model:                 model,
+		MatchedRuleID:         matchedRuleID,
+		MatchedRuleName:       matchedRuleName,
+		UserAgent:             meta.userAgent,
+		ClientIP:              meta.clientIP,
+		RequestHeadersParsed:  meta.reqHeaders,
+		OutgoingHeadersParsed: outgoingHeaders,
+	}
+	if len(meta.reqBody) > 0 {
+		s := string(meta.reqBody)
+		entry.RequestBody = &s
+	}
+	if len(respBody) > 0 {
+		s := string(respBody)
+		entry.ResponseBody = &s
+		if entry.BytesOut == 0 {
+			entry.BytesOut = int64(len(respBody))
+		}
+	}
+	if errMsg != "" {
+		entry.ErrorMessage = &errMsg
+	}
+	if blockMatch != nil {
+		entry.BlockRuleID = &blockMatch.RuleID
+		entry.BlockRuleName = &blockMatch.RuleName
+		entry.BlockAction = &blockMatch.Action
+	}
+	if bifrostCtx != nil {
+		if reqID := bifrost.GetStringFromContext(bifrostCtx, schemas.BifrostContextKeyRequestID); reqID != "" {
+			entry.LinkedLogID = &reqID
+		}
+		if vkID := bifrost.GetStringFromContext(bifrostCtx, schemas.BifrostContextKeyGovernanceVirtualKeyID); vkID != "" {
+			entry.VirtualKeyID = &vkID
+		}
+		if vkName := bifrost.GetStringFromContext(bifrostCtx, schemas.BifrostContextKeyGovernanceVirtualKeyName); vkName != "" {
+			entry.VirtualKeyName = &vkName
+		}
+	}
+	g.proxyLogWriter.Record(bifrostCtx, entry)
+}
+
+type capturingStreamWriter struct {
+	dst      io.Writer
+	total    int64
+	preview  bytes.Buffer
+	maxBytes int
+}
+
+func (w *capturingStreamWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.total += int64(n)
+		if rem := w.maxBytes - w.preview.Len(); rem > 0 {
+			take := n
+			if take > rem {
+				take = rem
+			}
+			w.preview.Write(p[:take])
+		}
+	}
+	return n, err
+}
+
+func (g *GenericRouter) handleAntigravityProxyWithMeta(
+	ctx *fasthttp.RequestCtx,
+	path string,
+	body []byte,
+	start time.Time,
+	entryChannel string,
+	targetDomain string,
+	reqHeaders map[string]string,
+	checkBlock bool,
+) (handled bool) {
 	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
 		return false
 	}
@@ -797,15 +1027,38 @@ func (g *GenericRouter) handleAntigravityProxy(
 		return false
 	}
 
+	meta := g.newAntigravityLogMeta(ctx, start, string(ctx.Path()), entryChannel, targetDomain, reqHeaders, body)
+	if meta.entryChannel == proxy.EntryChannelPassthrough {
+		meta.entryChannel = proxy.EntryChannelInference
+	}
+
+	if checkBlock && g.blockEngine != nil {
+		if match := g.blockEngine.Match(meta.targetDomain, path, meta.method); match != nil {
+			statusCode := writeAntigravityBlockResponse(ctx, match)
+			g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionBlocked, proxy.LogStatusBlocked, statusCode, false, "", "", nil, nil, match, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), "blocked by proxy block rule: "+match.RuleName)
+			return true
+		}
+	}
+
+	if len(body) > 0 && !gjson.ValidBytes(body) {
+		msg := "invalid JSON request body for /antigravity inference request"
+		g.sendError(ctx, nil, geminiErrorConverter, newBifrostErrorWithCode(nil, msg, fasthttp.StatusBadRequest))
+		g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", "", nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
+		return true
+	}
+
 	clientModel, modelErr := extractAntigravityModel(body)
 	if modelErr != nil {
 		g.sendError(ctx, nil, geminiErrorConverter, newBifrostErrorWithCode(modelErr, modelErr.Error(), fasthttp.StatusBadRequest))
+		g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", "", nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), modelErr.Error())
 		return true
 	}
 
 	engine := g.getProxyEngine()
 	if engine == nil || !engine.HasEnabledRules() {
-		g.sendError(ctx, nil, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		msg := "no proxy rule matched for /antigravity inference request"
+		g.sendError(ctx, nil, geminiErrorConverter, antigravityDeniedError(msg))
+		g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", clientModel, nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 
@@ -836,12 +1089,16 @@ func (g *GenericRouter) handleAntigravityProxy(
 			g.logger.Warn("[AntigravityProxy] Rule evaluation failed: %v", err)
 		}
 		cancel()
-		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		msg := "no proxy rule matched for /antigravity inference request"
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError(msg))
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", clientModel, nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 	if decision == nil || decision.TargetProvider == "" {
 		cancel()
-		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError("no proxy rule matched for /antigravity inference request"))
+		msg := "no proxy rule matched for /antigravity inference request"
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, antigravityDeniedError(msg))
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", clientModel, nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 
@@ -862,6 +1119,14 @@ func (g *GenericRouter) handleAntigravityProxy(
 		body = g.passthroughCfg.TransformBody(body)
 	}
 
+	matchedRuleID := decision.MatchedRuleID
+	matchedRuleName := decision.MatchedRuleName
+	resolvedProvider := string(decision.TargetProvider)
+	resolvedModel := decision.TargetModel
+	if resolvedModel == "" {
+		resolvedModel = clientModel
+	}
+
 	bifrostReq, convMeta, convErr := proxy.ToBifrostResponsesRequestWithMetadata(
 		bifrostCtx,
 		body,
@@ -871,6 +1136,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 	if convErr != nil {
 		cancel()
 		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostErrorWithCode(convErr, convErr.Error(), fasthttp.StatusBadRequest))
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), isStreaming, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), convErr.Error())
 		return true
 	}
 
@@ -946,6 +1212,11 @@ func (g *GenericRouter) handleAntigravityProxy(
 		resp, bifrostErr := g.client.ResponsesRequest(bifrostCtx, bifrostReq)
 		if bifrostErr != nil {
 			g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+			errText := ""
+			if bifrostErr.Error != nil {
+				errText = bifrostErr.Error.Message
+			}
+			g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 			return true
 		}
 		if resp != nil {
@@ -953,6 +1224,7 @@ func (g *GenericRouter) handleAntigravityProxy(
 		}
 		respForConverter := responsesResponseForConverter(bifrostCtx, resp)
 		g.sendSuccess(ctx, bifrostCtx, geminiErrorConverter, proxy.ToAntigravityGenerateContentResponse(respForConverter), nil)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionRouted, proxy.LogStatusSuccess, ctx.Response.StatusCode(), false, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), "")
 		return true
 	}
 
@@ -964,23 +1236,37 @@ func (g *GenericRouter) handleAntigravityProxy(
 	if bifrostErr != nil {
 		cancel()
 		g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+		errText := ""
+		if bifrostErr.Error != nil {
+			errText = bifrostErr.Error.Message
+		}
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 		return true
 	}
 
 	firstChunk, ok := <-stream
 	if !ok {
 		cancel()
-		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, "upstream stream ended before first chunk"))
+		msg := "upstream stream ended before first chunk"
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, msg))
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 	if firstChunk == nil {
 		cancel()
-		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, "upstream stream returned nil first chunk"))
+		msg := "upstream stream returned nil first chunk"
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, newBifrostError(nil, msg))
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
 		return true
 	}
 	if firstChunk.BifrostError != nil {
 		cancel()
 		g.sendError(ctx, bifrostCtx, geminiErrorConverter, firstChunk.BifrostError)
+		errText := ""
+		if firstChunk.BifrostError.Error != nil {
+			errText = firstChunk.BifrostError.Error.Message
+		}
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 		return true
 	}
 
@@ -1003,16 +1289,31 @@ func (g *GenericRouter) handleAntigravityProxy(
 	}
 
 	go func() {
+		var streamErr error
+		var capWriter *capturingStreamWriter
+		var outWriter io.Writer = &sseReaderStreamWriter{reader: reader}
+		if g.proxyLogWriter != nil {
+			capWriter = &capturingStreamWriter{dst: outWriter, maxBytes: 1 << 20}
+			outWriter = capWriter
+		}
 		defer func() {
 			if traceCompleter != nil {
 				lib.RunRecovered("antigravity proxy stream trace completer", func() { traceCompleter(nil) })
 			}
 			reader.Done()
+			if capWriter != nil {
+				disp, st, errStr := proxy.DispositionRouted, proxy.LogStatusSuccess, ""
+				if streamErr != nil {
+					disp, st, errStr = proxy.DispositionError, proxy.LogStatusError, streamErr.Error()
+				}
+				g.recordAntigravityProxyLog(bifrostCtx, meta, path, disp, st, fasthttp.StatusOK, true, resolvedProvider, resolvedModel, &matchedRuleID, &matchedRuleName, nil, nil, capWriter.preview.Bytes(), capWriter.total, errStr)
+			}
 			cancel()
 		}()
 
-		writer := bufio.NewWriter(&sseReaderStreamWriter{reader: reader})
+		writer := bufio.NewWriter(outWriter)
 		if err := proxy.StreamBifrostResponsesWithFirstChunkToAntigravitySSE(writer, firstChunk, stream, modelVersion, g.logger); err != nil {
+			streamErr = err
 			if g.logger != nil {
 				g.logger.Warn("[AntigravityProxy] Stream error: %v", err)
 			}
@@ -1134,7 +1435,14 @@ func (g *GenericRouter) RegisterRoutes(r *router.Router, middlewares ...schemas.
 			}
 		} else {
 			// Register for all methods that need forwarding
-			for _, method := range []string{fasthttp.MethodGet, fasthttp.MethodPost, fasthttp.MethodPut, fasthttp.MethodDelete, fasthttp.MethodPatch, fasthttp.MethodHead} {
+			methods := []string{fasthttp.MethodGet, fasthttp.MethodPost, fasthttp.MethodPut, fasthttp.MethodDelete, fasthttp.MethodPatch, fasthttp.MethodHead}
+			if g.passthroughCfg.Provider == schemas.Antigravity {
+				methods = append(methods, fasthttp.MethodOptions)
+			}
+			for _, method := range methods {
+				for _, bare := range g.passthroughCfg.BarePrefixes {
+					r.Handle(method, bare, catchAll)
+				}
 				for _, prefix := range g.passthroughCfg.StripPrefix {
 					r.Handle(method, prefix+"/{path:*}", catchAll)
 				}
@@ -4261,11 +4569,26 @@ func extractPassthroughSafeHeaders(ctx *fasthttp.RequestCtx, preserveProxyHeader
 
 func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	cfg := g.passthroughCfg
+	isAntigravityRoute := cfg.Provider == schemas.Antigravity
+	var start time.Time
+	var rawReqPath string
+	if isAntigravityRoute && (g.proxyLogWriter != nil || g.blockEngine != nil) {
+		start = time.Now().UTC()
+		rawReqPath = string(ctx.Path())
+	}
 
 	safeHeaders, callerAuth := extractPassthroughSafeHeaders(ctx, cfg.PreserveProxyHeaders)
 
 	passthroughErr := func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
 		return err
+	}
+
+	recordEarlyAntigravityErr := func(bifrostCtx *schemas.BifrostContext, endpointPath string, reqBody []byte, errMsg string) {
+		if !isAntigravityRoute || g.proxyLogWriter == nil {
+			return
+		}
+		meta := g.newAntigravityLogMeta(ctx, start, rawReqPath, "", "", nil, reqBody)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, endpointPath, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", "", nil, nil, nil, safeHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errMsg)
 	}
 
 	// The remainder after the prefix is concatenated onto the provider BaseURL by the
@@ -4274,12 +4597,51 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	// rejected request never reaches key selection or the upstream.
 	path, apiVersion, ok := stripPassthroughPrefix(string(ctx.Path()), cfg.StripPrefix)
 	if !ok {
-		g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(nil, "no passthrough route matches the request path", fasthttp.StatusNotFound))
+		msg := "no passthrough route matches the request path"
+		g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(nil, msg, fasthttp.StatusNotFound))
+		recordEarlyAntigravityErr(nil, string(ctx.Path()), nil, msg)
 		return
 	}
 	if err := validatePassthroughPath(path); err != nil {
 		g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+		recordEarlyAntigravityErr(nil, path, nil, err.Error())
 		return
+	}
+
+	isChatChannel := isAntigravityRoute && (rawReqPath == "/antigravity/chat" || strings.HasPrefix(rawReqPath, "/antigravity/chat/"))
+	if isChatChannel {
+		if path == "/" {
+			if passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString())) ||
+				(!ctx.Request.IsBodyStream() && gjson.GetBytes(ctx.Request.Body(), "stream").Type == gjson.True) {
+				path = "/v1internal:streamGenerateContent"
+			} else {
+				path = "/v1internal:generateContent"
+			}
+		} else if !isAntigravityInferencePath(path) {
+			msg := "only inference endpoints are permitted under /antigravity/chat"
+			g.sendError(ctx, nil, geminiErrorConverter, newBifrostErrorWithCode(nil, msg, fasthttp.StatusBadRequest))
+			var reqBody []byte
+			if !ctx.Request.IsBodyStream() {
+				reqBody = ctx.Request.Body()
+			}
+			meta := g.newAntigravityLogMeta(ctx, start, rawReqPath, proxy.EntryChannelChat, "", nil, reqBody)
+			g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, "", "", nil, nil, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), msg)
+			return
+		}
+	}
+
+	if isAntigravityRoute && g.blockEngine != nil {
+		targetDomain := g.antigravityTargetDomain(ctx)
+		if match := g.blockEngine.Match(targetDomain, path, string(ctx.Method())); match != nil {
+			statusCode := writeAntigravityBlockResponse(ctx, match)
+			var reqBody []byte
+			if !ctx.Request.IsBodyStream() {
+				reqBody = ctx.Request.Body()
+			}
+			meta := g.newAntigravityLogMeta(ctx, start, rawReqPath, "", targetDomain, nil, reqBody)
+			g.recordAntigravityProxyLog(nil, meta, path, proxy.DispositionBlocked, proxy.LogStatusBlocked, statusCode, false, "", "", nil, nil, match, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), "blocked by proxy block rule: "+match.RuleName)
+			return
+		}
 	}
 
 	// A multipart upload is passed on as its parsed form and a stream of it, never as bytes:
@@ -4288,37 +4650,45 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	form, formTypes, bodySource, err := passthroughMultipartBody(ctx)
 	if err != nil {
 		g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+		recordEarlyAntigravityErr(nil, path, nil, err.Error())
 		return
 	}
 	var body []byte
 	var bodyModel string
 	var bodyStream bool
+	isAntigravityNonInference := isAntigravityRoute && !isAntigravityInferencePath(path)
 	if form != nil {
 		bodyModel, bodyStream, err = multipartFormModelAndStream(form)
 		if err != nil {
 			g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+			recordEarlyAntigravityErr(nil, path, nil, err.Error())
 			return
 		}
 	} else {
 		body = ctx.Request.Body()
-		if g.handleAntigravityProxy(ctx, path, body) {
+		if g.handleAntigravityProxyWithMeta(ctx, path, body, start, "", "", nil, false) {
 			return
 		}
-		if cfg.TransformBody != nil && (cfg.Provider != schemas.Antigravity || isAntigravityInferencePath(path)) {
+		if cfg.TransformBody != nil && !isAntigravityNonInference {
 			body = cfg.TransformBody(body)
 		}
-		// Parse body once to get both model and stream flag.
-		bodyModel, bodyStream, err = parsePassthroughBody(string(ctx.Request.Header.ContentType()), body)
-		if err != nil {
-			g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
-			return
+		// Non-inference Antigravity paths are model-free and may carry non-JSON/empty/binary payloads verbatim.
+		if !isAntigravityNonInference {
+			// Parse body once to get both model and stream flag.
+			bodyModel, bodyStream, err = parsePassthroughBody(string(ctx.Request.Header.ContentType()), body)
+			if err != nil {
+				g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+				recordEarlyAntigravityErr(nil, path, body, err.Error())
+				return
+			}
 		}
 	}
-	if cfg.BodyModelKey != nil {
+	if cfg.BodyModelKey != nil && !isAntigravityNonInference {
 		if key := cfg.BodyModelKey(string(ctx.Method()), path); key != "" {
 			keyModel, err := passthroughBodyKeyModel(body, key)
 			if err != nil {
 				g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+				recordEarlyAntigravityErr(nil, path, body, err.Error())
 				return
 			}
 			if keyModel != "" || cfg.BodyModelKeyOnly {
@@ -4326,19 +4696,24 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 			}
 		}
 	}
-	for _, modelPath := range cfg.BodyModelPaths {
-		pathModel, err := passthroughBodyKeyModel(body, modelPath)
-		if err != nil {
-			g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
-			return
-		}
-		if pathModel != "" {
-			if bodyModel != "" && bodyModel != pathModel {
-				g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(nil, fmt.Sprintf("conflicting model fields: %q vs %q", bodyModel, pathModel), fasthttp.StatusBadRequest))
+	if !isAntigravityNonInference {
+		for _, modelPath := range cfg.BodyModelPaths {
+			pathModel, err := passthroughBodyKeyModel(body, modelPath)
+			if err != nil {
+				g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), fasthttp.StatusBadRequest))
+				recordEarlyAntigravityErr(nil, path, body, err.Error())
 				return
 			}
-			if bodyModel == "" {
-				bodyModel = pathModel
+			if pathModel != "" {
+				if bodyModel != "" && bodyModel != pathModel {
+					msg := fmt.Sprintf("conflicting model fields: %q vs %q", bodyModel, pathModel)
+					g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(nil, msg, fasthttp.StatusBadRequest))
+					recordEarlyAntigravityErr(nil, path, body, msg)
+					return
+				}
+				if bodyModel == "" {
+					bodyModel = pathModel
+				}
 			}
 		}
 	}
@@ -4366,7 +4741,14 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 			status = fasthttp.StatusForbidden
 		}
 		g.sendError(ctx, nil, passthroughErr, newBifrostErrorWithCode(err, err.Error(), status))
+		recordEarlyAntigravityErr(nil, path, body, err.Error())
 		return
+	}
+
+	var antigravityMeta *antigravityProxyLogMeta
+	if isAntigravityRoute && g.proxyLogWriter != nil {
+		m := g.newAntigravityLogMeta(ctx, start, rawReqPath, proxy.EntryChannelPassthrough, "", nil, body)
+		antigravityMeta = &m
 	}
 
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
@@ -4382,6 +4764,13 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 			errConv = geminiErrorConverter
 		}
 		g.sendError(ctx, bifrostCtx, errConv, authErr)
+		if antigravityMeta != nil {
+			errText := ""
+			if authErr.Error != nil {
+				errText = authErr.Error.Message
+			}
+			g.recordAntigravityProxyLog(bifrostCtx, *antigravityMeta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, string(provider), resolvedModel, nil, nil, nil, safeHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+		}
 		return
 	}
 	if isModelFree {
@@ -4414,9 +4803,9 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	registerPassthroughTextRewriters(bifrostCtx, passthroughparse.Classify(baseProvider, resolvedModel, passthroughReq.Method, path))
 
 	if isStreaming {
-		g.handlePassthroughStream(ctx, bifrostCtx, cancel, provider, passthroughReq)
+		g.handlePassthroughStreamWithLog(ctx, bifrostCtx, cancel, provider, passthroughReq, antigravityMeta)
 	} else {
-		g.handlePassthroughNonStream(ctx, bifrostCtx, cancel, provider, passthroughReq)
+		g.handlePassthroughNonStreamWithLog(ctx, bifrostCtx, cancel, provider, passthroughReq, antigravityMeta)
 	}
 }
 
@@ -4427,6 +4816,17 @@ func (g *GenericRouter) handlePassthroughNonStream(
 	provider schemas.ModelProvider,
 	req *schemas.BifrostPassthroughRequest,
 ) {
+	g.handlePassthroughNonStreamWithLog(ctx, bifrostCtx, cancel, provider, req, nil)
+}
+
+func (g *GenericRouter) handlePassthroughNonStreamWithLog(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	cancel context.CancelFunc,
+	provider schemas.ModelProvider,
+	req *schemas.BifrostPassthroughRequest,
+	antigravityMeta *antigravityProxyLogMeta,
+) {
 	defer cancel()
 
 	resp, bifrostErr := g.client.Passthrough(bifrostCtx, provider, req)
@@ -4435,6 +4835,13 @@ func (g *GenericRouter) handlePassthroughNonStream(
 			g.sendAntigravityPassthroughError(ctx, bifrostCtx, bifrostErr)
 		} else {
 			g.sendPassthroughError(ctx, bifrostCtx, provider, bifrostErr)
+		}
+		if antigravityMeta != nil {
+			errText := ""
+			if bifrostErr.Error != nil {
+				errText = bifrostErr.Error.Message
+			}
+			g.recordAntigravityProxyLog(bifrostCtx, *antigravityMeta, req.Path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), false, string(provider), req.Model, nil, nil, nil, req.SafeHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
 		}
 		return
 	}
@@ -4456,6 +4863,16 @@ func (g *GenericRouter) handlePassthroughNonStream(
 	identityFields.ProviderResponseHeaders = nil
 	lib.ApplyBifrostResponseHeaders(ctx, bifrostCtx, identityFields)
 	ctx.Response.SetBody(resp.Body)
+
+	if antigravityMeta != nil {
+		st := proxy.LogStatusSuccess
+		disp := proxy.DispositionPassthrough
+		if resp.StatusCode >= 400 {
+			st = proxy.LogStatusError
+			disp = proxy.DispositionError
+		}
+		g.recordAntigravityProxyLog(bifrostCtx, *antigravityMeta, req.Path, disp, st, resp.StatusCode, false, string(provider), req.Model, nil, nil, nil, req.SafeHeaders, resp.Body, int64(len(resp.Body)), "")
+	}
 }
 
 // passthroughHeartbeatEligible reports whether a passthrough stream is safe for the
@@ -4660,9 +5077,30 @@ func (g *GenericRouter) handlePassthroughStream(
 	provider schemas.ModelProvider,
 	req *schemas.BifrostPassthroughRequest,
 ) {
+	g.handlePassthroughStreamWithLog(ctx, bifrostCtx, cancel, provider, req, nil)
+}
+
+func (g *GenericRouter) handlePassthroughStreamWithLog(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	cancel context.CancelFunc,
+	provider schemas.ModelProvider,
+	req *schemas.BifrostPassthroughRequest,
+	antigravityMeta *antigravityProxyLogMeta,
+) {
 	// Deferred trace completion must be explicitly finalized after streaming ends.
 	// Without this, observability injectors (including logging) never flush final state.
 	traceCompleter, _ := ctx.UserValue(schemas.BifrostContextKeyTraceCompleter).(func([]schemas.PluginLogEntry))
+	recordStreamErr := func(bifrostErr *schemas.BifrostError) {
+		if antigravityMeta == nil {
+			return
+		}
+		errText := ""
+		if bifrostErr != nil && bifrostErr.Error != nil {
+			errText = bifrostErr.Error.Message
+		}
+		g.recordAntigravityProxyLog(bifrostCtx, *antigravityMeta, req.Path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), true, string(provider), req.Model, nil, nil, nil, req.SafeHeaders, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+	}
 
 	stream, bifrostErr := g.client.PassthroughStream(bifrostCtx, provider, req)
 	if bifrostErr != nil {
@@ -4672,6 +5110,7 @@ func (g *GenericRouter) handlePassthroughStream(
 		} else {
 			g.sendPassthroughError(ctx, bifrostCtx, provider, bifrostErr)
 		}
+		recordStreamErr(bifrostErr)
 		return
 	}
 
@@ -4679,12 +5118,16 @@ func (g *GenericRouter) handlePassthroughStream(
 	firstChunk, ok := <-stream
 	if !ok {
 		cancel()
-		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream ended before headers were received"))
+		bErr := newBifrostError(nil, "passthrough stream ended before headers were received")
+		g.sendPassthroughError(ctx, bifrostCtx, provider, bErr)
+		recordStreamErr(bErr)
 		return
 	}
 	if firstChunk == nil {
 		cancel()
-		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream returned nil first chunk"))
+		bErr := newBifrostError(nil, "passthrough stream returned nil first chunk")
+		g.sendPassthroughError(ctx, bifrostCtx, provider, bErr)
+		recordStreamErr(bErr)
 		return
 	}
 	if firstChunk.BifrostError != nil {
@@ -4694,13 +5137,16 @@ func (g *GenericRouter) handlePassthroughStream(
 		} else {
 			g.sendPassthroughError(ctx, bifrostCtx, provider, firstChunk.BifrostError)
 		}
+		recordStreamErr(firstChunk.BifrostError)
 		return
 	}
 
 	passthroughResp := firstChunk.BifrostPassthroughResponse
 	if passthroughResp == nil {
 		cancel()
-		g.sendPassthroughError(ctx, bifrostCtx, provider, newBifrostError(nil, "passthrough stream returned empty first chunk"))
+		bErr := newBifrostError(nil, "passthrough stream returned empty first chunk")
+		g.sendPassthroughError(ctx, bifrostCtx, provider, bErr)
+		recordStreamErr(bErr)
 		return
 	}
 
@@ -4765,6 +5211,27 @@ func (g *GenericRouter) handlePassthroughStream(
 	}
 
 	go func() {
+		var totalOut int64
+		var preview bytes.Buffer
+		const maxStreamPreviewBytes = 256 << 10
+		sendTracked := func(b []byte) bool {
+			if !reader.Send(b) {
+				return false
+			}
+			if antigravityMeta != nil && len(b) > 0 {
+				totalOut += int64(len(b))
+				if rem := maxStreamPreviewBytes - preview.Len(); rem > 0 {
+					take := len(b)
+					if take > rem {
+						take = rem
+					}
+					preview.Write(b[:take])
+				}
+			}
+			return true
+		}
+
+		var streamErr *schemas.BifrostError
 		defer func() {
 			if heartbeatDone != nil {
 				// Must run before reader.Done(): closing eventCh while the heartbeat
@@ -4775,6 +5242,19 @@ func (g *GenericRouter) handlePassthroughStream(
 				lib.RunRecovered("passthrough stream trace completer", func() { traceCompleter(nil) })
 			}
 			reader.Done()
+			if antigravityMeta != nil {
+				disp, st := proxy.DispositionPassthrough, proxy.LogStatusSuccess
+				errText := ""
+				if streamErr != nil {
+					disp, st = proxy.DispositionError, proxy.LogStatusError
+					if streamErr.Error != nil {
+						errText = streamErr.Error.Message
+					}
+				} else if passthroughResp.StatusCode >= 400 {
+					disp, st = proxy.DispositionError, proxy.LogStatusError
+				}
+				g.recordAntigravityProxyLog(bifrostCtx, *antigravityMeta, req.Path, disp, st, passthroughResp.StatusCode, true, string(provider), req.Model, nil, nil, nil, req.SafeHeaders, preview.Bytes(), totalOut, errText)
+			}
 			cancel()
 		}()
 
@@ -4787,7 +5267,7 @@ func (g *GenericRouter) handlePassthroughStream(
 		defer lib.RecoverStreamProducer(cancel, stream, func() {
 			if frames != nil && !frames.sawTerminal {
 				if frame := frames.failedFrame(lib.StreamProducerPanicError()); frame != nil {
-					reader.Send(frame)
+					sendTracked(frame)
 				}
 			}
 		})
@@ -4795,7 +5275,7 @@ func (g *GenericRouter) handlePassthroughStream(
 			if frames != nil {
 				body = frames.complete(body)
 			}
-			return len(body) == 0 || reader.Send(body)
+			return len(body) == 0 || sendTracked(body)
 		}
 
 		// Write the first chunk's data.
@@ -4806,7 +5286,6 @@ func (g *GenericRouter) handlePassthroughStream(
 			}
 		}
 
-		var streamErr *schemas.BifrostError
 		for chunk := range stream {
 			if chunk == nil {
 				continue
@@ -4834,15 +5313,15 @@ func (g *GenericRouter) handlePassthroughStream(
 		if frames != nil {
 			if frames.sawTerminal {
 				if len(frames.pending) > 0 && !frames.overflowed {
-					reader.Send(frames.pending)
+					sendTracked(frames.pending)
 				}
 			} else if frame := frames.failedFrame(streamErr); frame != nil {
-				reader.Send(frame)
+				sendTracked(frame)
 			}
 		} else if streamErr != nil && provider == schemas.Antigravity {
 			gemErr := gemini.ToGeminiError(streamErr)
 			if data, err := sonic.Marshal(gemErr); err == nil {
-				reader.Send([]byte("data: " + string(data) + "\n\n"))
+				sendTracked([]byte("data: " + string(data) + "\n\n"))
 			}
 		}
 	}()

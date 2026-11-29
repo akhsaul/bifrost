@@ -7100,6 +7100,84 @@ func (s *RDBConfigStore) DeleteProxyRule(ctx context.Context, id string, tx ...*
 	}))
 }
 
+// GetProxyBlockRules retrieves all proxy block rules ordered by priority ASC, created_at DESC, id ASC.
+func (s *RDBConfigStore) GetProxyBlockRules(ctx context.Context) ([]tables.TableProxyBlockRule, error) {
+	var rules []tables.TableProxyBlockRule
+	if err := s.ScopedDB(ctx).Order("priority ASC, created_at DESC, id ASC").Find(&rules).Error; err != nil {
+		return nil, s.parseGormError(err)
+	}
+	return rules, nil
+}
+
+// GetProxyBlockRule retrieves a single proxy block rule by ID.
+func (s *RDBConfigStore) GetProxyBlockRule(ctx context.Context, id string) (*tables.TableProxyBlockRule, error) {
+	var rule tables.TableProxyBlockRule
+	if err := s.ScopedDB(ctx).First(&rule, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, s.parseGormError(err)
+	}
+	return &rule, nil
+}
+
+// CreateProxyBlockRule inserts a new proxy block rule.
+func (s *RDBConfigStore) CreateProxyBlockRule(ctx context.Context, rule *tables.TableProxyBlockRule, tx ...*gorm.DB) error {
+	run := func(execTx *gorm.DB) error {
+		return execTx.Create(rule).Error
+	}
+	if len(tx) > 0 && tx[0] != nil {
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
+	}
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
+}
+
+// UpdateProxyBlockRule updates an existing proxy block rule.
+func (s *RDBConfigStore) UpdateProxyBlockRule(ctx context.Context, rule *tables.TableProxyBlockRule, tx ...*gorm.DB) error {
+	run := func(execTx *gorm.DB) error {
+		var existing tables.TableProxyBlockRule
+		if err := dbForUpdate(execTx).First(&existing, "id = ?", rule.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		rule.CreatedAt = existing.CreatedAt
+		if rule.Enabled == nil {
+			rule.Enabled = existing.Enabled
+		}
+		return execTx.Save(rule).Error
+	}
+	if len(tx) > 0 && tx[0] != nil {
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
+	}
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
+}
+
+// DeleteProxyBlockRule deletes a proxy block rule by ID.
+func (s *RDBConfigStore) DeleteProxyBlockRule(ctx context.Context, id string, tx ...*gorm.DB) error {
+	run := func(execTx *gorm.DB) error {
+		result := execTx.Delete(&tables.TableProxyBlockRule{}, "id = ?", id)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}
+	if len(tx) > 0 && tx[0] != nil {
+		return s.parseGormError(run(tx[0].WithContext(ctx)))
+	}
+	return s.parseGormError(s.DB().WithContext(ctx).Transaction(func(inner *gorm.DB) error {
+		return run(inner.WithContext(ctx))
+	}))
+}
+
 // GetCountTokenRules retrieves all count token rules ordered by priority ASC, created_at DESC, id ASC.
 func (s *RDBConfigStore) GetCountTokenRules(ctx context.Context) ([]tables.TableCountTokenRule, error) {
 	var rules []tables.TableCountTokenRule

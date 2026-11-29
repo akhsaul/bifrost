@@ -29,6 +29,7 @@ const TimeFilterPages = new Set([
 	"/workspace/mcp-logs",
 	"/workspace/agent-logs",
 	"/workspace/relay-logs",
+	"/workspace/proxy",
 ]);
 
 export const preserveTimeFilters = (baseHref: string, subItemUrl: string, pathname: string, search: string): string => {

@@ -62,6 +62,11 @@ type RelayLogRetentionManager interface {
 	DeleteRelayLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
 }
 
+// ProxyLogRetentionManager is implemented by stores that can expire proxy_logs rows.
+type ProxyLogRetentionManager interface {
+	DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
+}
+
 // WarpTopicRetentionManager is implemented by stores that keep Warp's topic
 // rows. Optional for the same reason MCPToolLogRetentionManager is. Both tables
 // hold rows about individual logs, and expire on the log's own created time so
@@ -204,13 +209,14 @@ func (c *LogsCleaner) cleanupOldLogs(ctx context.Context) {
 
 	mcp, hasMCP := c.manager.(MCPToolLogRetentionManager)
 	topics, hasTopics := c.manager.(WarpTopicRetentionManager)
+	proxyLogs, hasProxyLogs := c.manager.(ProxyLogRetentionManager)
 	// A logs backlog can outlast the whole pass, and a logs delete can fail on
 	// every run. Neither may starve the tables after it of retention, so logs get
 	// their own sub-deadline that leaves a reserved share of the pass for the
 	// rest, and the rest run whatever the logs outcome, unless the pass itself
 	// has ended (stopped or past its deadline).
 	logsCtx, cancelLogs := ctx, context.CancelFunc(func() {})
-	if deadline, ok := ctx.Deadline(); ok && (hasMCP || hasTopics) {
+	if deadline, ok := ctx.Deadline(); ok && (hasMCP || hasTopics || hasProxyLogs) {
 		logsBudget := time.Until(deadline) * cleanupLogsShareNum / cleanupLogsShareDen
 		logsCtx, cancelLogs = context.WithTimeout(ctx, logsBudget)
 	}
@@ -232,6 +238,9 @@ func (c *LogsCleaner) cleanupOldLogs(ctx context.Context) {
 	}
 	if endpoints, ok := c.manager.(RelayLogRetentionManager); ok {
 		rest = append(rest, expiringTable{"relay logs", endpoints.DeleteRelayLogsBatch})
+	}
+	if hasProxyLogs {
+		rest = append(rest, expiringTable{"proxy logs", proxyLogs.DeleteProxyLogsBatch})
 	}
 	if hasTopics {
 		rest = append(rest,

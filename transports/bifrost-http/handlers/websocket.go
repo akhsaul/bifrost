@@ -15,6 +15,7 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/fasthttp/websocket"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/valyala/fasthttp"
 )
@@ -318,6 +319,28 @@ func (h *WebSocketHandler) BroadcastEvent(eventType string, data interface{}) {
 	}
 
 	h.BroadcastMarshaledMessage(bytes)
+}
+
+// BroadcastProxyLog sends a real-time proxy_log event matching {"type": "proxy_log", "operation": ..., "payload": ...}.
+func (h *WebSocketHandler) BroadcastProxyLog(operation string, entry *logstore.ProxyLog) {
+	if h == nil || entry == nil {
+		return
+	}
+	message := struct {
+		Type      string            `json:"type"`
+		Operation string            `json:"operation"`
+		Payload   *logstore.ProxyLog `json:"payload"`
+	}{
+		Type:      "proxy_log",
+		Operation: operation,
+		Payload:   entry,
+	}
+	data, err := sonic.Marshal(message)
+	if err != nil {
+		logger.Error("failed to marshal proxy_log event: %v", err)
+		return
+	}
+	h.BroadcastMarshaledMessage(data)
 }
 
 // BroadcastNotification sends a dedicated notification event only to clients

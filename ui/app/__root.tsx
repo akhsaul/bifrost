@@ -14,6 +14,9 @@ export const Route = createRootRoute({
 		if (location.pathname === "/" || location.pathname === "") {
 			throw redirect({ to: "/login" });
 		}
+		if (location.pathname === "/workspace/proxy-rules" || location.pathname === "/workspace/proxy-rules/") {
+			throw redirect({ to: "/workspace/proxy/rules" });
+		}
 	},
 	component: RootComponent,
 });

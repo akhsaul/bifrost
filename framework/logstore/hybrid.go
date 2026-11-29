@@ -3223,6 +3223,44 @@ func (h *HybridLogStore) DeleteRelayLogsBatch(ctx context.Context, cutoff time.T
 	return h.inner.DeleteRelayLogsBatch(ctx, cutoff, batchSize)
 }
 
+// Proxy log methods - delegated directly to the inner store.
+
+func (h *HybridLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context, entries []*ProxyLog) ([]string, error) {
+	return h.inner.BatchCreateProxyLogsIfNotExists(ctx, entries)
+}
+
+func (h *HybridLogStore) FindProxyLog(ctx context.Context, id string) (*ProxyLog, error) {
+	return h.inner.FindProxyLog(ctx, id)
+}
+
+func (h *HybridLogStore) SearchProxyLogs(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
+	return h.inner.SearchProxyLogs(ctx, filters, pagination)
+}
+
+func (h *HybridLogStore) GetProxyLogStats(ctx context.Context, filters ProxyLogFilters) (*ProxyLogStats, error) {
+	return h.inner.GetProxyLogStats(ctx, filters)
+}
+
+func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilterData, error) {
+	return h.inner.GetProxyLogFilterData(ctx)
+}
+
+func (h *HybridLogStore) HasProxyLogs(ctx context.Context) (bool, error) {
+	return h.inner.HasProxyLogs(ctx)
+}
+
+func (h *HybridLogStore) DeleteProxyLogs(ctx context.Context, ids []string) error {
+	return h.inner.DeleteProxyLogs(ctx, ids)
+}
+
+func (h *HybridLogStore) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	return h.inner.DeleteProxyLogsBatch(ctx, cutoff, batchSize)
+}
+
+func (h *HybridLogStore) FlushProxyLogs(ctx context.Context, since time.Time) error {
+	return h.inner.FlushProxyLogs(ctx, since)
+}
+
 // Complexity suggestion methods - delegated directly. Suggestions, runs and
 // pending vector deletes hold no payloads, so they stay in the database.
 

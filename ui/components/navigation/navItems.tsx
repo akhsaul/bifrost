@@ -266,6 +266,32 @@ export function useNavItems(): NavItem[] {
 				],
 			},
 			{
+				id: "proxy",
+				title: "Proxy",
+				url: "/workspace/proxy",
+				icon: ArrowRightLeft,
+				description: "Antigravity proxy traffic dashboard, blocklist, and routing rules",
+				hasAccess: hasLogsAccess || hasRoutingRulesAccess,
+				subItems: [
+					{
+						id: "proxy.dashboard",
+						title: "Dashboard",
+						url: "/workspace/proxy",
+						icon: ChartColumnBig,
+						description: "Monitor Antigravity proxy traffic and block unwanted endpoints or domains",
+						hasAccess: hasLogsAccess,
+					},
+					{
+						id: "proxy.rules",
+						title: "Proxy Rules",
+						url: "/workspace/proxy/rules",
+						icon: ArrowRightLeft,
+						description: "Antigravity request proxying rules",
+						hasAccess: hasRoutingRulesAccess,
+					},
+				],
+			},
+			{
 				id: "models",
 				title: t("nav.models"),
 				url: "/workspace/providers",
@@ -299,14 +325,6 @@ export function useNavItems(): NavItem[] {
 						title: t("nav.routingRules"),
 						url: "/workspace/routing-rules",
 						icon: Network,
-						hasAccess: hasRoutingRulesAccess,
-					},
-					{
-						id: "models.proxy-rules",
-						title: "Proxy Rules",
-						url: "/workspace/proxy-rules",
-						icon: ArrowRightLeft,
-						description: "Antigravity request proxying rules",
 						hasAccess: hasRoutingRulesAccess,
 					},
 					{

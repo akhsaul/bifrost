@@ -24,11 +24,17 @@ type ProxyReloader interface {
 	ReloadProxyRules(ctx context.Context) error
 }
 
-// ProxyHandler handles HTTP requests for proxy rules management.
+// ProxyBlockRuleReloader notifies the live block engine after proxy block rule writes.
+type ProxyBlockRuleReloader interface {
+	ReloadProxyBlockRules(ctx context.Context) error
+}
+
+// ProxyHandler handles HTTP requests for proxy rules and blocklist management.
 type ProxyHandler struct {
-	configStore configstore.ConfigStore
-	reloader    ProxyReloader
-	logger      schemas.Logger
+	configStore       configstore.ConfigStore
+	reloader          ProxyReloader
+	blockRuleReloader ProxyBlockRuleReloader
+	logger            schemas.Logger
 }
 
 // NewProxyHandler creates a new ProxyHandler.
@@ -36,14 +42,24 @@ func NewProxyHandler(configStore configstore.ConfigStore, reloader ProxyReloader
 	if configStore == nil {
 		return nil, fmt.Errorf("config store is required")
 	}
+	var blockReloader ProxyBlockRuleReloader
+	if br, ok := reloader.(ProxyBlockRuleReloader); ok {
+		blockReloader = br
+	}
 	return &ProxyHandler{
-		configStore: configStore,
-		reloader:    reloader,
-		logger:      logger,
+		configStore:       configStore,
+		reloader:          reloader,
+		blockRuleReloader: blockReloader,
+		logger:            logger,
 	}, nil
 }
 
-// RegisterRoutes registers the proxy rules CRUD endpoints.
+// SetBlockRuleReloader overrides the reload callback for proxy block rule updates.
+func (h *ProxyHandler) SetBlockRuleReloader(reloader ProxyBlockRuleReloader) {
+	h.blockRuleReloader = reloader
+}
+
+// RegisterRoutes registers the proxy rules and proxy blocklist CRUD endpoints.
 func (h *ProxyHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
 	register := func(method, path string, handler fasthttp.RequestHandler) {
 		r.Handle(method, path, lib.ChainMiddlewares(handler, middlewares...))
@@ -54,6 +70,12 @@ func (h *ProxyHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.B
 	register(fasthttp.MethodGet, "/api/proxy/rules/{rule_id}", h.getProxyRule)
 	register(fasthttp.MethodPut, "/api/proxy/rules/{rule_id}", h.updateProxyRule)
 	register(fasthttp.MethodDelete, "/api/proxy/rules/{rule_id}", h.deleteProxyRule)
+
+	register(fasthttp.MethodGet, "/api/proxy/block-rules", h.getProxyBlockRules)
+	register(fasthttp.MethodPost, "/api/proxy/block-rules", h.createProxyBlockRule)
+	register(fasthttp.MethodGet, "/api/proxy/block-rules/{rule_id}", h.getProxyBlockRule)
+	register(fasthttp.MethodPut, "/api/proxy/block-rules/{rule_id}", h.updateProxyBlockRule)
+	register(fasthttp.MethodDelete, "/api/proxy/block-rules/{rule_id}", h.deleteProxyBlockRule)
 }
 
 // ProxyTarget represents a single target entry in a proxy rule request payload.
@@ -588,5 +610,229 @@ func (h *ProxyHandler) deleteProxyRule(ctx *fasthttp.RequestCtx) {
 	lib.RecordAuditChange(ctx, "proxy_rule.deleted", "proxy_rule", ruleID, existing.Name, existing, nil)
 	SendJSON(ctx, map[string]any{
 		"message": "Proxy rule deleted successfully",
+	})
+}
+
+// ProxyBlockRuleRequest represents the create/update payload for a proxy block rule.
+type ProxyBlockRuleRequest struct {
+	Name         string  `json:"name"`
+	Description  string  `json:"description,omitempty"`
+	Enabled      *bool   `json:"enabled,omitempty"`
+	Priority     *int    `json:"priority,omitempty"`
+	TargetDomain string  `json:"target_domain,omitempty"`
+	EndpointPath string  `json:"endpoint_path,omitempty"`
+	HTTPMethod   string  `json:"http_method,omitempty"`
+	Action       string  `json:"action,omitempty"`
+	ResponseBody *string `json:"response_body,omitempty"`
+}
+
+func (h *ProxyHandler) reloadProxyBlockRules(ctx context.Context) error {
+	if h.blockRuleReloader != nil {
+		return h.blockRuleReloader.ReloadProxyBlockRules(ctx)
+	}
+	if br, ok := h.reloader.(ProxyBlockRuleReloader); ok && br != nil {
+		return br.ReloadProxyBlockRules(ctx)
+	}
+	return nil
+}
+
+// getProxyBlockRules lists all configured proxy block rules.
+func (h *ProxyHandler) getProxyBlockRules(ctx *fasthttp.RequestCtx) {
+	rulesList, err := h.configStore.GetProxyBlockRules(safeProxyContext(ctx))
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to get proxy block rules")
+		return
+	}
+	if rulesList == nil {
+		rulesList = []configstoreTables.TableProxyBlockRule{}
+	}
+	SendJSON(ctx, map[string]any{
+		"rules":       rulesList,
+		"total_count": len(rulesList),
+	})
+}
+
+// getProxyBlockRule retrieves a single proxy block rule by ID.
+func (h *ProxyHandler) getProxyBlockRule(ctx *fasthttp.RequestCtx) {
+	ruleID, ok := ctx.UserValue("rule_id").(string)
+	if !ok || strings.TrimSpace(ruleID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "rule_id is required")
+		return
+	}
+
+	rule, err := h.configStore.GetProxyBlockRule(safeProxyContext(ctx), ruleID)
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Proxy block rule not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to get proxy block rule")
+		return
+	}
+	SendJSON(ctx, rule)
+}
+
+// createProxyBlockRule creates a new proxy block rule and hot-reloads the live BlockEngine.
+func (h *ProxyHandler) createProxyBlockRule(ctx *fasthttp.RequestCtx) {
+	var req ProxyBlockRuleRequest
+	if err := sonic.Unmarshal(ctx.PostBody(), &req); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid JSON body: %v", err))
+		return
+	}
+
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	priority := 0
+	if req.Priority != nil {
+		priority = *req.Priority
+	}
+
+	rule := &configstoreTables.TableProxyBlockRule{
+		ID:           uuid.NewString(),
+		Name:         req.Name,
+		Description:  req.Description,
+		Enabled:      &enabled,
+		Priority:     priority,
+		TargetDomain: req.TargetDomain,
+		EndpointPath: req.EndpointPath,
+		HTTPMethod:   req.HTTPMethod,
+		Action:       req.Action,
+		ResponseBody: req.ResponseBody,
+	}
+	if err := configstoreTables.NormalizeAndValidateProxyBlockRule(rule); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+
+	reqCtx := safeProxyContext(ctx)
+	if err := h.configStore.CreateProxyBlockRule(reqCtx, rule); err != nil {
+		if errors.Is(err, configstore.ErrAlreadyExists) {
+			SendError(ctx, fasthttp.StatusConflict, err.Error())
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create proxy block rule: %v", err))
+		return
+	}
+
+	if err := h.reloadProxyBlockRules(reqCtx); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to reload proxy block rules: %v", err))
+		return
+	}
+
+	lib.RecordAuditChange(ctx, "proxy_block_rule.created", "proxy_block_rule", rule.ID, rule.Name, nil, rule)
+	ctx.SetStatusCode(fasthttp.StatusCreated)
+	SendJSON(ctx, rule)
+}
+
+// updateProxyBlockRule updates an existing proxy block rule and hot-reloads the live BlockEngine.
+func (h *ProxyHandler) updateProxyBlockRule(ctx *fasthttp.RequestCtx) {
+	ruleID, ok := ctx.UserValue("rule_id").(string)
+	if !ok || strings.TrimSpace(ruleID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "rule_id is required")
+		return
+	}
+
+	var req ProxyBlockRuleRequest
+	if err := sonic.Unmarshal(ctx.PostBody(), &req); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid JSON body: %v", err))
+		return
+	}
+
+	reqCtx := safeProxyContext(ctx)
+	existing, err := h.configStore.GetProxyBlockRule(reqCtx, ruleID)
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Proxy block rule not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to get proxy block rule")
+		return
+	}
+
+	prev := *existing
+	updated := *existing
+	if req.Name != "" {
+		updated.Name = req.Name
+	}
+	if req.Description != "" || len(req.Description) == 0 {
+		// Allow explicit clearing if sent; check raw fields via partial semantics?
+		updated.Description = req.Description
+	}
+	if req.Enabled != nil {
+		enabled := *req.Enabled
+		updated.Enabled = &enabled
+	}
+	if req.Priority != nil {
+		updated.Priority = *req.Priority
+	}
+	updated.TargetDomain = req.TargetDomain
+	updated.EndpointPath = req.EndpointPath
+	updated.HTTPMethod = req.HTTPMethod
+	if req.Action != "" {
+		updated.Action = req.Action
+	}
+	updated.ResponseBody = req.ResponseBody
+
+	if err := configstoreTables.NormalizeAndValidateProxyBlockRule(&updated); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := h.configStore.UpdateProxyBlockRule(reqCtx, &updated); err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Proxy block rule not found")
+			return
+		}
+		if errors.Is(err, configstore.ErrAlreadyExists) {
+			SendError(ctx, fasthttp.StatusConflict, err.Error())
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update proxy block rule: %v", err))
+		return
+	}
+
+	if err := h.reloadProxyBlockRules(reqCtx); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to reload proxy block rules: %v", err))
+		return
+	}
+
+	lib.RecordAuditChange(ctx, "proxy_block_rule.updated", "proxy_block_rule", ruleID, updated.Name, &prev, &updated)
+	SendJSON(ctx, &updated)
+}
+
+// deleteProxyBlockRule deletes a proxy block rule and hot-reloads the live BlockEngine.
+func (h *ProxyHandler) deleteProxyBlockRule(ctx *fasthttp.RequestCtx) {
+	ruleID, ok := ctx.UserValue("rule_id").(string)
+	if !ok || strings.TrimSpace(ruleID) == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "rule_id is required")
+		return
+	}
+
+	reqCtx := safeProxyContext(ctx)
+	existing, err := h.configStore.GetProxyBlockRule(reqCtx, ruleID)
+	if err != nil {
+		if errors.Is(err, configstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "Proxy block rule not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, "Failed to get proxy block rule")
+		return
+	}
+
+	if err := h.configStore.DeleteProxyBlockRule(reqCtx, ruleID); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to delete proxy block rule: %v", err))
+		return
+	}
+
+	if err := h.reloadProxyBlockRules(reqCtx); err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to reload proxy block rules: %v", err))
+		return
+	}
+
+	lib.RecordAuditChange(ctx, "proxy_block_rule.deleted", "proxy_block_rule", ruleID, existing.Name, existing, nil)
+	SendJSON(ctx, map[string]any{
+		"message": "Proxy block rule deleted successfully",
 	})
 }

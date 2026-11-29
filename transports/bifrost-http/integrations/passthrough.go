@@ -303,13 +303,18 @@ func NewGenAIPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.Handler
 }
 
 // NewAntigravityPassthroughRouter creates a passthrough router for Antigravity requests from agy-cli
-// and compatible tools, supporting /antigravity, /antigravity_passthrough, and direct /v1internal: routes.
+// and compatible tools, supporting /antigravity, /antigravity/chat, /antigravity_passthrough, and direct /v1internal: routes.
 func NewAntigravityPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.HandlerStore, accessResolver AccessResolver, logger schemas.Logger) *PassthroughRouter {
 	return NewPassthroughRouter(client, handlerStore, accessResolver, logger, &PassthroughConfig{
 		Provider:      schemas.Antigravity,
 		TransformBody: proxy.CustomizeProxySystemInstruction,
 		StripPrefix: []string{
+			"/antigravity/chat",
 			"/antigravity_passthrough",
+			"/antigravity",
+		},
+		BarePrefixes: []string{
+			"/antigravity/chat",
 			"/antigravity",
 		},
 		DirectRoutes: []string{
@@ -323,9 +328,7 @@ func NewAntigravityPassthroughRouter(client *bifrost.Bifrost, handlerStore lib.H
 			return strings.Contains(path, "streamGenerateContent")
 		},
 		ModelFreePath: func(method, path string) bool {
-			return strings.Contains(path, "loadCodeAssist") ||
-				strings.Contains(path, "fetchAvailableModels") ||
-				strings.Contains(path, "retrieveUserQuotaSummary")
+			return !isAntigravityInferencePath(path)
 		},
 		BodyModelPaths:       []string{"request.model"},
 		PreserveProxyHeaders: true,

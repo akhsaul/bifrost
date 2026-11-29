@@ -622,6 +622,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_kiro_key_config_columns"}, run: migrationAddKiroKeyConfigColumns},
 	{IDs: []string{"add_model_router_semantic_warmup_column"}, run: migrationAddModelRouterSemanticWarmupColumn},
 	{IDs: []string{"add_count_token_rules_table"}, run: migrationAddCountTokenRulesTable},
+	{IDs: []string{"add_proxy_block_rules_table"}, run: migrationAddProxyBlockRulesTable},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -1364,6 +1365,19 @@ func migrationAddProxyRulesTable(ctx context.Context, db *gorm.DB, logger schema
 		},
 		Rollback: func(*gorm.DB) error {
 			return fmt.Errorf("%s is non-rollbackable: dropping the proxy_rules table would permanently delete proxy rules", migrationName)
+		},
+	})
+}
+
+func migrationAddProxyBlockRulesTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_proxy_block_rules_table"
+	return RunSingleMigration(ctx, nil, db, logger, &migrator.Migration{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			return tx.WithContext(ctx).AutoMigrate(&tables.TableProxyBlockRule{})
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: dropping the proxy_block_rules table would permanently delete proxy block rules", migrationName)
 		},
 	})
 }

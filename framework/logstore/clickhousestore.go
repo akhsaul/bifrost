@@ -625,7 +625,7 @@ func (s *ClickHouseLogStore) BatchCreateMCPToolLogsIfNotExists(ctx context.Conte
 const chLogTimestampWindow = time.Second
 
 // chIDLookupTables are the tables whose rows are read back by id under FINAL.
-var chIDLookupTables = []string{"logs", "agent_logs", "relay_logs", "mcp_tool_logs"}
+var chIDLookupTables = []string{"logs", "agent_logs", "relay_logs", "mcp_tool_logs", "proxy_logs"}
 
 // chMutableSkipIndexes lists, as an ignore_data_skipping_indices value, every
 // skip index on chIDLookupTables except those on id. Names that do not exist on
@@ -1432,6 +1432,14 @@ func (s *ClickHouseLogStore) FlushRelayLogs(ctx context.Context, since time.Time
 	return nil
 }
 
+// FlushProxyLogs removes stale processing proxy log rows.
+func (s *ClickHouseLogStore) FlushProxyLogs(ctx context.Context, since time.Time) error {
+	if err := s.chFlushProcessing(ctx, "proxy_logs", since); err != nil {
+		return fmt.Errorf("failed to cleanup old processing proxy logs: %w", err)
+	}
+	return nil
+}
+
 // DeleteExpiredAsyncJobs deletes async jobs whose expiry has passed with one
 // lightweight delete; the count is selected first because mutations never
 // report rows affected.
@@ -2057,6 +2065,72 @@ func (s *ClickHouseLogStore) DeleteRelayLogs(ctx context.Context, ids []string) 
 		return nil
 	}
 	return s.chLightweightDelete(ctx, "relay_logs", "id IN ?", entryIDs)
+}
+
+// BatchCreateProxyLogsIfNotExists inserts ProxyLog rows whose IDs are absent and returns the inserted IDs.
+func (s *ClickHouseLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context, entries []*ProxyLog) ([]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(entries))
+	inserted := make([]string, 0, len(entries))
+	err := forEachRMWChunk(entries, func(chunk []*ProxyLog) error {
+		fresh := make([]*ProxyLog, 0, len(chunk))
+		ids := make([]string, 0, len(chunk))
+		for _, entry := range chunk {
+			if entry == nil {
+				continue
+			}
+			if _, ok := seen[entry.ID]; ok {
+				continue
+			}
+			seen[entry.ID] = struct{}{}
+			fresh = append(fresh, entry)
+			ids = append(ids, entry.ID)
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		defer s.lockRMWBatch("proxy_logs", ids)()
+		missing, err := chFilterMissing(ctx, s.db, "proxy_logs", fresh, func(l *ProxyLog) string { return l.ID }, func(l *ProxyLog) time.Time { return l.Timestamp })
+		if err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if err := s.db.WithContext(ctx).Create(&missing).Error; err != nil {
+			return err
+		}
+		for _, entry := range missing {
+			inserted = append(inserted, entry.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return inserted, nil
+}
+
+// DeleteProxyLogsBatch removes proxy_logs rows older than cutoff.
+func (s *ClickHouseLogStore) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, _ int) (int64, error) {
+	return s.chRetentionDelete(ctx, "proxy_logs", "timestamp", cutoff)
+}
+
+// DeleteProxyLogs deletes the identified proxy_logs rows with a lightweight delete.
+func (s *ClickHouseLogStore) DeleteProxyLogs(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var entryIDs []string
+	if err := s.ScopedDB(ctx).Model(&ProxyLog{}).Where("id IN ?", ids).Pluck("id", &entryIDs).Error; err != nil {
+		return err
+	}
+	if len(entryIDs) == 0 {
+		return nil
+	}
+	return s.chLightweightDelete(ctx, "proxy_logs", "id IN ?", entryIDs)
 }
 
 // --- Complexity phrase suggestions ---

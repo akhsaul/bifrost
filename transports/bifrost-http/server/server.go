@@ -317,6 +317,9 @@ type BifrostHTTPServer struct {
 	IntegrationHandler   *handlers.IntegrationHandler
 	countTokenEngine     *counttoken.Engine
 	proxyEngine          *proxy.Engine
+	blockEngine          *proxy.BlockEngine
+	proxyLogWriter       *proxy.ProxyLogWriter
+	forwardProxy         *proxy.ForwardProxy
 	wsLiveHandler        *handlers.WSLiveHandler
 	wsSpeechHandler      *handlers.WSSpeechSessionHandler
 	webrtcLiveHandler    *handlers.WebRTCLiveHandler
@@ -1593,6 +1596,39 @@ func (s *BifrostHTTPServer) ReloadProxyRules(ctx context.Context) error {
 		return nil
 	}
 	return s.proxyEngine.Reload(ctx)
+}
+
+// ReloadProxyBlockRules reloads the live proxy blocklist snapshot from the config store.
+func (s *BifrostHTTPServer) ReloadProxyBlockRules(ctx context.Context) error {
+	if s.blockEngine == nil {
+		return nil
+	}
+	return s.blockEngine.Reload(ctx)
+}
+
+type serverProxyLogPolicy struct {
+	config *lib.Config
+}
+
+func (p serverProxyLogPolicy) IsContentLoggingDisabled() bool {
+	if p.config == nil || p.config.ClientConfig == nil {
+		return false
+	}
+	return p.config.ClientConfig.DisableContentLogging
+}
+
+func (p serverProxyLogPolicy) GetRedactSensitiveHeaders() []string {
+	if p.config == nil || p.config.ClientConfig == nil {
+		return nil
+	}
+	return p.config.ClientConfig.RedactSensitiveHeaders
+}
+
+func (p serverProxyLogPolicy) ShouldCaptureClientIP() bool {
+	if p.config == nil {
+		return false
+	}
+	return p.config.ShouldCaptureClientIP()
 }
 
 // ReloadWebhookEndpoint refreshes a single webhook endpoint in the in-memory
@@ -3138,6 +3174,17 @@ func (s *BifrostHTTPServer) RegisterInferenceRoutes(ctx context.Context, middlew
 	if s.proxyEngine != nil {
 		s.IntegrationHandler.SetProxyEngine(s.proxyEngine)
 	}
+	if s.blockEngine != nil {
+		s.IntegrationHandler.SetBlockEngine(s.blockEngine)
+	}
+	if s.proxyLogWriter != nil {
+		s.IntegrationHandler.SetProxyLogWriter(s.proxyLogWriter)
+	}
+	if s.forwardProxy != nil {
+		fpMiddleware := lib.ChainMiddlewares(s.forwardProxy.Handle, middlewares...)
+		s.Router.ANY("/antigravity/proxy", fpMiddleware)
+		s.Router.ANY("/antigravity/proxy/{path:*}", fpMiddleware)
+	}
 	mcpInferenceHandler := handlers.NewMCPInferenceHandler(s.Client, s.Config)
 	// Serve by-ID virtual key lookups on the /mcp JWT auth path from the
 	// governance in-memory store (avoiding a per-request DB read). Best-effort:
@@ -3538,6 +3585,7 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	if proxyHandler != nil {
 		proxyHandler.RegisterRoutes(s.Router, middlewares...)
 	}
+	handlers.NewProxyLogsHandler(s.Config).RegisterRoutes(s.Router, middlewares...)
 	if countTokenRulesHandler != nil {
 		countTokenRulesHandler.RegisterRoutes(s.Router, middlewares...)
 	}
@@ -3898,6 +3946,18 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	// Log callbacks are registered later in RegisterAPIRoutes when logging plugin is available.
 	s.WebSocketHandler = handlers.NewWebSocketHandler(s.Ctx, s.Config.ClientConfig.AllowedOrigins)
 	s.Config.EventBroadcaster = s.WebSocketHandler.BroadcastEvent
+	if s.proxyLogWriter == nil {
+		s.proxyLogWriter = proxy.NewProxyLogWriter(
+			s.Config.LogsStore,
+			serverProxyLogPolicy{config: s.Config},
+			func(op string, entry *logstore.ProxyLog) {
+				if s.WebSocketHandler != nil {
+					s.WebSocketHandler.BroadcastProxyLog(op, entry)
+				}
+			},
+			logger,
+		)
+	}
 	s.NotificationService = handlers.NewNotificationService(s.Config.ConfigStore, s.WebSocketHandler)
 	s.Config.NotificationPublisher = s.NotificationService.Publish
 	s.NotificationService.Start(s.Ctx)
@@ -4241,6 +4301,28 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		}
 		s.proxyEngine = proxyEngine
 	}
+	if s.blockEngine == nil {
+		var blockProvider proxy.BlockRuleProvider
+		if s.Config != nil && s.Config.ConfigStore != nil {
+			blockProvider = s.Config.ConfigStore
+		}
+		blockEngine, err := proxy.NewBlockEngine(blockProvider, logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize proxy block engine: %v", err)
+		}
+		s.blockEngine = blockEngine
+	}
+	if s.forwardProxy == nil {
+		listenAddr := ""
+		if s.Port != "" {
+			host := s.Host
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			listenAddr = net.JoinHostPort(host, s.Port)
+		}
+		s.forwardProxy = proxy.NewForwardProxy(s.blockEngine, s.proxyLogWriter, logger, listenAddr)
+	}
 
 	bifrostMCPMiddlewares := slices.Clone(apiMiddlewares)
 	err = s.RegisterAPIRoutes(s.Ctx, s, apiMiddlewares...)
@@ -4347,7 +4429,7 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 	maxRequestBodySizeMB := s.Config.ClientConfig.MaxRequestBodySizeMB
 	lib.ApplyBodyBufferPoolLimit(s.Config.ServerConfig, maxRequestBodySizeMB*1024*1024)
 	// Create fasthttp server instance
-	s.Server = newFastHTTPServer(handlers.ServerRootHandler(s.CORSMiddleware, s.Config, s.Router.Handler), maxRequestBodySizeMB, s.Config.ServerConfig.ReadBufferSize, logger.Warn)
+	s.Server = newFastHTTPServer(handlers.ServerRootHandlerWithForwardProxy(s.CORSMiddleware, s.Config, s.forwardProxy, s.Router.Handler), maxRequestBodySizeMB, s.Config.ServerConfig.ReadBufferSize, logger.Warn)
 	s.StartBifrostMCP(s.Ctx, handlers.DefaultOpenAPIURL, s.Server.Handler, s.Server.MaxRequestBodySize, s.Server.ReadBufferSize, bifrostMCPMiddlewares...)
 	startSkillsOrphanCleanupWorker(s.Ctx, s.Config, nil)
 	// Keep the live model catalog current after boot. Without this, a model an
@@ -4529,6 +4611,9 @@ func (s *BifrostHTTPServer) Start() error {
 			if s.LogsCleaner != nil {
 				logger.Info("stopping log retention cleaner...")
 				s.LogsCleaner.StopCleanupRoutine()
+			}
+			if s.proxyLogWriter != nil {
+				s.proxyLogWriter.Close(shutdownCtx)
 			}
 			if s.AsyncJobCleaner != nil {
 				logger.Info("stopping async job cleaner...")

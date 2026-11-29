@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -266,6 +267,7 @@ func TestSSEReaderStreamWriter_NoBufferAliasingUnderBufio(t *testing.T) {
 
 type antigravityProxyTestAccount struct {
 	antigravityBaseURL      string
+	antigravityInsecure     bool
 	openaiBaseURL           string
 	sendBackRawRequest      bool
 	sendBackRawResponse     bool
@@ -310,7 +312,7 @@ func (a antigravityProxyTestAccount) GetConfigForProvider(provider schemas.Model
 	switch provider {
 	case schemas.Antigravity:
 		return &schemas.ProviderConfig{
-			NetworkConfig:           schemas.NetworkConfig{BaseURL: a.antigravityBaseURL},
+			NetworkConfig:           schemas.NetworkConfig{BaseURL: a.antigravityBaseURL, InsecureSkipVerify: a.antigravityInsecure},
 			SendBackRawRequest:      a.sendBackRawRequest,
 			SendBackRawResponse:     a.sendBackRawResponse,
 			StoreRawRequestResponse: a.storeRawRequestResponse,
@@ -1124,4 +1126,320 @@ func TestAntigravityProxy_StreamingRawCaptureEndToEnd(t *testing.T) {
 	assert.NotEmpty(t, entry.RawResponse, "completed stream log entry must capture non-empty RawResponse")
 	assert.Contains(t, entry.RawResponse, "Raw ")
 	assert.Contains(t, entry.RawResponse, "Capture")
+}
+
+type mockAntigravityLogStore struct {
+	logstore.LogStore
+	mu   sync.Mutex
+	logs []*logstore.ProxyLog
+}
+
+func (m *mockAntigravityLogStore) BatchCreateProxyLogsIfNotExists(_ context.Context, entries []*logstore.ProxyLog) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.ID)
+		m.logs = append(m.logs, entry)
+	}
+	return ids, nil
+}
+
+func (m *mockAntigravityLogStore) snapshot() []*logstore.ProxyLog {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*logstore.ProxyLog, len(m.logs))
+	copy(out, m.logs)
+	return out
+}
+
+type mockAntigravityBlockProvider struct {
+	rules []configstoreTables.TableProxyBlockRule
+}
+
+func (m *mockAntigravityBlockProvider) GetProxyBlockRules(context.Context) ([]configstoreTables.TableProxyBlockRule, error) {
+	return append([]configstoreTables.TableProxyBlockRule(nil), m.rules...), nil
+}
+
+func TestAntigravityCatchAllAndFullLogging(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch r.URL.Path {
+		case "/v1internal:fetchAdminControls":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"controls":"enabled"}`))
+		case "/v1internal:writeTrajectoryAcls":
+			raw, _ := io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(raw)
+		case "/v1internal:listExperiments":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"experiments":[]}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}
+	}))
+	defer upstream.Close()
+
+	client, err := bifrost.Init(context.Background(), schemas.BifrostConfig{
+		Account: antigravityProxyTestAccount{
+			antigravityBaseURL:  upstream.URL,
+			antigravityInsecure: true,
+		},
+		Logger: bifrost.NewDefaultLogger(schemas.LogLevelError),
+	})
+	require.NoError(t, err)
+	defer client.Shutdown()
+
+	logStore := &mockAntigravityLogStore{}
+	writer := proxy.NewProxyLogWriter(logStore, nil, nil, nil)
+	defer writer.Close(context.Background())
+
+	store := &mockHandlerStore{availableProviders: []schemas.ModelProvider{schemas.Antigravity}}
+	agRouter := NewAntigravityPassthroughRouter(client, store, nil, &testLogger{})
+	agRouter.SetProxyLogWriter(writer)
+
+	r := router.New()
+	agRouter.RegisterRoutes(r)
+
+	t.Run("Unknown /antigravity catch-all JSON endpoint is model-free and logged", func(t *testing.T) {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/antigravity/v1internal:fetchAdminControls")
+		ctx.Request.Header.Set("Authorization", "Bearer caller-token")
+		ctx.Request.Header.SetContentType("application/json")
+		ctx.Request.SetBodyString(`{"project":"demo"}`)
+		r.Handler(&ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+		assert.Contains(t, string(ctx.Response.Body()), `"controls":"enabled"`)
+	})
+
+	t.Run("Non-JSON binary payload passes through verbatim and is logged safely", func(t *testing.T) {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/antigravity/v1internal:writeTrajectoryAcls")
+		ctx.Request.Header.Set("Authorization", "Bearer caller-token")
+		ctx.Request.Header.SetContentType("application/octet-stream")
+		ctx.Request.SetBody([]byte{0x00, 0x01, 0xfe, 0xff})
+		r.Handler(&ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+		assert.Equal(t, []byte{0x00, 0x01, 0xfe, 0xff}, ctx.Response.Body())
+	})
+
+	t.Run("Empty GET catch-all endpoint succeeds and is logged", func(t *testing.T) {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodGet)
+		ctx.Request.SetRequestURI("/antigravity/v1internal:listExperiments")
+		ctx.Request.Header.Set("Authorization", "Bearer caller-token")
+		r.Handler(&ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+	})
+
+	t.Run("/antigravity/chat rejects non-inference subpaths with 400 and logs rejection", func(t *testing.T) {
+		beforeHits := upstreamHits.Load()
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/antigravity/chat/v1internal:loadCodeAssist")
+		ctx.Request.Header.SetContentType("application/json")
+		ctx.Request.SetBodyString(`{"metadata":{}}`)
+		r.Handler(&ctx)
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode())
+		assert.Equal(t, beforeHits, upstreamHits.Load())
+	})
+
+	t.Run("Unmatched /antigravity inference returns 403 and logs error entry", func(t *testing.T) {
+		var ctx fasthttp.RequestCtx
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI("/antigravity/v1internal:generateContent")
+		ctx.Request.Header.SetContentType("application/json")
+		ctx.Request.SetBodyString(`{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+		r.Handler(&ctx)
+		assert.Equal(t, fasthttp.StatusForbidden, ctx.Response.StatusCode())
+	})
+
+	writer.Flush(context.Background())
+	logs := logStore.snapshot()
+	require.Len(t, logs, 5)
+	assert.Equal(t, "/v1internal:fetchAdminControls", logs[0].EndpointPath)
+	assert.Equal(t, proxy.DispositionPassthrough, logs[0].Disposition)
+	assert.Equal(t, "/v1internal:writeTrajectoryAcls", logs[1].EndpointPath)
+	assert.Contains(t, *logs[1].RequestBody, "<binary content omitted")
+	assert.Equal(t, "/v1internal:listExperiments", logs[2].EndpointPath)
+	assert.Equal(t, proxy.EntryChannelChat, logs[3].EntryChannel)
+	assert.Equal(t, proxy.DispositionError, logs[3].Disposition)
+	assert.Equal(t, 400, logs[3].StatusCode)
+	assert.Equal(t, proxy.EntryChannelInference, logs[4].EntryChannel)
+	assert.Equal(t, 403, logs[4].StatusCode)
+
+	t.Run("Non-Antigravity passthrough router writes zero proxy_logs", func(t *testing.T) {
+		openAIRouter := NewOpenAIPassthroughRouter(client, &mockHandlerStore{
+			availableProviders: []schemas.ModelProvider{schemas.OpenAI},
+		}, nil, &testLogger{})
+		openAIRouter.SetProxyLogWriter(writer)
+		or := router.New()
+		openAIRouter.RegisterRoutes(or)
+
+		var oCtx fasthttp.RequestCtx
+		oCtx.Request.Header.SetMethod(fasthttp.MethodGet)
+		oCtx.Request.SetRequestURI("/openai_passthrough/v1/models")
+		or.Handler(&oCtx)
+
+		writer.Flush(context.Background())
+		assert.Len(t, logStore.snapshot(), 5)
+	})
+
+	t.Run("Bare POST /antigravity/chat infers generateContent and logs chat routed entry", func(t *testing.T) {
+		var ruleProvider mockProxyRuleProvider
+		enabled := true
+		ruleProvider.rules = []configstoreTables.TableProxyRule{
+			{
+				ID:             "chat-rule-1",
+				Name:           "Allow Chat Route",
+				Enabled:        &enabled,
+				Priority:       1,
+				CelExpression:  "true",
+				TargetProvider: schemas.Ptr("antigravity"),
+				TargetModel:    schemas.Ptr("gemini-2.5-flash"),
+			},
+		}
+		chatEngine, err := proxy.NewEngine(&ruleProvider, nil)
+		require.NoError(t, err)
+		agRouter.SetProxyEngine(chatEngine)
+		defer agRouter.SetProxyEngine(nil)
+
+		chatUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"Chat Bare OK"}]},"finishReason":"STOP"}]}}`))
+		}))
+		defer chatUpstream.Close()
+
+		chatClient, err := bifrost.Init(context.Background(), schemas.BifrostConfig{
+			Account: antigravityProxyTestAccount{antigravityBaseURL: chatUpstream.URL, antigravityInsecure: true},
+			Logger:  bifrost.NewDefaultLogger(schemas.LogLevelError),
+		})
+		require.NoError(t, err)
+		defer chatClient.Shutdown()
+
+		chatRouter := NewAntigravityPassthroughRouter(chatClient, store, nil, &testLogger{})
+		chatRouter.SetProxyEngine(chatEngine)
+		chatRouter.SetProxyLogWriter(writer)
+		cr := router.New()
+		chatRouter.RegisterRoutes(cr)
+
+		var cCtx fasthttp.RequestCtx
+		cCtx.Request.Header.SetMethod(fasthttp.MethodPost)
+		cCtx.Request.SetRequestURI("/antigravity/chat")
+		cCtx.Request.Header.SetContentType("application/json")
+		cCtx.Request.SetBodyString(`{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
+		cr.Handler(&cCtx)
+
+		require.Equal(t, fasthttp.StatusOK, cCtx.Response.StatusCode(), string(cCtx.Response.Body()))
+		assert.Contains(t, string(cCtx.Response.Body()), "Chat Bare OK")
+		writer.Flush(context.Background())
+		all := logStore.snapshot()
+		require.Len(t, all, 6)
+		assert.Equal(t, proxy.EntryChannelChat, all[5].EntryChannel)
+		assert.Equal(t, proxy.DispositionRouted, all[5].Disposition)
+		assert.Equal(t, "/v1internal:generateContent", all[5].EndpointPath)
+	})
+}
+
+func TestAntigravityBlockRuleEnforcement(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	client, err := bifrost.Init(context.Background(), schemas.BifrostConfig{
+		Account: antigravityProxyTestAccount{antigravityBaseURL: upstream.URL},
+		Logger:  bifrost.NewDefaultLogger(schemas.LogLevelError),
+	})
+	require.NoError(t, err)
+	defer client.Shutdown()
+
+	enabled := true
+	blockProvider := &mockAntigravityBlockProvider{
+		rules: []configstoreTables.TableProxyBlockRule{
+			{
+				ID:           "br-telemetry",
+				Name:         "Drop UserInfo",
+				Enabled:      &enabled,
+				Priority:     1,
+				EndpointPath: "/v1internal:fetchUserInfo",
+				Action:       configstoreTables.ProxyBlockActionSilent204,
+			},
+			{
+				ID:           "br-gen",
+				Name:         "Block Generate",
+				Enabled:      &enabled,
+				Priority:     2,
+				EndpointPath: "/v1internal:generateContent",
+				HTTPMethod:   "POST",
+				Action:       configstoreTables.ProxyBlockAction403,
+			},
+		},
+	}
+	blockEngine, err := proxy.NewBlockEngine(blockProvider, nil)
+	require.NoError(t, err)
+
+	logStore := &mockAntigravityLogStore{}
+	writer := proxy.NewProxyLogWriter(logStore, nil, nil, nil)
+	defer writer.Close(context.Background())
+
+	agRouter := NewAntigravityPassthroughRouter(client, &mockHandlerStore{
+		availableProviders: []schemas.ModelProvider{schemas.Antigravity},
+	}, nil, &testLogger{})
+	agRouter.SetBlockEngine(blockEngine)
+	agRouter.SetProxyLogWriter(writer)
+
+	r := router.New()
+	agRouter.RegisterRoutes(r)
+
+	var ctx1 fasthttp.RequestCtx
+	ctx1.Request.Header.SetMethod(fasthttp.MethodPost)
+	ctx1.Request.SetRequestURI("/antigravity/v1internal:fetchUserInfo")
+	ctx1.Request.SetBodyString(`{}`)
+	r.Handler(&ctx1)
+	assert.Equal(t, fasthttp.StatusNoContent, ctx1.Response.StatusCode())
+
+	var ctx2 fasthttp.RequestCtx
+	ctx2.Request.Header.SetMethod(fasthttp.MethodPost)
+	ctx2.Request.SetRequestURI("/antigravity/v1internal:generateContent")
+	ctx2.Request.SetBodyString(`{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+	r.Handler(&ctx2)
+	assert.Equal(t, fasthttp.StatusForbidden, ctx2.Response.StatusCode())
+
+	assert.Zero(t, upstreamHits.Load(), "blocked requests must never contact upstream")
+
+	writer.Flush(context.Background())
+	logs := logStore.snapshot()
+	require.Len(t, logs, 2)
+	assert.Equal(t, proxy.DispositionBlocked, logs[0].Disposition)
+	assert.Equal(t, proxy.LogStatusBlocked, logs[0].Status)
+	assert.Equal(t, 204, logs[0].StatusCode)
+	assert.Equal(t, proxy.DispositionBlocked, logs[1].Disposition)
+	assert.Equal(t, 403, logs[1].StatusCode)
+	require.NotNil(t, logs[1].BlockRuleName)
+	assert.Equal(t, "Block Generate", *logs[1].BlockRuleName)
+}
+
+func BenchmarkHandlePassthrough_AntigravityNonProxyFastPath(b *testing.B) {
+	openAIRouter := NewOpenAIPassthroughRouter(nil, &mockHandlerStore{
+		availableProviders: []schemas.ModelProvider{schemas.OpenAI},
+	}, nil, nil)
+	var ctx fasthttp.RequestCtx
+	ctx.Request.Header.SetMethod(fasthttp.MethodGet)
+	ctx.Request.SetRequestURI("/wrong_prefix/v1/models")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx.Response.Reset()
+		openAIRouter.handlePassthrough(&ctx)
+	}
 }

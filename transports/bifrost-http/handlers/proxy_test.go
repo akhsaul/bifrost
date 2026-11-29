@@ -17,7 +17,8 @@ import (
 )
 
 type mockProxyReloader struct {
-	reloads int
+	reloads      int
+	blockReloads int
 }
 
 func (m *mockProxyReloader) ReloadProxyRules(context.Context) error {
@@ -25,15 +26,22 @@ func (m *mockProxyReloader) ReloadProxyRules(context.Context) error {
 	return nil
 }
 
+func (m *mockProxyReloader) ReloadProxyBlockRules(context.Context) error {
+	m.blockReloads++
+	return nil
+}
+
 type mockProxyConfigStore struct {
 	configstore.ConfigStore
 	rules       map[string]*configstoreTables.TableProxyRule
+	blockRules  map[string]*configstoreTables.TableProxyBlockRule
 	virtualKeys map[string]*configstoreTables.TableVirtualKey
 }
 
 func newMockProxyConfigStore() *mockProxyConfigStore {
 	return &mockProxyConfigStore{
 		rules:       make(map[string]*configstoreTables.TableProxyRule),
+		blockRules:  make(map[string]*configstoreTables.TableProxyBlockRule),
 		virtualKeys: make(map[string]*configstoreTables.TableVirtualKey),
 	}
 }
@@ -99,6 +107,59 @@ func (m *mockProxyConfigStore) DeleteProxyRule(ctx context.Context, id string, t
 		return configstore.ErrNotFound
 	}
 	delete(m.rules, id)
+	return nil
+}
+
+func (m *mockProxyConfigStore) GetProxyBlockRules(ctx context.Context) ([]configstoreTables.TableProxyBlockRule, error) {
+	result := make([]configstoreTables.TableProxyBlockRule, 0, len(m.blockRules))
+	for _, r := range m.blockRules {
+		result = append(result, *r)
+	}
+	return result, nil
+}
+
+func (m *mockProxyConfigStore) GetProxyBlockRule(ctx context.Context, id string) (*configstoreTables.TableProxyBlockRule, error) {
+	rule, exists := m.blockRules[id]
+	if !exists {
+		return nil, configstore.ErrNotFound
+	}
+	copied := *rule
+	return &copied, nil
+}
+
+func (m *mockProxyConfigStore) CreateProxyBlockRule(ctx context.Context, rule *configstoreTables.TableProxyBlockRule, tx ...*gorm.DB) error {
+	for _, existing := range m.blockRules {
+		if existing.Name == rule.Name {
+			return configstore.ErrAlreadyExists
+		}
+	}
+	rule.CreatedAt = time.Now()
+	rule.UpdatedAt = time.Now()
+	copied := *rule
+	m.blockRules[rule.ID] = &copied
+	return nil
+}
+
+func (m *mockProxyConfigStore) UpdateProxyBlockRule(ctx context.Context, rule *configstoreTables.TableProxyBlockRule, tx ...*gorm.DB) error {
+	if _, exists := m.blockRules[rule.ID]; !exists {
+		return configstore.ErrNotFound
+	}
+	for _, existing := range m.blockRules {
+		if existing.ID != rule.ID && existing.Name == rule.Name {
+			return configstore.ErrAlreadyExists
+		}
+	}
+	rule.UpdatedAt = time.Now()
+	copied := *rule
+	m.blockRules[rule.ID] = &copied
+	return nil
+}
+
+func (m *mockProxyConfigStore) DeleteProxyBlockRule(ctx context.Context, id string, tx ...*gorm.DB) error {
+	if _, exists := m.blockRules[id]; !exists {
+		return configstore.ErrNotFound
+	}
+	delete(m.blockRules, id)
 	return nil
 }
 
@@ -338,4 +399,100 @@ func TestProxyHandler_MultiTargetsValidationConflictAndReload(t *testing.T) {
 	handler.updateProxyRule(updEffCtx)
 	assert.Equal(t, fasthttp.StatusBadRequest, updEffCtx.Response.StatusCode())
 	assert.Contains(t, string(updEffCtx.Response.Body()), "reasoning_effort is not allowed")
+}
+
+func TestProxyBlockRulesHandler_CRUDValidationAndReload(t *testing.T) {
+	store := newMockProxyConfigStore()
+	reloader := &mockProxyReloader{}
+	handler, err := NewProxyHandler(store, reloader, nil)
+	require.NoError(t, err)
+
+	t.Run("GET block rules initially empty", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		handler.getProxyBlockRules(ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+		var res struct {
+			Rules      []configstoreTables.TableProxyBlockRule `json:"rules"`
+			TotalCount int                                   `json:"total_count"`
+		}
+		require.NoError(t, sonic.Unmarshal(ctx.Response.Body(), &res))
+		assert.Empty(t, res.Rules)
+		assert.Equal(t, 0, res.TotalCount)
+	})
+
+	t.Run("POST validation rejects empty target+path and query string in path", func(t *testing.T) {
+		ctx1 := &fasthttp.RequestCtx{}
+		ctx1.Request.SetBodyString(`{"name":"Bad Rule","action":"block_403"}`)
+		handler.createProxyBlockRule(ctx1)
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx1.Response.StatusCode())
+
+		ctx2 := &fasthttp.RequestCtx{}
+		ctx2.Request.SetBodyString(`{"name":"Bad Query","endpoint_path":"/v1internal:test?alt=sse","action":"silent_204"}`)
+		handler.createProxyBlockRule(ctx2)
+		assert.Equal(t, fasthttp.StatusBadRequest, ctx2.Response.StatusCode())
+		assert.Equal(t, 0, reloader.blockReloads)
+	})
+
+	var createdID string
+	t.Run("POST creates block rule and triggers reload", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{
+			"name":"Silence Telemetry",
+			"target_domain":"play.googleapis.com",
+			"endpoint_path":"/log",
+			"http_method":"post",
+			"priority":5,
+			"action":"silent_204"
+		}`)
+		handler.createProxyBlockRule(ctx)
+		require.Equal(t, fasthttp.StatusCreated, ctx.Response.StatusCode())
+		assert.Equal(t, 1, reloader.blockReloads)
+
+		var created configstoreTables.TableProxyBlockRule
+		require.NoError(t, sonic.Unmarshal(ctx.Response.Body(), &created))
+		assert.NotEmpty(t, created.ID)
+		assert.Equal(t, "POST", created.HTTPMethod)
+		assert.Equal(t, "silent_204", created.Action)
+		createdID = created.ID
+	})
+
+	t.Run("POST duplicate name returns 409 conflict", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBodyString(`{"name":"Silence Telemetry","target_domain":"play.googleapis.com","action":"block_403"}`)
+		handler.createProxyBlockRule(ctx)
+		assert.Equal(t, fasthttp.StatusConflict, ctx.Response.StatusCode())
+	})
+
+	t.Run("PUT updates block rule and triggers reload", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.SetUserValue("rule_id", createdID)
+		ctx.Request.SetBodyString(`{
+			"name":"Silence Telemetry v2",
+			"enabled":false,
+			"target_domain":"*.googleapis.com",
+			"endpoint_path":"/log/*",
+			"action":"block_403"
+		}`)
+		handler.updateProxyBlockRule(ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+		assert.Equal(t, 2, reloader.blockReloads)
+
+		var updated configstoreTables.TableProxyBlockRule
+		require.NoError(t, sonic.Unmarshal(ctx.Response.Body(), &updated))
+		assert.False(t, updated.EnabledValue())
+		assert.Equal(t, "block_403", updated.Action)
+	})
+
+	t.Run("DELETE removes block rule and triggers reload", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.SetUserValue("rule_id", createdID)
+		handler.deleteProxyBlockRule(ctx)
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+		assert.Equal(t, 3, reloader.blockReloads)
+
+		getCtx := &fasthttp.RequestCtx{}
+		getCtx.SetUserValue("rule_id", createdID)
+		handler.getProxyBlockRule(getCtx)
+		assert.Equal(t, fasthttp.StatusNotFound, getCtx.Response.StatusCode())
+	})
 }

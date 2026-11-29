@@ -732,6 +732,7 @@ var clickhouseMigrationSteps = []clickhouseMigrationStep{
 	migrationClickHouseWarpVectorDeletesTable,
 	migrationClickHouseRelayLogsTable,
 	migrationClickHouseComplexitySuggestionTables,
+	migrationClickHouseProxyLogsTable,
 }
 
 // triggerClickHouseMigrations runs all registered ClickHouse table migrations
@@ -775,4 +776,32 @@ func migrationClickHouseComplexitySuggestionTables(ctx context.Context, db *gorm
 		}
 	}
 	return nil
+}
+
+// migrationClickHouseProxyLogsTable creates the proxy_logs table in ClickHouse.
+func migrationClickHouseProxyLogsTable(ctx context.Context, db *gorm.DB, cluster string, retentionDays int, logger schemas.Logger) error {
+	logger.Info("[logstore] clickhouse: creating table proxy_logs")
+	opts := chTableOpts{
+		table:       "proxy_logs",
+		partitionBy: "toYYYYMM(timestamp)",
+		orderBy:     "(timestamp, id)",
+		ttl:         chLogsTTL(retentionDays),
+		skipIndexes: []string{
+			"INDEX idx_proxy_logs_status status TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_disposition disposition TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_domain target_domain TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_channel entry_channel TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_id id TYPE bloom_filter GRANULARITY 1",
+		},
+	}
+	if err := clickhouseCreateTable(ctx, db, &ProxyLog{}, opts, cluster); err != nil {
+		return fmt.Errorf("clickhouse: create proxy_logs table: %w", err)
+	}
+	if err := clickhouseReconcileColumns(ctx, db, &ProxyLog{}, "proxy_logs", cluster, logger); err != nil {
+		return err
+	}
+	if err := clickhouseReconcileSkipIndexes(ctx, db, "proxy_logs", cluster, opts.skipIndexes, logger); err != nil {
+		return err
+	}
+	return clickhouseReconcileTTL(ctx, db, "proxy_logs", cluster, chLogsTTL(retentionDays), logger)
 }

@@ -566,6 +566,13 @@ type ConfigStore interface {
 	UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error
 	DeleteProxyRule(ctx context.Context, id string, tx ...*gorm.DB) error
 
+	// Proxy block rule CRUD
+	GetProxyBlockRules(ctx context.Context) ([]tables.TableProxyBlockRule, error)
+	GetProxyBlockRule(ctx context.Context, id string) (*tables.TableProxyBlockRule, error)
+	CreateProxyBlockRule(ctx context.Context, rule *tables.TableProxyBlockRule, tx ...*gorm.DB) error
+	UpdateProxyBlockRule(ctx context.Context, rule *tables.TableProxyBlockRule, tx ...*gorm.DB) error
+	DeleteProxyBlockRule(ctx context.Context, id string, tx ...*gorm.DB) error
+
 	// Count token rule CRUD
 	GetCountTokenRules(ctx context.Context) ([]tables.TableCountTokenRule, error)
 	GetCountTokenRule(ctx context.Context, id string) (*tables.TableCountTokenRule, error)

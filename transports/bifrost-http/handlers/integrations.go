@@ -155,3 +155,31 @@ func (h *IntegrationHandler) SetProxyEngine(engine *proxy.Engine) {
 		}
 	}
 }
+
+// SetBlockEngine injects the Antigravity proxy blocklist engine into supporting integration routers.
+func (h *IntegrationHandler) SetBlockEngine(engine *proxy.BlockEngine) {
+	if h == nil {
+		return
+	}
+	for _, extension := range h.extensions {
+		if setter, ok := extension.(interface {
+			SetBlockEngine(*proxy.BlockEngine)
+		}); ok {
+			setter.SetBlockEngine(engine)
+		}
+	}
+}
+
+// SetProxyLogWriter injects the Antigravity ProxyLog writer into supporting integration routers.
+func (h *IntegrationHandler) SetProxyLogWriter(writer *proxy.ProxyLogWriter) {
+	if h == nil {
+		return
+	}
+	for _, extension := range h.extensions {
+		if setter, ok := extension.(interface {
+			SetProxyLogWriter(*proxy.ProxyLogWriter)
+		}); ok {
+			setter.SetProxyLogWriter(writer)
+		}
+	}
+}
