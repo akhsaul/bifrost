@@ -421,6 +421,11 @@ func (provider *KiroProvider) doChatCompletionStream(
 
 	sendBackRawRequest := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
 	sendBackRawResponse := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+	isResponsesToChatCompletionsFallback, _ := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool)
+	activeRequestType := schemas.ChatCompletionStreamRequest
+	if isResponsesToChatCompletionsFallback {
+		activeRequestType = schemas.ResponsesStreamRequest
+	}
 
 	activeClient := providerUtils.PrepareResponseStreaming(ctx, provider.streamingClient, resp)
 
@@ -451,7 +456,7 @@ func (provider *KiroProvider) doChatCompletionStream(
 	if resp.StatusCode() != fasthttp.StatusOK {
 		defer providerUtils.ReleaseStreamingResponse(ctx, resp)
 		providerUtils.MaterializeStreamErrorBody(ctx, resp)
-		parsedErr := ParseKiroError(resp, schemas.ChatCompletionStreamRequest, request.Model)
+		parsedErr := ParseKiroError(resp, activeRequestType, request.Model)
 		errBody := append([]byte(nil), resp.Body()...)
 		return nil, providerUtils.EnrichError(ctx, parsedErr, jsonBody, errBody, sendBackRawRequest, sendBackRawResponse, latency)
 	}
@@ -496,6 +501,137 @@ func (provider *KiroProvider) doChatCompletionStream(
 		sawToolUse := false
 		var rawPayloads []string
 
+		var responsesStreamState *schemas.ChatToResponsesStreamState
+		if isResponsesToChatCompletionsFallback {
+			responsesStreamState = schemas.AcquireChatToResponsesStreamState()
+			defer schemas.ReleaseChatToResponsesStreamState(responsesStreamState)
+		}
+
+		emitStreamChunk := func(chunkResp *schemas.BifrostChatResponse, isFinal bool) bool {
+			if chunkResp == nil {
+				return true
+			}
+			if !isResponsesToChatCompletionsFallback {
+				chunkResp.ExtraFields.Provider = schemas.Kiro
+				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+				if respHeaders != nil {
+					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
+				}
+				if isFinal {
+					chunkResp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+					if sendBackRawRequest {
+						providerUtils.ParseAndSetRawRequest(&chunkResp.ExtraFields, jsonBody)
+					}
+					if sendBackRawResponse && len(rawPayloads) > 0 {
+						chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+						rawPayloads = nil
+					}
+					ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+				} else {
+					chunkResp.ExtraFields.ChunkIndex = chunkIndex
+					chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+					if sendBackRawResponse && len(rawPayloads) > 0 {
+						chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+						rawPayloads = nil
+					}
+					lastChunkTime = time.Now()
+					chunkIndex++
+				}
+				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+				return true
+			}
+
+			if isFinal && !responsesStreamState.HasEmittedCreated &&
+				len(chunkResp.Choices) > 0 &&
+				chunkResp.Choices[0].ChatStreamResponseChoice != nil &&
+				chunkResp.Choices[0].ChatStreamResponseChoice.Delta != nil &&
+				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role == nil {
+				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
+			}
+
+			chunkResp.ExtraFields.Provider = schemas.Kiro
+			chunkResp.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+			convStart := time.Now()
+			spreadResponses := chunkResp.ToBifrostResponsesStreamResponse(responsesStreamState)
+			schemas.AddStreamConvert(ctx, time.Since(convStart))
+			if len(spreadResponses) == 0 {
+				return true
+			}
+
+			rawIdx := providerUtils.ResponsesStreamRawIndex(spreadResponses, 0)
+			lastValidIdx := -1
+			if isFinal {
+				for i := len(spreadResponses) - 1; i >= 0; i-- {
+					if spreadResponses[i] != nil {
+						lastValidIdx = i
+						break
+					}
+				}
+			}
+
+			for i, sr := range spreadResponses {
+				if sr == nil {
+					continue
+				}
+				if sr.Type == schemas.ResponsesStreamResponseTypeError {
+					errOut := &schemas.BifrostError{
+						Type:           schemas.Ptr(string(schemas.ResponsesStreamResponseTypeError)),
+						IsBifrostError: false,
+						Error:          &schemas.ErrorField{},
+						ExtraFields: schemas.BifrostErrorExtraFields{
+							Provider:    schemas.Kiro,
+							RequestType: activeRequestType,
+						},
+					}
+					if sr.Message != nil {
+						errOut.Error.Message = *sr.Message
+					}
+					if sr.Param != nil {
+						errOut.Error.Param = *sr.Param
+					}
+					if sr.Code != nil {
+						errOut.Error.Code = sr.Code
+					}
+					ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+					providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, errOut, jsonBody, nil, sendBackRawRequest, sendBackRawResponse, time.Since(startTime)), responseChan, provider.logger, postHookSpanFinalizer)
+					return false
+				}
+
+				sr.ExtraFields.Provider = schemas.Kiro
+				sr.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+				sr.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+				sr.ExtraFields.ChunkIndex = sr.SequenceNumber
+				if respHeaders != nil {
+					sr.ExtraFields.ProviderResponseHeaders = respHeaders
+				}
+
+				if isFinal && i == lastValidIdx {
+					sr.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+					if sendBackRawRequest {
+						providerUtils.ParseAndSetRawRequest(&sr.ExtraFields, jsonBody)
+					}
+					if sendBackRawResponse && len(rawPayloads) > 0 {
+						sr.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+						rawPayloads = nil
+					}
+					ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+				} else {
+					sr.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+					lastChunkTime = time.Now()
+					if !isFinal && sendBackRawResponse && i == rawIdx && len(rawPayloads) > 0 {
+						sr.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
+						rawPayloads = nil
+					}
+				}
+				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, nil, sr, nil, nil, nil), responseChan, postHookSpanFinalizer)
+			}
+
+			if !isFinal {
+				chunkIndex++
+			}
+			return true
+		}
+
 		updateDimensions := func(key, val string) {
 			dims, _ := ctx.Value(schemas.BifrostContextKeyDimensions).(map[string]string)
 			newDims := make(map[string]string, len(dims)+1)
@@ -530,7 +666,7 @@ func (provider *KiroProvider) doChatCompletionStream(
 					excType = excHeader.String()
 				}
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				streamErr := ParseKiroEventStreamException(excType, msg.Payload, schemas.ChatCompletionStreamRequest, request.Model)
+				streamErr := ParseKiroEventStreamException(excType, msg.Payload, activeRequestType, request.Model)
 				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, msg.Payload, sendBackRawRequest, sendBackRawResponse, time.Since(startTime)), responseChan, provider.logger, postHookSpanFinalizer)
 				return
 			}
@@ -566,21 +702,12 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, nil, nil, chunkIndex, request.Model, int(startTime.Unix()))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Content = &content
-				chunkResp.ExtraFields.Provider = schemas.Kiro
-				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
-				chunkResp.ExtraFields.ChunkIndex = chunkIndex
-				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
-				if respHeaders != nil {
-					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
-				}
 				if sendBackRawResponse {
 					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
-					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
-					rawPayloads = nil
 				}
-				lastChunkTime = time.Now()
-				chunkIndex++
-				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+				if !emitStreamChunk(chunkResp, false) {
+					return
+				}
 
 			case "reasoningContentEvent":
 				var evt KiroReasoningContentEvent
@@ -594,21 +721,12 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, nil, nil, chunkIndex, request.Model, int(startTime.Unix()))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Reasoning = &reasoning
-				chunkResp.ExtraFields.Provider = schemas.Kiro
-				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
-				chunkResp.ExtraFields.ChunkIndex = chunkIndex
-				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
-				if respHeaders != nil {
-					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
-				}
 				if sendBackRawResponse {
 					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
-					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
-					rawPayloads = nil
 				}
-				lastChunkTime = time.Now()
-				chunkIndex++
-				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+				if !emitStreamChunk(chunkResp, false) {
+					return
+				}
 
 			case "toolUseEvent":
 				var evt KiroToolUseEvent
@@ -647,21 +765,12 @@ func (provider *KiroProvider) doChatCompletionStream(
 				chunkResp := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, nil, nil, chunkIndex, request.Model, int(startTime.Unix()))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.ToolCalls = []schemas.ChatAssistantMessageToolCall{tc}
-				chunkResp.ExtraFields.Provider = schemas.Kiro
-				chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
-				chunkResp.ExtraFields.ChunkIndex = chunkIndex
-				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
-				if respHeaders != nil {
-					chunkResp.ExtraFields.ProviderResponseHeaders = respHeaders
-				}
 				if sendBackRawResponse {
 					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
-					chunkResp.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
-					rawPayloads = nil
 				}
-				lastChunkTime = time.Now()
-				chunkIndex++
-				providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+				if !emitStreamChunk(chunkResp, false) {
+					return
+				}
 
 			case "metadataEvent", "messageMetadataEvent":
 				var evt KiroMetadataEvent
@@ -722,7 +831,7 @@ func (provider *KiroProvider) doChatCompletionStream(
 
 			case "invalidStateEvent":
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				streamErr := ParseKiroEventStreamException("InvalidStateEvent", msg.Payload, schemas.ChatCompletionStreamRequest, request.Model)
+				streamErr := ParseKiroEventStreamException("InvalidStateEvent", msg.Payload, activeRequestType, request.Model)
 				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, providerUtils.EnrichError(ctx, streamErr, jsonBody, msg.Payload, sendBackRawRequest, sendBackRawResponse, time.Since(startTime)), responseChan, provider.logger, postHookSpanFinalizer)
 				return
 
@@ -746,20 +855,7 @@ func (provider *KiroProvider) doChatCompletionStream(
 		}
 
 		finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, streamUsage, finishReason, chunkIndex, request.Model, int(startTime.Unix()))
-		finalChunk.ExtraFields.Provider = schemas.Kiro
-		finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
-		finalChunk.ExtraFields.Latency = time.Since(startTime).Milliseconds()
-		if respHeaders != nil {
-			finalChunk.ExtraFields.ProviderResponseHeaders = respHeaders
-		}
-		if sendBackRawRequest {
-			providerUtils.ParseAndSetRawRequest(&finalChunk.ExtraFields, jsonBody)
-		}
-		if sendBackRawResponse && len(rawPayloads) > 0 {
-			finalChunk.ExtraFields.RawResponse = strings.Join(rawPayloads, "\n\n")
-		}
-		ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-		providerUtils.ProcessAndSendResponse(ctx, postHookRunner, providerUtils.GetBifrostResponseForStreamResponse(nil, finalChunk, nil, nil, nil, nil), responseChan, postHookSpanFinalizer)
+		emitStreamChunk(finalChunk, true)
 	}()
 
 	return responseChan, nil
@@ -976,7 +1072,18 @@ func (provider *KiroProvider) ResponsesStream(
 	if err := providerUtils.CheckOperationAllowed(schemas.Kiro, provider.customProviderConfig, schemas.ResponsesStreamRequest); err != nil {
 		return nil, err
 	}
-	return provider.ChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, key, request.ToChatRequest())
+	prevFallback, hadPrevFallback := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool)
+	ctx.SetValue(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback, true)
+	stream, err := provider.ChatCompletionStream(ctx, postHookRunner, postHookSpanFinalizer, key, request.ToChatRequest())
+	if err != nil {
+		if hadPrevFallback {
+			ctx.SetValue(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback, prevFallback)
+		} else {
+			ctx.ClearValue(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback)
+		}
+		return nil, err
+	}
+	return stream, nil
 }
 
 func formatEventStreamFrame(msg *eventstream.Message) string {

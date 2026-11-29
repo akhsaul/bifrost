@@ -249,3 +249,84 @@ func TestToAntigravityGenerateContentResponse_And_SSEError(t *testing.T) {
 	assert.Contains(t, out.String(), `429`)
 	assert.Contains(t, out.String(), `rate limited`)
 }
+
+func TestStreamBifrostResponsesWithFirstChunkToAntigravitySSE_ReasoningToolCallsUsage(t *testing.T) {
+	role := schemas.ResponsesInputMessageRoleAssistant
+	reasoningType := schemas.ResponsesMessageTypeReasoning
+	textType := schemas.ResponsesMessageTypeMessage
+	toolType := schemas.ResponsesMessageTypeFunctionCall
+
+	streamChan := make(chan *schemas.BifrostStreamChunk, 8)
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeReasoningSummaryTextDelta,
+			SequenceNumber: 0,
+			Delta:          schemas.Ptr("Thinking step"),
+		},
+	}
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeOutputTextDelta,
+			SequenceNumber: 1,
+			Delta:          schemas.Ptr("Answer text"),
+		},
+	}
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeOutputItemAdded,
+			SequenceNumber: 2,
+			OutputIndex:    schemas.Ptr(2),
+			Item: &schemas.ResponsesMessage{
+				Type: &toolType,
+				Role: &role,
+				ResponsesToolMessage: &schemas.ResponsesToolMessage{
+					CallID: schemas.Ptr("call_1"),
+					Name:   schemas.Ptr("read_file"),
+				},
+			},
+		},
+	}
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDone,
+			SequenceNumber: 3,
+			OutputIndex:    schemas.Ptr(2),
+			Arguments:      schemas.Ptr(`{"path":"main.go"}`),
+		},
+	}
+	streamChan <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type:           schemas.ResponsesStreamResponseTypeCompleted,
+			SequenceNumber: 4,
+			Response: &schemas.BifrostResponsesResponse{
+				StopReason: schemas.Ptr("tool_calls"),
+				Usage: &schemas.ResponsesResponseUsage{
+					InputTokens:  12,
+					OutputTokens: 8,
+					TotalTokens:  20,
+				},
+				Output: []schemas.ResponsesMessage{
+					{Type: &reasoningType, Role: &role},
+					{Type: &textType, Role: &role},
+					{Type: &toolType, Role: &role},
+				},
+			},
+		},
+	}
+	close(streamChan)
+
+	firstChunk := <-streamChan
+	var out strings.Builder
+	bw := bufio.NewWriter(&out)
+	err := StreamBifrostResponsesWithFirstChunkToAntigravitySSE(bw, firstChunk, streamChan, "claude-sonnet-4.5", nil)
+	require.NoError(t, err)
+
+	output := out.String()
+	assert.Contains(t, output, `"thought":true`)
+	assert.Contains(t, output, `"text":"Thinking step"`)
+	assert.Contains(t, output, `"text":"Answer text"`)
+	assert.Contains(t, output, `"functionCall"`)
+	assert.Contains(t, output, `"name":"read_file"`)
+	assert.Contains(t, output, `"usageMetadata"`)
+	assert.Contains(t, output, `"totalTokenCount":20`)
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"github.com/bytedance/sonic"
+	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -499,4 +500,430 @@ func BenchmarkKiroResolveCredentials(b *testing.B) {
 			b.Fatal(bErr)
 		}
 	}
+}
+
+func newMockKiroStreamProvider(t *testing.T, sendRaw bool, handler http.HandlerFunc) (*KiroProvider, *httptest.Server, schemas.Key) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	provider, err := NewKiroProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL:                        srv.URL,
+			DefaultRequestTimeoutInSeconds: 10,
+			MaxConnsPerHost:                10,
+		},
+		SendBackRawRequest:  sendRaw,
+		SendBackRawResponse: sendRaw,
+	}, testLogger{})
+	require.NoError(t, err)
+
+	key := schemas.Key{
+		ID: "key-stream-test",
+		KiroKeyConfig: &schemas.KiroKeyConfig{
+			AccessToken: *schemas.NewSecretVar("test-access-token"),
+			ProfileARN:  *schemas.NewSecretVar(DefaultProfileARN),
+		},
+	}
+	return provider, srv, key
+}
+
+func newTestResponsesRequest(model, prompt string) *schemas.BifrostResponsesRequest {
+	return &schemas.BifrostResponsesRequest{
+		Provider: schemas.Kiro,
+		Model:    model,
+		Input: []schemas.ResponsesMessage{
+			{
+				Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+				Content: &schemas.ResponsesMessageContent{
+					ContentStr: schemas.Ptr(prompt),
+				},
+			},
+		},
+	}
+}
+
+func collectResponsesStream(
+	t *testing.T,
+	provider *KiroProvider,
+	ctx *schemas.BifrostContext,
+	key schemas.Key,
+	req *schemas.BifrostResponsesRequest,
+) ([]*schemas.BifrostStreamChunk, []*schemas.BifrostResponse, []*schemas.BifrostError, *schemas.BifrostError) {
+	t.Helper()
+	var hookResponses []*schemas.BifrostResponse
+	var hookErrors []*schemas.BifrostError
+	postHook := func(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		if resp != nil {
+			hookResponses = append(hookResponses, resp)
+		}
+		if bErr != nil {
+			hookErrors = append(hookErrors, bErr)
+		}
+		return resp, bErr
+	}
+	stream, bErr := provider.ResponsesStream(ctx, postHook, nil, key, req)
+	if bErr != nil {
+		return nil, hookResponses, hookErrors, bErr
+	}
+	var chunks []*schemas.BifrostStreamChunk
+	for ch := range stream {
+		chunks = append(chunks, ch)
+	}
+	return chunks, hookResponses, hookErrors, nil
+}
+
+func TestResponsesStreamLoggingAndRawCapture(t *testing.T) {
+	t.Run("text response with raw capture and usage", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, true, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "initial-response", map[string]any{
+				"conversationId": "conv-resp-1",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "assistantResponseEvent", map[string]any{
+				"content": "Hello ",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "assistantResponseEvent", map[string]any{
+				"content": "world!",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "metadataEvent", map[string]any{
+				"stopReason": "END_TURN",
+				"tokenUsage": map[string]any{
+					"uncachedInputTokens":   10,
+					"cacheReadInputTokens":  2,
+					"cacheWriteInputTokens": 3,
+					"outputTokens":          7,
+					"totalTokens":           22,
+				},
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, hookResponses, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "Say hi"))
+		require.Nil(t, bErr)
+		require.Empty(t, hookErrors)
+		require.NotEmpty(t, chunks)
+		require.Len(t, hookResponses, len(chunks))
+
+		var eventTypes []schemas.ResponsesStreamResponseType
+		var rawResponseChunks []string
+		var rawRequest any
+		for i, ch := range chunks {
+			require.Nil(t, ch.BifrostError)
+			require.Nil(t, ch.BifrostChatResponse, "fallback stream must not emit ChatResponse on chunk %d", i)
+			require.NotNil(t, ch.BifrostResponsesStreamResponse)
+			require.NotNil(t, hookResponses[i].ResponsesStreamResponse)
+			require.Nil(t, hookResponses[i].ChatResponse)
+
+			sr := ch.BifrostResponsesStreamResponse
+			eventTypes = append(eventTypes, sr.Type)
+			assert.Equal(t, schemas.Kiro, sr.ExtraFields.Provider)
+			assert.Equal(t, schemas.ResponsesStreamRequest, sr.ExtraFields.RequestType)
+			assert.Equal(t, schemas.ChatCompletionRequest, sr.ExtraFields.ConvertedRequestType)
+			assert.Equal(t, sr.SequenceNumber, sr.ExtraFields.ChunkIndex)
+			if sr.ExtraFields.RawResponse != nil {
+				if rawStr, ok := sr.ExtraFields.RawResponse.(string); ok && rawStr != "" {
+					rawResponseChunks = append(rawResponseChunks, rawStr)
+				}
+			}
+			if sr.ExtraFields.RawRequest != nil {
+				rawRequest = sr.ExtraFields.RawRequest
+			}
+		}
+
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeCreated, eventTypes[0])
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeInProgress, eventTypes[1])
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeCompleted, eventTypes[len(eventTypes)-1])
+		assert.Contains(t, eventTypes, schemas.ResponsesStreamResponseTypeOutputTextDelta)
+		assert.Contains(t, eventTypes, schemas.ResponsesStreamResponseTypeOutputItemDone)
+
+		// Verify raw captures: RawResponse is non-duplicated across expanded events and contains all upstream frames.
+		combinedRaw := strings.Join(rawResponseChunks, "\n\n")
+		assert.Equal(t, 1, strings.Count(combinedRaw, "conv-resp-1"))
+		assert.Equal(t, 1, strings.Count(combinedRaw, `"Hello "`))
+		assert.Equal(t, 1, strings.Count(combinedRaw, `"world!"`))
+		assert.Equal(t, 1, strings.Count(combinedRaw, "END_TURN"))
+		require.NotNil(t, rawRequest)
+
+		// Verify terminal event metadata and StreamEndIndicator.
+		lastSR := chunks[len(chunks)-1].BifrostResponsesStreamResponse
+		require.NotNil(t, lastSR.Response)
+		require.NotNil(t, lastSR.Response.StopReason)
+		assert.Equal(t, "stop", *lastSR.Response.StopReason)
+		require.NotNil(t, lastSR.Response.Usage)
+		assert.Equal(t, 15, lastSR.Response.Usage.InputTokens)
+		assert.Equal(t, 7, lastSR.Response.Usage.OutputTokens)
+		assert.Equal(t, 22, lastSR.Response.Usage.TotalTokens)
+		require.Len(t, lastSR.Response.Output, 1)
+		require.NotNil(t, lastSR.Response.Output[0].Content)
+		require.Len(t, lastSR.Response.Output[0].Content.ContentBlocks, 1)
+		require.NotNil(t, lastSR.Response.Output[0].Content.ContentBlocks[0].Text)
+		assert.Equal(t, "Hello world!", *lastSR.Response.Output[0].Content.ContentBlocks[0].Text)
+		assert.Equal(t, true, ctx.Value(schemas.BifrostContextKeyStreamEndIndicator))
+	})
+
+	t.Run("metadata-only stream backfills created and in_progress lifecycle events", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, true, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "initial-response", map[string]any{
+				"conversationId": "conv-meta-only",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "metadataEvent", map[string]any{
+				"stopReason": "END_TURN",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "meteringEvent", map[string]any{
+				"usage": 0.0025,
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "Ping"))
+		require.Nil(t, bErr)
+		require.Empty(t, hookErrors)
+		require.Len(t, chunks, 3)
+
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeCreated, chunks[0].BifrostResponsesStreamResponse.Type)
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeInProgress, chunks[1].BifrostResponsesStreamResponse.Type)
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeCompleted, chunks[2].BifrostResponsesStreamResponse.Type)
+
+		lastSR := chunks[2].BifrostResponsesStreamResponse
+		require.NotNil(t, lastSR.Response)
+		require.NotNil(t, lastSR.Response.StopReason)
+		assert.Equal(t, "stop", *lastSR.Response.StopReason)
+		require.NotNil(t, lastSR.ExtraFields.RawRequest)
+		assert.NotNil(t, lastSR.ExtraFields.RawResponse)
+		assert.Equal(t, true, ctx.Value(schemas.BifrostContextKeyStreamEndIndicator))
+	})
+}
+
+func TestResponsesStreamReasoningAndToolCalls(t *testing.T) {
+	t.Run("reasoning text and tool calls stream in order", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, false, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "reasoningContentEvent", map[string]any{
+				"text": "Need to look up weather.",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "assistantResponseEvent", map[string]any{
+				"content": "Checking Jakarta weather.",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "toolUseEvent", map[string]any{
+				"toolUseId": "call_weather_1",
+				"name":      "get_weather",
+				"input":     `{"city":`,
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "toolUseEvent", map[string]any{
+				"toolUseId": "call_weather_1",
+				"name":      "get_weather",
+				"input":     `"Jakarta"}`,
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "metadataEvent", map[string]any{
+				"stopReason": "TOOL_USE",
+				"tokenUsage": map[string]any{
+					"uncachedInputTokens": 20,
+					"outputTokens":        15,
+					"totalTokens":         35,
+				},
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "Weather in Jakarta"))
+		require.Nil(t, bErr)
+		require.Empty(t, hookErrors)
+		require.NotEmpty(t, chunks)
+
+		var types []schemas.ResponsesStreamResponseType
+		var reasoningDeltas, textDeltas, argDeltas strings.Builder
+		for idx, ch := range chunks {
+			sr := ch.BifrostResponsesStreamResponse
+			require.NotNil(t, sr)
+			assert.Equal(t, idx, sr.SequenceNumber)
+			assert.Equal(t, idx, sr.ExtraFields.ChunkIndex)
+			types = append(types, sr.Type)
+			switch sr.Type {
+			case schemas.ResponsesStreamResponseTypeReasoningSummaryTextDelta:
+				if sr.Delta != nil {
+					reasoningDeltas.WriteString(*sr.Delta)
+				}
+			case schemas.ResponsesStreamResponseTypeOutputTextDelta:
+				if sr.Delta != nil {
+					textDeltas.WriteString(*sr.Delta)
+				}
+			case schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDelta:
+				if sr.Delta != nil {
+					argDeltas.WriteString(*sr.Delta)
+				}
+			}
+		}
+
+		assert.Equal(t, "Need to look up weather.", reasoningDeltas.String())
+		assert.Equal(t, "Checking Jakarta weather.", textDeltas.String())
+		assert.Equal(t, `{"city":"Jakarta"}`, argDeltas.String())
+
+		// Ordering assertions: reasoning delta before text delta before function call delta before completed.
+		rIdx := indexOfEventType(types, schemas.ResponsesStreamResponseTypeReasoningSummaryTextDelta)
+		tIdx := indexOfEventType(types, schemas.ResponsesStreamResponseTypeOutputTextDelta)
+		fIdx := indexOfEventType(types, schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDelta)
+		fDoneIdx := indexOfEventType(types, schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDone)
+		assert.True(t, rIdx >= 0 && tIdx > rIdx && fIdx > tIdx && fDoneIdx > fIdx, "unexpected event order: %v", types)
+		assert.Equal(t, schemas.ResponsesStreamResponseTypeCompleted, types[len(types)-1])
+
+		lastSR := chunks[len(chunks)-1].BifrostResponsesStreamResponse
+		require.NotNil(t, lastSR.Response)
+		require.NotNil(t, lastSR.Response.StopReason)
+		assert.Equal(t, "tool_calls", *lastSR.Response.StopReason)
+		require.Len(t, lastSR.Response.Output, 3)
+	})
+
+	t.Run("tool-only stream defaults stop reason to tool_calls", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, false, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "toolUseEvent", map[string]any{
+				"toolUseId": "call_only_1",
+				"name":      "ping",
+				"input":     `{"ok":true}`,
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "Run tool"))
+		require.Nil(t, bErr)
+		require.Empty(t, hookErrors)
+		lastSR := chunks[len(chunks)-1].BifrostResponsesStreamResponse
+		require.NotNil(t, lastSR.Response)
+		require.NotNil(t, lastSR.Response.StopReason)
+		assert.Equal(t, "tool_calls", *lastSR.Response.StopReason)
+	})
+}
+
+func TestResponsesStreamErrorPaths(t *testing.T) {
+	t.Run("pre-stream HTTP error restores fallback key and keeps ResponsesStreamRequest type", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, true, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"__type":"ValidationException","message":"bad input"}`))
+		})
+
+		// Case 1: No prior fallback key on context -> cleared after error.
+		ctxNoPrev := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		_, _, _, bErr := collectResponsesStream(t, provider, ctxNoPrev, key, newTestResponsesRequest("claude-sonnet-4.5", "bad"))
+		require.NotNil(t, bErr)
+		assert.Equal(t, schemas.ResponsesStreamRequest, bErr.ExtraFields.RequestType)
+		assert.Nil(t, ctxNoPrev.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback))
+
+		// Case 2: Prior false fallback key -> restored to false after error.
+		ctxPrevFalse := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctxPrevFalse.SetValue(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback, false)
+		_, _, _, bErr2 := collectResponsesStream(t, provider, ctxPrevFalse, key, newTestResponsesRequest("claude-sonnet-4.5", "bad"))
+		require.NotNil(t, bErr2)
+		assert.Equal(t, false, ctxPrevFalse.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback))
+	})
+
+	t.Run("mid-stream exception frame emits BifrostError with ResponsesStreamRequest", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, true, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "assistantResponseEvent", map[string]any{
+				"content": "partial",
+			}))
+			_, _ = w.Write(encodeEventStreamFrame(t, "exception", "ThrottlingException", map[string]any{
+				"message": "rate limit exceeded",
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "hi"))
+		require.Nil(t, bErr)
+		require.Len(t, hookErrors, 1)
+		assert.Equal(t, schemas.ResponsesStreamRequest, hookErrors[0].ExtraFields.RequestType)
+		assert.Equal(t, true, ctx.Value(schemas.BifrostContextKeyStreamEndIndicator))
+		require.NotEmpty(t, chunks)
+		lastErr := chunks[len(chunks)-1].BifrostError
+		require.NotNil(t, lastErr)
+		assert.Equal(t, schemas.ResponsesStreamRequest, lastErr.ExtraFields.RequestType)
+		assert.Contains(t, lastErr.Error.Message, "rate limit exceeded")
+	})
+
+	t.Run("invalidStateEvent emits BifrostError with ResponsesStreamRequest", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, true, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(encodeEventStreamFrame(t, "event", "invalidStateEvent", map[string]any{
+				"message": "invalid conversation state",
+			}))
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "hi"))
+		require.Nil(t, bErr)
+		require.Len(t, hookErrors, 1)
+		assert.Equal(t, schemas.ResponsesStreamRequest, hookErrors[0].ExtraFields.RequestType)
+		assert.Equal(t, true, ctx.Value(schemas.BifrostContextKeyStreamEndIndicator))
+		require.Len(t, chunks, 1)
+		require.NotNil(t, chunks[0].BifrostError)
+		assert.Equal(t, schemas.ResponsesStreamRequest, chunks[0].BifrostError.ExtraFields.RequestType)
+	})
+
+	t.Run("mid-stream decode error emits error chunk and sets StreamEndIndicator", func(t *testing.T) {
+		provider, _, key := newMockKiroStreamProvider(t, false, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			// Truncated/corrupt EventStream bytes trigger decoder failure.
+			_, _ = w.Write([]byte{0x00, 0x00, 0x00, 0x20, 0xff, 0xff})
+		})
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		chunks, _, hookErrors, bErr := collectResponsesStream(t, provider, ctx, key, newTestResponsesRequest("claude-sonnet-4.5", "hi"))
+		require.Nil(t, bErr)
+		require.Len(t, hookErrors, 1)
+		assert.Equal(t, true, ctx.Value(schemas.BifrostContextKeyStreamEndIndicator))
+		require.Len(t, chunks, 1)
+		require.NotNil(t, chunks[0].BifrostError)
+	})
+}
+
+func indexOfEventType(types []schemas.ResponsesStreamResponseType, target schemas.ResponsesStreamResponseType) int {
+	for i, typ := range types {
+		if typ == target {
+			return i
+		}
+	}
+	return -1
+}
+
+func BenchmarkKiroResponsesStreamConversion(b *testing.B) {
+	deltaChunk := providerUtils.CreateBifrostChatCompletionChunkResponse("conv-bench", nil, nil, 0, "claude-sonnet-4.5", 1700000000)
+	deltaChunk.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
+	deltaChunk.Choices[0].ChatStreamResponseChoice.Delta.Content = schemas.Ptr("Hello world")
+
+	finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse("conv-bench", &schemas.BifrostLLMUsage{
+		PromptTokens:     10,
+		CompletionTokens: 2,
+		TotalTokens:      12,
+	}, schemas.Ptr("stop"), 1, "claude-sonnet-4.5", 1700000000)
+
+	b.Run("ResponsesStreamFallback", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			state := schemas.AcquireChatToResponsesStreamState()
+			spread1 := deltaChunk.ToBifrostResponsesStreamResponse(state)
+			_ = providerUtils.ResponsesStreamRawIndex(spread1, 0)
+			spread2 := finalChunk.ToBifrostResponsesStreamResponse(state)
+			_ = len(spread2)
+			schemas.ReleaseChatToResponsesStreamState(state)
+		}
+	})
+
+	b.Run("ChatCompletionStreamDirect", func(b *testing.B) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			isFallback, _ := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool)
+			if isFallback {
+				b.Fatal("unexpected fallback flag")
+			}
+			deltaChunk.ExtraFields.Provider = schemas.Kiro
+			deltaChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+			finalChunk.ExtraFields.Provider = schemas.Kiro
+			finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+		}
+	})
 }
