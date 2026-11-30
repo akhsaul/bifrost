@@ -563,7 +563,7 @@ every proxy cell, with the profile's relays given each cell's proxy.
 
 ## Prerequisites
 
-- [Newman](https://www.npmjs.com/package/newman): `npm install -g newman`
+- [Newman](https://www.npmjs.com/package/newman): `pnpm add -g newman`
 - Bifrost server running (e.g. `http://localhost:8080`) with at least one provider configured (API keys, etc.)
 
 ## Test infrastructure setup

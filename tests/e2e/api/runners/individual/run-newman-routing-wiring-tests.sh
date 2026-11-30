@@ -63,7 +63,7 @@ echo ""
 
 if ! command -v newman &> /dev/null; then
     echo -e "${RED}Error: Newman is not installed${NC}"
-    echo "Install it with: npm install -g newman newman-reporter-htmlextra"
+    echo "Install it with: pnpm add -g newman newman-reporter-htmlextra"
     exit 1
 fi
 

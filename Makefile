@@ -1846,8 +1846,8 @@ run-log-store-matrix: ## Relay and LLM log permutation matrix on every log store
 		$(ECHO) "$(RED)Error: bifrost-http binary not found or not executable: $$BINARY$(NC)"; \
 		exit 1; \
 	fi; \
-	if ! npm --prefix tests/e2e/api ls --depth=0 >/dev/null 2>&1; then \
-		(cd tests/e2e/api && npm install --silent) || exit 1; \
+	if ! pnpm --dir tests/e2e/api ls --depth=0 >/dev/null 2>&1; then \
+		(cd tests/e2e/api && pnpm install --silent) || exit 1; \
 	fi; \
 	BIFROST_E2E_POSTGRES_URL="$(POSTGRES_URL)" node tests/e2e/api/runners/run-log-store-matrix.mjs --binary "$$BINARY" \
 		$(if $(CELLS),--cells "$(CELLS)") $(if $(SUITES),--suites "$(SUITES)") $(if $(PARALLEL),--parallel "$(PARALLEL)") $(if $(SKIP_CONTENT_MATRIX),--skip-content-matrix)
@@ -1862,8 +1862,8 @@ run-log-store-matrix: ## Relay and LLM log permutation matrix on every log store
 		$(ECHO) "$(RED)Error: bifrost-http binary not found or not executable: $$BINARY$(NC)"; \
 		exit 1; \
 	fi; \
-	if ! npm --prefix tests/e2e/api ls --depth=0 >/dev/null 2>&1; then \
-		(cd tests/e2e/api && npm install --silent) || exit 1; \
+	if ! pnpm --dir tests/e2e/api ls --depth=0 >/dev/null 2>&1; then \
+		(cd tests/e2e/api && pnpm install --silent) || exit 1; \
 	fi; \
 	BIFROST_E2E_POSTGRES_URL="$(POSTGRES_URL)" node tests/e2e/api/runners/run-log-store-matrix.mjs --binary "$$BINARY" \
 		$(if $(CELLS),--cells "$(CELLS)") $(if $(SUITES),--suites "$(SUITES)") $(if $(PARALLEL),--parallel "$(PARALLEL)") $(if $(SKIP_CONTENT_MATRIX),--skip-content-matrix)

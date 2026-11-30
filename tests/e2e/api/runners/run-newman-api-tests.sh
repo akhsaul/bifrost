@@ -43,7 +43,7 @@ echo ""
 # Check if Newman is installed
 if ! command -v newman &> /dev/null; then
     echo -e "${RED}Error: Newman is not installed${NC}"
-    echo "Install it with: npm install -g newman newman-reporter-htmlextra"
+    echo "Install it with: pnpm add -g newman newman-reporter-htmlextra"
     exit 1
 fi
 
@@ -208,10 +208,10 @@ if { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-0}" = "1" ]; } && [[ "$REPOR
 fi
 
 # Make globally-installed npm packages (e.g. newman-reporter-htmlextra from
-# `npm install -g`) visible to Node's module resolver. Node 20+ no longer falls
+# `pnpm add -g`) visible to Node's module resolver. Node 20+ no longer falls
 # back to the global npm prefix automatically, so without this NODE_PATH addition
 # a global install is invisible to Node even when the package is installed.
-if NPM_GLOBAL_ROOT="$(npm root -g 2>/dev/null)" && [ -n "$NPM_GLOBAL_ROOT" ]; then
+if NPM_GLOBAL_ROOT="$(pnpm root -g 2>/dev/null)" && [ -n "$NPM_GLOBAL_ROOT" ]; then
     export NODE_PATH="$NPM_GLOBAL_ROOT${NODE_PATH:+:$NODE_PATH}"
 fi
 
@@ -238,7 +238,7 @@ if [[ "$REPORTERS" == *"htmlextra"* ]]; then
         require.resolve("newman-reporter-htmlextra", { paths });
     ' "$(command -v newman)" >/dev/null 2>&1; then
         echo -e "${RED}Error: newman-reporter-htmlextra is not installed${NC}"
-        echo "Install it with: npm install -g newman-reporter-htmlextra"
+        echo "Install it with: pnpm add -g newman-reporter-htmlextra"
         exit 1
     fi
 fi
@@ -385,7 +385,7 @@ if [ -n "$DB_VERIFY" ]; then
     # Install dependencies for the dbverify reporter if not already present
     if [ ! -d "$API_DIR/node_modules" ]; then
         echo "Installing DB verify reporter dependencies..."
-        (cd "$API_DIR" && npm install --silent)
+        (cd "$API_DIR" && pnpm install --silent)
     fi
     # Newman (global) resolves reporters via Node's module search. Prepend the
     # local node_modules so it can find newman-reporter-dbverify without a
