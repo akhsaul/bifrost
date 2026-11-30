@@ -19,6 +19,12 @@ var ErrFolderHasHiddenPrompts = errors.New("folder contains prompts you cannot a
 // priority check for it, since a duplicate name surfaces as ErrAlreadyExists too.
 var ErrRoutingRulePriorityTaken = fmt.Errorf("%w", ErrAlreadyExists)
 
+// ErrProxyRulePriorityTaken is returned when a proxy rule's priority is already used by another
+// proxy rule in the same scope and scope ID. It wraps ErrAlreadyExists, so callers that only ask
+// whether something already exists are unaffected; callers that advise changing the priority check
+// for it, since a duplicate name surfaces as ErrAlreadyExists too.
+var ErrProxyRulePriorityTaken = fmt.Errorf("%w", ErrAlreadyExists)
+
 // ErrDatasheetPricingClaimTaken is returned when a datasheet override's pricing
 // patch targets a pricing row another override already patches (for example
 // bedrock and bedrock_mantle, which share pricing rows). It wraps

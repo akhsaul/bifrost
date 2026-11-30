@@ -236,6 +236,20 @@ func (h *ProxyHandler) getProxyRule(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, rule)
 }
 
+// sendProxyRuleConflict writes a 409 when err reports an existing proxy rule and returns true.
+// A taken priority gets a hint to pick another one, which a duplicate name does not.
+func sendProxyRuleConflict(ctx *fasthttp.RequestCtx, err error) bool {
+	switch {
+	case errors.Is(err, configstore.ErrProxyRulePriorityTaken):
+		SendError(ctx, fasthttp.StatusConflict, fmt.Sprintf("%v; use a different priority", err))
+	case errors.Is(err, configstore.ErrAlreadyExists):
+		SendError(ctx, fasthttp.StatusConflict, err.Error())
+	default:
+		return false
+	}
+	return true
+}
+
 // createProxyRule creates a new proxy rule.
 func (h *ProxyHandler) createProxyRule(ctx *fasthttp.RequestCtx) {
 	var req CreateProxyRuleRequest
@@ -369,8 +383,7 @@ func (h *ProxyHandler) createProxyRule(ctx *fasthttp.RequestCtx) {
 	}
 
 	if err := h.configStore.CreateProxyRule(ctx, rule); err != nil {
-		if errors.Is(err, configstore.ErrAlreadyExists) {
-			SendError(ctx, fasthttp.StatusConflict, err.Error())
+		if sendProxyRuleConflict(ctx, err) {
 			return
 		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to create proxy rule: %v", err))
@@ -558,8 +571,7 @@ func (h *ProxyHandler) updateProxyRule(ctx *fasthttp.RequestCtx) {
 	}
 
 	if err := h.configStore.UpdateProxyRule(ctx, existing); err != nil {
-		if errors.Is(err, configstore.ErrAlreadyExists) {
-			SendError(ctx, fasthttp.StatusConflict, err.Error())
+		if sendProxyRuleConflict(ctx, err) {
 			return
 		}
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to update proxy rule: %v", err))

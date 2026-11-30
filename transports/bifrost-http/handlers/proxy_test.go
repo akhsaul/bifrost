@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,9 @@ func (m *mockProxyConfigStore) CreateProxyRule(ctx context.Context, rule *config
 			return configstore.ErrAlreadyExists
 		}
 	}
+	if m.priorityTaken(rule) {
+		return fmt.Errorf("proxy rule with priority %d %w", rule.Priority, configstore.ErrProxyRulePriorityTaken)
+	}
 	rule.CreatedAt = time.Now()
 	rule.UpdatedAt = time.Now()
 	copied := *rule
@@ -92,9 +96,24 @@ func (m *mockProxyConfigStore) CreateProxyRule(ctx context.Context, rule *config
 	return nil
 }
 
+// priorityTaken reports whether another rule already holds rule's priority in its scope.
+func (m *mockProxyConfigStore) priorityTaken(rule *configstoreTables.TableProxyRule) bool {
+	for _, existing := range m.rules {
+		sameScopeID := (existing.ScopeID == nil && rule.ScopeID == nil) ||
+			(existing.ScopeID != nil && rule.ScopeID != nil && *existing.ScopeID == *rule.ScopeID)
+		if existing.ID != rule.ID && existing.Scope == rule.Scope && sameScopeID && existing.Priority == rule.Priority {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *mockProxyConfigStore) UpdateProxyRule(ctx context.Context, rule *configstoreTables.TableProxyRule, tx ...*gorm.DB) error {
 	if _, exists := m.rules[rule.ID]; !exists {
 		return configstore.ErrNotFound
+	}
+	if m.priorityTaken(rule) {
+		return fmt.Errorf("proxy rule with priority %d %w", rule.Priority, configstore.ErrProxyRulePriorityTaken)
 	}
 	rule.UpdatedAt = time.Now()
 	copied := *rule
@@ -495,4 +514,49 @@ func TestProxyBlockRulesHandler_CRUDValidationAndReload(t *testing.T) {
 		handler.getProxyBlockRule(getCtx)
 		assert.Equal(t, fasthttp.StatusNotFound, getCtx.Response.StatusCode())
 	})
+}
+
+func TestProxyHandler_PriorityConflictReturns409(t *testing.T) {
+	store := newMockProxyConfigStore()
+	reloader := &mockProxyReloader{}
+	handler, err := NewProxyHandler(store, reloader, nil)
+	require.NoError(t, err)
+
+	create := func(name string, priority int) *fasthttp.RequestCtx {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.SetBody([]byte(fmt.Sprintf(
+			`{"name":%q,"cel_expression":"true","priority":%d,"targets":[{"provider":"zed","weight":1.0}]}`, name, priority)))
+		handler.createProxyRule(ctx)
+		return ctx
+	}
+
+	first := create("first", 0)
+	require.Equal(t, fasthttp.StatusCreated, first.Response.StatusCode(), string(first.Response.Body()))
+	var firstRule configstoreTables.TableProxyRule
+	require.NoError(t, sonic.Unmarshal(first.Response.Body(), &firstRule))
+	second := create("second", 1)
+	require.Equal(t, fasthttp.StatusCreated, second.Response.StatusCode(), string(second.Response.Body()))
+	var secondRule configstoreTables.TableProxyRule
+	require.NoError(t, sonic.Unmarshal(second.Response.Body(), &secondRule))
+	reloadsBefore := reloader.reloads
+
+	// Create with a taken priority is a 409 with the priority hint and does not reload.
+	dup := create("third", 0)
+	assert.Equal(t, fasthttp.StatusConflict, dup.Response.StatusCode())
+	assert.Contains(t, string(dup.Response.Body()), "; use a different priority")
+
+	// A duplicate name keeps the plain message.
+	dupName := create("first", 5)
+	assert.Equal(t, fasthttp.StatusConflict, dupName.Response.StatusCode())
+	assert.NotContains(t, string(dupName.Response.Body()), "use a different priority")
+
+	// Update into a taken priority is a 409 with the hint and does not reload.
+	upd := &fasthttp.RequestCtx{}
+	upd.SetUserValue("rule_id", secondRule.ID)
+	upd.Request.SetBody([]byte(`{"priority":0}`))
+	handler.updateProxyRule(upd)
+	assert.Equal(t, fasthttp.StatusConflict, upd.Response.StatusCode())
+	assert.Contains(t, string(upd.Response.Body()), "; use a different priority")
+	assert.Equal(t, reloadsBefore, reloader.reloads)
+	_ = firstRule
 }

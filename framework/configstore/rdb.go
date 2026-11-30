@@ -111,6 +111,55 @@ func lockClientConfigRow(tx *gorm.DB) error {
 	}
 }
 
+// proxyRuleAdvisoryLockKey serializes proxy rule writers across replicas so the priority check
+// and the write cannot interleave.
+const proxyRuleAdvisoryLockKey = 1000003
+
+// lockProxyRules serializes proxy rule writers for the rest of the transaction. Postgres takes a
+// transaction-scoped advisory lock. SQLite has no row locks, so a no-op write as the first statement
+// takes the write lock up front (see lockClientConfigRow for why).
+func lockProxyRules(tx *gorm.DB) error {
+	switch tx.Dialector.Name() {
+	case "postgres":
+		return tx.Exec("SELECT pg_advisory_xact_lock(?)", proxyRuleAdvisoryLockKey).Error
+	case "sqlite":
+		return tx.Exec("UPDATE proxy_rules SET id = id WHERE 1 = 0").Error
+	default:
+		return nil
+	}
+}
+
+// ensureProxyRulePriorityFree returns ErrProxyRulePriorityTaken when another proxy rule already
+// uses the rule's priority in the same scope and scope ID. The enabled flag is deliberately ignored.
+func ensureProxyRulePriorityFree(tx *gorm.DB, rule *tables.TableProxyRule) error {
+	query := tx.Model(&tables.TableProxyRule{}).
+		Where("scope = ? AND priority = ? AND id != ?", rule.Scope, rule.Priority, rule.ID)
+	if rule.ScopeID != nil {
+		query = query.Where("scope_id = ?", *rule.ScopeID)
+	} else {
+		query = query.Where("scope_id IS NULL")
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+	if rule.ScopeID != nil {
+		return fmt.Errorf("proxy rule with priority %d %w for scope '%s' with scope ID '%s'", rule.Priority, ErrProxyRulePriorityTaken, rule.Scope, *rule.ScopeID)
+	}
+	return fmt.Errorf("proxy rule with priority %d %w for scope '%s'", rule.Priority, ErrProxyRulePriorityTaken, rule.Scope)
+}
+
+// equalStringPtr reports whether two optional strings are both nil or hold the same value.
+func equalStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // budgetNamesNoOwner reports whether a budget write names none of the owner columns.
 func budgetNamesNoOwner(budget *tables.TableBudget) bool {
 	return budget.TeamID == nil && budget.VirtualKeyID == nil && budget.ProviderConfigID == nil &&
@@ -7001,6 +7050,12 @@ func (s *RDBConfigStore) GetProxyRule(ctx context.Context, id string) (*tables.T
 // CreateProxyRule inserts a new proxy rule and its child targets.
 func (s *RDBConfigStore) CreateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
 	run := func(execTx *gorm.DB) error {
+		if err := lockProxyRules(execTx); err != nil {
+			return err
+		}
+		if err := ensureProxyRulePriorityFree(execTx, rule); err != nil {
+			return err
+		}
 		targets := rule.Targets
 		rule.Targets = nil
 		if err := execTx.Omit("Targets").Create(rule).Error; err != nil {
@@ -7030,12 +7085,21 @@ func (s *RDBConfigStore) CreateProxyRule(ctx context.Context, rule *tables.Table
 // UpdateProxyRule updates an existing proxy rule and replaces its child targets.
 func (s *RDBConfigStore) UpdateProxyRule(ctx context.Context, rule *tables.TableProxyRule, tx ...*gorm.DB) error {
 	run := func(execTx *gorm.DB) error {
+		if err := lockProxyRules(execTx); err != nil {
+			return err
+		}
 		var existing tables.TableProxyRule
 		if err := dbForUpdate(execTx).First(&existing, "id = ?", rule.ID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
 			return err
+		}
+		// Only re-check when the slot changes, so rules that already share a priority stay editable.
+		if rule.Priority != existing.Priority || rule.Scope != existing.Scope || !equalStringPtr(rule.ScopeID, existing.ScopeID) {
+			if err := ensureProxyRulePriorityFree(execTx, rule); err != nil {
+				return err
+			}
 		}
 		targets := rule.Targets
 		rule.Targets = nil
