@@ -7,7 +7,6 @@ import { relayFormSchema, type RelayFormValues } from "@/lib/types/schemas";
 import { emptyRelayForm, toRelayConfig } from "@/lib/utils/relayForm";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Waypoints } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -54,10 +53,7 @@ export function AddEndpointSheet({
 			<SheetContent className="p-0 pt-4" data-testid="relay-add-sheet" onInteractOutside={(e) => e.preventDefault()}>
 				<SheetHeader className="flex flex-col items-start py-4" headerClassName="mb-0 sticky -top-4 bg-card z-10 px-4 md:px-8">
 					<SheetTitle>
-						<div className="font-lg flex items-center gap-2">
-							<Waypoints className="h-5 w-5" />
-							{t("relays.addSheet.title")}
-						</div>
+						<div className="font-lg flex items-center gap-2">{t("relays.addSheet.title")}</div>
 					</SheetTitle>
 				</SheetHeader>
 				<Form {...form}>

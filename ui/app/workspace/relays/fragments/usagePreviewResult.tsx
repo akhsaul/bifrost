@@ -64,13 +64,15 @@ export function UsagePreviewResult({ result, endpoint }: { result: UsagePreview;
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
 					<Badge variant="secondary" className="font-mono">
-						{route
-							? result.route_allowed
-								? `${route.method} ${route.path}`
-								: t("relays.preview.routeDisabled", { method: route.method, path: route.path })
-							: result.route_allowed
-								? t("relays.preview.noRouteRelayPricing")
-								: t("relays.preview.noRouteRefused")}
+						{result.status_check
+							? t("relays.preview.statusCheck")
+							: route
+								? result.route_allowed
+									? `${route.method} ${route.path}`
+									: t("relays.preview.routeDisabled", { method: route.method, path: route.path })
+								: result.route_allowed
+									? t("relays.preview.noRouteRelayPricing")
+									: t("relays.preview.noRouteRefused")}
 					</Badge>
 					<Badge variant={result.counted ? "default" : "outline"}>
 						{result.counted ? t("relays.preview.billable") : t("relays.preview.notCharged")}
@@ -79,7 +81,11 @@ export function UsagePreviewResult({ result, endpoint }: { result: UsagePreview;
 				</div>
 			</div>
 
-			{!result.route_allowed ? (
+			{result.status_check ? (
+				<p className="text-muted-foreground" data-testid="relay-preview-status-check">
+					{t("relays.preview.statusCheckHelp")}
+				</p>
+			) : !result.route_allowed ? (
 				<p className="text-muted-foreground">{route ? t("relays.preview.disabledRoute") : t("relays.preview.noRouteMatch")}</p>
 			) : !result.counted ? (
 				<p className="text-muted-foreground">

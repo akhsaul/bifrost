@@ -46,6 +46,8 @@ describe("buildRelayLogQuery", () => {
 			}),
 		);
 		expect(params.get("job_id")).toBe("job-1");
+		expect(new URLSearchParams(buildRelayLogQuery({ unpriced: true })).get("unpriced")).toBe("true");
+		expect(new URLSearchParams(buildRelayLogQuery({})).has("unpriced")).toBe(false);
 		expect(params.get("session_id")).toBe("s-1");
 		expect(params.get("parent_request_id")).toBe("p-1");
 		expect(params.get("agent_correlation_id")).toBe("a-1");
