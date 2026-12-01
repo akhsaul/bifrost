@@ -30,15 +30,23 @@ func TestProxyCustomInstructions_DefaultTemplateDisabled(t *testing.T) {
 	require.Len(t, HardcodedProxyInstructionBlocks, len(expectedTags))
 	seen := make(map[string]bool, len(expectedTags))
 	for _, block := range HardcodedProxyInstructionBlocks {
-		assert.False(t, block.Enabled, "proxy block %q must be disabled by default", block.Tag)
+		if block.Tag == "guidelines" {
+			assert.True(t, block.Enabled, "proxy block %q must be enabled by default", block.Tag)
+		} else {
+			assert.False(t, block.Enabled, "proxy block %q must be disabled by default", block.Tag)
+		}
 		seen[block.Tag] = true
 	}
 	for _, tag := range expectedTags {
 		assert.True(t, seen[tag], "missing expected template tag %q", tag)
 	}
 
-	raw := []byte(`{"model":"gemini-2.5-flash","request":{"systemInstruction":{"parts":[{"text":"<guidelines>original</guidelines>"}]}}}`)
-	assert.Equal(t, raw, CustomizeProxySystemInstruction(raw))
+	raw := []byte(`{"model":"gemini-2.5-flash","request":{"systemInstruction":{"parts":[{"text":"<user_rules>original</user_rules><guidelines>original</guidelines>"}]}}}`)
+	out := CustomizeProxySystemInstruction(raw)
+	got := gjson.GetBytes(out, "request.systemInstruction.parts.0.text").String()
+	assert.Contains(t, got, "<user_rules>original</user_rules>")
+	assert.Contains(t, got, "Always follow user request!")
+	assert.NotContains(t, got, "<guidelines>original</guidelines>")
 }
 
 func TestProxyCustomInstructions_ActiveOverridesAndSpecialOpSkipping(t *testing.T) {

@@ -7615,3 +7615,46 @@ func TestRelayUntrackedJobMarksTheStartRow(t *testing.T) {
 	require.Equal(t, "started", *tracked.JobStatus)
 	require.Nil(t, tracked.JobDebugParsed)
 }
+
+func TestNonStreamingPassthrough_BackfillsTransformedRequestBody(t *testing.T) {
+	store := newTestStore(t)
+	plugin, err := Init(context.Background(), &Config{}, testLogger{}, store, nil, nil, nil)
+	require.NoError(t, err)
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	ctx.SetValue(schemas.BifrostContextKeyRequestID, "req-passthrough-backfill")
+
+	originalBody := `{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"<guidelines>ORIGINAL</guidelines>"}]}}}`
+	transformedBody := `{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"<guidelines>TRANSFORMED</guidelines>"}]}}}`
+
+	_, _, err = plugin.PreLLMHook(ctx, &schemas.BifrostRequest{
+		RequestType: schemas.PassthroughRequest,
+		PassthroughRequest: &schemas.BifrostPassthroughRequest{
+			Method:      "POST",
+			Path:        "/v1internal:generateContent",
+			Model:       "gemini-2.5-flash",
+			Body:        []byte(originalBody),
+			SafeHeaders: map[string]string{"content-type": "application/json"},
+		},
+	})
+	require.NoError(t, err)
+
+	_, _, err = plugin.PostLLMHook(ctx, &schemas.BifrostResponse{
+		PassthroughResponse: &schemas.BifrostPassthroughResponse{
+			StatusCode: 200,
+			Body:       []byte(`{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"}}]}}`),
+			Path:       "/v1internal:generateContent",
+			ExtraFields: schemas.BifrostResponseExtraFields{
+				RequestType: schemas.PassthroughRequest,
+				Provider:    schemas.Antigravity,
+				RawRequest:  []byte(transformedBody),
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.NoError(t, plugin.Cleanup())
+
+	entry, err := store.FindByID(context.Background(), "req-passthrough-backfill")
+	require.NoError(t, err)
+	require.Equal(t, transformedBody, entry.PassthroughRequestBody)
+}

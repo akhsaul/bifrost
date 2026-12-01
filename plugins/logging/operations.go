@@ -755,8 +755,22 @@ func (p *LoggerPlugin) applyNonStreamingOutputToEntry(entry *logstore.Log, resul
 			}
 		}
 		applyContentOutputToEntry(entry, result)
-		if result.PassthroughResponse != nil && len(result.PassthroughResponse.Body) > 0 {
-			entry.PassthroughResponseBody = string(result.PassthroughResponse.Body)
+		if result.PassthroughResponse != nil {
+			if len(result.PassthroughResponse.Body) > 0 {
+				entry.PassthroughResponseBody = string(result.PassthroughResponse.Body)
+			}
+			if contentLoggingEnabled && result.PassthroughResponse.ExtraFields.RawRequest != nil {
+				switch raw := result.PassthroughResponse.ExtraFields.RawRequest.(type) {
+				case []byte:
+					if len(raw) > 0 {
+						entry.PassthroughRequestBody = string(raw)
+					}
+				case string:
+					if len(raw) > 0 {
+						entry.PassthroughRequestBody = raw
+					}
+				}
+			}
 		}
 	}
 

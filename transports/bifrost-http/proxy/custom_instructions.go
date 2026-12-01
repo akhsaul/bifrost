@@ -53,7 +53,7 @@ var HardcodedProxyInstructionBlocks = []antigravity.CustomInstructionBlock{
 		Never lie in your final answer: never state as fact anything you did not see in this session's files or tool output, and if you are very sure that a task is not possible, inform the user where the gaps that you've found are. In your final response, only state file paths, symbol names, implemented behaviour, and test or command results that you directly observed in files you read or wrote or in tool output; if something wasn't checked, don't claim it. When you explain how code works, include only the names, conditions, limits and numbers you actually saw; don't fill gaps with plausible details, and mark anything you inferred as inferred. A search match or snippet shows where a name appears, not what the code does: describe behaviour only of code you actually viewed. Do not cite symbol names, file paths, or earlier implementations from memory without verifying their exact spelling and presence in the current files, and only report tests or checks as passing if you ran them after your final edit and observed all reported cases pass without skipped or relaxed assertions. Do not extrapolate, edit, or fill in unprinted fields, counts, or timings as observed tool output, and state the exact scope and any failures of mocked or filtered runs rather than reporting them as full passes.
 		</final_answer_accuracy>`,
 		WrapWithTag: true,
-		Enabled:     false,
+		Enabled:     true,
 	},
 	{
 		Tag:         "identity",
