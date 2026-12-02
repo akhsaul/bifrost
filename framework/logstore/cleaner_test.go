@@ -573,3 +573,100 @@ func TestPostgresDeleteLogsChunksLargeIDList(t *testing.T) {
 	assert.Zero(t, countLogs(t, db, "old-"))
 	assert.Equal(t, int64(5), countLogs(t, db, "new-"))
 }
+
+func TestLogsCleaner_DualProxyRetentionPoliciesAndCannotDisable(t *testing.T) {
+	store := newTestSQLiteStore(t)
+	now := time.Now().UTC()
+
+	// Disable standard logs deletion via 0 + DisableLogsRetention=true, and clamp 0 proxy days -> 30d default.
+	cleaner := NewLogsCleaner(store, CleanerConfig{
+		RetentionDays:                    0,
+		ProxyLogRetentionDays:            0,
+		ProxyStreamGenerateRetentionDays: -5,
+		DisableLogsRetention:             true,
+	}, testLogger{})
+
+	nonStreamDays, streamGenDays := cleaner.ProxyRetentionDays()
+	assert.Equal(t, 30, nonStreamDays)
+	assert.Equal(t, 30, streamGenDays)
+
+	// Cannot be disabled at runtime either.
+	cleaner.UpdateProxyRetentionDays(0, -1)
+	nonStreamDays, streamGenDays = cleaner.ProxyRetentionDays()
+	assert.Equal(t, 30, nonStreamDays)
+	assert.Equal(t, 30, streamGenDays)
+
+	// Set asymmetric windows: non-streamGenerate=10d, streamGenerate=2d.
+	cleaner.UpdateProxyRetentionDays(10, 2)
+	nonStreamDays, streamGenDays = cleaner.ProxyRetentionDays()
+	assert.Equal(t, 10, nonStreamDays)
+	assert.Equal(t, 2, streamGenDays)
+
+	// Seed standard log old enough that default LLM cleaner would drop it, plus 4 proxy rows across age 5d & 1d.
+	oldLLMTS := now.AddDate(0, 0, -400)
+	require.NoError(t, store.Create(context.Background(), &Log{
+		ID:        "llm-kept-when-disabled",
+		Timestamp: oldLLMTS,
+		CreatedAt: oldLLMTS,
+		Object:    "chat_completion",
+		Provider:  "openai",
+		Model:     "gpt-4o",
+		Status:    "success",
+	}))
+	_, err := store.BatchCreateProxyLogsIfNotExists(context.Background(), []*ProxyLog{
+		{
+			ID:           "p-stream-5d",
+			Timestamp:    now.AddDate(0, 0, -5),
+			CreatedAt:    now.AddDate(0, 0, -5),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:streamGenerateContent",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+		},
+		{
+			ID:           "p-nonstream-5d",
+			Timestamp:    now.AddDate(0, 0, -5),
+			CreatedAt:    now.AddDate(0, 0, -5),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:generateContent",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+		},
+		{
+			ID:           "p-stream-1d",
+			Timestamp:    now.AddDate(0, 0, -1),
+			CreatedAt:    now.AddDate(0, 0, -1),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:streamGenerateContent?alt=sse",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+		},
+	})
+	require.NoError(t, err)
+
+	cleaner.cleanupOldLogs(context.Background())
+
+	// Standard log untouched when DisableLogsRetention=true & RetentionDays=0.
+	_, err = store.FindByID(context.Background(), "llm-kept-when-disabled")
+	require.NoError(t, err)
+
+	// streamGenerate at 5d (>2d) deleted; streamGenerate at 1d (<2d) kept; non-streamGenerate at 5d (<10d) kept.
+	_, err = store.FindProxyLog(context.Background(), "p-stream-5d")
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = store.FindProxyLog(context.Background(), "p-nonstream-5d")
+	require.NoError(t, err)
+	_, err = store.FindProxyLog(context.Background(), "p-stream-1d")
+	require.NoError(t, err)
+}

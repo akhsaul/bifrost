@@ -1165,6 +1165,16 @@ func formatExportClientConfig(c configstore.ClientConfig) map[string]any {
 	} else {
 		out["log_retention_days"] = 365
 	}
+	if c.ProxyLogRetentionDays > 0 {
+		out["proxy_log_retention_days"] = c.ProxyLogRetentionDays
+	} else {
+		out["proxy_log_retention_days"] = 30
+	}
+	if c.ProxyStreamGenerateRetentionDays > 0 {
+		out["proxy_stream_generate_retention_days"] = c.ProxyStreamGenerateRetentionDays
+	} else {
+		out["proxy_stream_generate_retention_days"] = 30
+	}
 
 	if c.AsyncJobResultTTL > 0 {
 		out["async_job_result_ttl"] = c.AsyncJobResultTTL
@@ -2563,6 +2573,16 @@ func (h *ConfigHandler) updateConfig(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "log_retention_days must be at least 1")
 		return
 	}
+	if _, present := clientConfigFields["proxy_log_retention_days"]; present && payload.ClientConfig.ProxyLogRetentionDays < 1 {
+		logger.Warn("proxy_log_retention_days must be at least 1")
+		SendError(ctx, fasthttp.StatusBadRequest, "proxy_log_retention_days must be at least 1")
+		return
+	}
+	if _, present := clientConfigFields["proxy_stream_generate_retention_days"]; present && payload.ClientConfig.ProxyStreamGenerateRetentionDays < 1 {
+		logger.Warn("proxy_stream_generate_retention_days must be at least 1")
+		SendError(ctx, fasthttp.StatusBadRequest, "proxy_stream_generate_retention_days must be at least 1")
+		return
+	}
 	if limits := payload.ClientConfig.MCPCodeModeLimits; limits != nil {
 		if err := limits.Validate(); err != nil {
 			SendError(ctx, fasthttp.StatusBadRequest, err.Error())
@@ -2914,6 +2934,20 @@ func (h *ConfigHandler) updateConfig(ctx *fasthttp.RequestCtx) {
 	}
 
 	updatedConfig.LogRetentionDays = payload.ClientConfig.LogRetentionDays
+	if _, present := clientConfigFields["proxy_log_retention_days"]; present {
+		updatedConfig.ProxyLogRetentionDays = payload.ClientConfig.ProxyLogRetentionDays
+	} else if currentConfig.ProxyLogRetentionDays >= 1 {
+		updatedConfig.ProxyLogRetentionDays = currentConfig.ProxyLogRetentionDays
+	} else {
+		updatedConfig.ProxyLogRetentionDays = 30
+	}
+	if _, present := clientConfigFields["proxy_stream_generate_retention_days"]; present {
+		updatedConfig.ProxyStreamGenerateRetentionDays = payload.ClientConfig.ProxyStreamGenerateRetentionDays
+	} else if currentConfig.ProxyStreamGenerateRetentionDays >= 1 {
+		updatedConfig.ProxyStreamGenerateRetentionDays = currentConfig.ProxyStreamGenerateRetentionDays
+	} else {
+		updatedConfig.ProxyStreamGenerateRetentionDays = 30
+	}
 
 	if err := h.store.ConfigStore.UpdateClientConfig(ctx, updatedConfig); err != nil {
 		logger.Warn("failed to save configuration: %v", err)

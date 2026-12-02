@@ -630,6 +630,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_model_router_semantic_warmup_column"}, run: migrationAddModelRouterSemanticWarmupColumn},
 	{IDs: []string{"add_count_token_rules_table"}, run: migrationAddCountTokenRulesTable},
 	{IDs: []string{"add_proxy_block_rules_table"}, run: migrationAddProxyBlockRulesTable},
+	{IDs: []string{"add_proxy_log_retention_days_columns"}, run: migrationAddProxyLogRetentionDaysColumns},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -18571,6 +18572,47 @@ func migrationAddRedactSensitiveHeadersJSONColumn(ctx context.Context, db *gorm.
 		},
 		Rollback: func(tx *gorm.DB) error {
 			return dropColumnIfExists(tx.WithContext(ctx), logger, &tables.TableClientConfig{}, "redact_sensitive_headers_json")
+		},
+	}})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", name, err)
+	}
+	return nil
+}
+
+// migrationAddProxyLogRetentionDaysColumns adds the dual Antigravity proxy log retention columns
+// (default 30 days each) and normalizes any existing rows to 30 days.
+func migrationAddProxyLogRetentionDaysColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	name := "add_proxy_log_retention_days_columns"
+	logger.Info("[configstore] starting migration %s", name)
+	defer logger.Info("[configstore] finished migration %s", name)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: name,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := setMigrationLockTimeout(tx); err != nil {
+				return err
+			}
+			for _, col := range []string{"proxy_log_retention_days", "proxy_stream_generate_retention_days"} {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableClientConfig{}, col); err != nil {
+					return fmt.Errorf("add %s column: %w", col, err)
+				}
+				if err := tx.Model(&tables.TableClientConfig{}).
+					Where(col+" IS NULL OR "+col+" < ?", 1).
+					Update(col, 30).Error; err != nil {
+					return fmt.Errorf("backfill %s column: %w", col, err)
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, col := range []string{"proxy_stream_generate_retention_days", "proxy_log_retention_days"} {
+				if err := dropColumnIfExists(tx, logger, &tables.TableClientConfig{}, col); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}})
 	if err := m.Migrate(); err != nil {

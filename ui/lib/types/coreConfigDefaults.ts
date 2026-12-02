@@ -16,6 +16,8 @@ export const DefaultCoreConfig: CoreConfig = {
 	disable_db_pings_in_health: false,
 	dump_errors_in_console_logs: false,
 	log_retention_days: 365,
+	proxy_log_retention_days: 30,
+	proxy_stream_generate_retention_days: 30,
 	enforce_auth_on_inference: true,
 	dual_credential_conflict_behavior: "prefer_idp",
 	extra_fields_placement: "body",

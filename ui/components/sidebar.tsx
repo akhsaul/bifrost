@@ -48,7 +48,34 @@ const newBadgeClassName =
 
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
-const NavItemView = ({
+const EXACT_MATCH_ROUTE_URLS = new Set([
+	"/workspace/custom-pricing",
+	"/workspace/adaptive-routing",
+	"/workspace/agent-gateway",
+	"/workspace/proxy",
+]);
+
+function normalizeSidebarPath(path: string): string {
+	if (!path || path === "/") return path;
+	return path.replace(/\/+$/, "") || "/";
+}
+
+export function isSidebarRouteMatch(pathname: string, url: string): boolean {
+	const normalizedPathname = normalizeSidebarPath(pathname);
+	const normalizedUrl = normalizeSidebarPath(url);
+	// Exact-match base paths that have sibling tab routes nested under them, so the base
+	// tab isn't also highlighted when a child tab (e.g. /rules, /settings) is active.
+	if (EXACT_MATCH_ROUTE_URLS.has(normalizedUrl)) {
+		return normalizedPathname === normalizedUrl;
+	}
+	// Avoid double-highlighting with "/workspace/mcp-registry/library"
+	if (normalizedUrl === "/workspace/mcp-registry") {
+		return !normalizedPathname.startsWith("/workspace/mcp-registry/library") && normalizedPathname.startsWith(normalizedUrl);
+	}
+	return normalizedPathname.startsWith(normalizedUrl);
+}
+
+export const SidebarNavItem = ({
 	item,
 	isActive,
 	isExternal,
@@ -93,19 +120,10 @@ const NavItemView = ({
 		};
 	}, []);
 	const hasSubItems = "subItems" in item && item.subItems && item.subItems.length > 0;
-	const isRouteMatch = (url: string) => {
-		// Exact-match base paths that have sibling tab routes nested under them, so the base
-		// tab isn't also highlighted when a child tab (e.g. /settings) is active.
-		if (url === "/workspace/custom-pricing" || url === "/workspace/adaptive-routing" || url === "/workspace/agent-gateway")
-			return pathname === url;
-		// Avoid double-highlighting with "/workspace/mcp-registry/library"
-		if (url === "/workspace/mcp-registry") return !pathname.startsWith("/workspace/mcp-registry/library") && pathname.startsWith(url);
-		return pathname.startsWith(url);
-	};
 	const isAnySubItemActive =
 		hasSubItems &&
 		item.subItems?.some((subItem) => {
-			return isRouteMatch(subItem.url);
+			return isSidebarRouteMatch(pathname, subItem.url);
 		});
 
 	const handleClick = (e: React.MouseEvent) => {
@@ -252,7 +270,7 @@ const NavItemView = ({
 						{item.subItems?.map((subItem) => {
 							const baseHref = getNavItemHref(subItem);
 							const href = preserveTimeFilters(baseHref, subItem.url, pathname, search);
-							const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
+							const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isSidebarRouteMatch(pathname, subItem.url);
 							const SubItemIcon = subItem.icon;
 							const subSlug = subItem.testId ?? slug(subItem.title);
 							const inner = (
@@ -305,7 +323,7 @@ const NavItemView = ({
 						const baseHref = getNavItemHref(subItem);
 						const subItemHref = preserveTimeFilters(baseHref, subItem.url, pathname, search);
 						// For query param based subitems, check if tab matches
-						const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isRouteMatch(subItem.url);
+						const isSubItemActive = subItem.queryParam ? pathname === subItem.url : isSidebarRouteMatch(pathname, subItem.url);
 						const isSubItemHighlighted = highlightedUrl ? subItemHref.startsWith(highlightedUrl) : false;
 						const SubItemIcon = subItem.icon;
 						const subItemClassName = `h-7 cursor-pointer rounded-sm px-2 transition-all duration-200 ${
@@ -511,13 +529,8 @@ export default function AppSidebar() {
 	// Auto-expand items when their subitems are active
 	useEffect(() => {
 		const newExpandedItems = new Set<string>();
-		const isRouteMatch = (url: string) => {
-			if (url === "/workspace/custom-pricing" || url === "/workspace/adaptive-routing" || url === "/workspace/agent-gateway")
-				return pathname === url;
-			return pathname.startsWith(url);
-		};
 		items.forEach((item) => {
-			if (item.subItems?.some((subItem) => isRouteMatch(subItem.url))) {
+			if (item.subItems?.some((subItem) => isSidebarRouteMatch(pathname, subItem.url))) {
 				newExpandedItems.add(item.id ?? slug(item.title));
 			}
 		});
@@ -904,7 +917,7 @@ export default function AppSidebar() {
 
 								const highlightedUrl = focusedIndex >= 0 ? navigableItems[focusedIndex]?.url : undefined;
 								return (
-									<NavItemView
+									<SidebarNavItem
 										key={item.id}
 										item={item}
 										isActive={isActive}

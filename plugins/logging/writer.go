@@ -71,8 +71,10 @@ type PendingLogData struct {
 	Live             *liveSessionState
 	ProvisionalInput bool           // Input captured before the virtual key's or project's content decision was known
 	ContentPolicy    *contentPolicy // Content policy resolved in PreLLMHook; nil means the global policy
-	EvictionAttempts int            // Sweeps that could not queue this entry's partial row
-	EvictedPartial   bool           // PostLLMHook stub for an already-evicted request; reconciles by UPDATE
+	EvictionAttempts int                   // Sweeps that could not queue this entry's partial row
+	EvictedPartial   bool                  // PostLLMHook stub for an already-evicted request; reconciles by UPDATE
+	IsProxyRequest   bool                  // True when arriving via /antigravity proxy gateway; isolates persistence to proxy_logs
+	ProxyMeta        *schemas.ProxyLogMeta // Compact proxy transport metadata (never contains stream buffers)
 }
 
 // pendingInjectEntries wraps a slice of log entries so it can be used with sync.Map.
@@ -133,8 +135,11 @@ type writeQueueEntry struct {
 	agentLog          *logstore.AgentLog
 	endpointLog       *logstore.RelayLog
 	endpointLogUpdate *relayLogUpdate
+	proxyLog          *logstore.ProxyLog
+	proxyLogUpdate    *logstore.ProxyLog
 	callback          func(entry *logstore.Log)
 	mcpCallback       func(entry *logstore.MCPToolLog)
+	proxyCallback     func(entry *logstore.ProxyLog)
 }
 
 // batchWriter is the single writer goroutine that drains the write queue
@@ -535,6 +540,8 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 	agentLogs := make([]*logstore.AgentLog, 0, len(batch))
 	endpointLogs := make([]*logstore.RelayLog, 0)
 	endpointLogUpdates := make([]*relayLogUpdate, 0)
+	var proxyLogs []*logstore.ProxyLog
+	var proxyLogUpdates []*logstore.ProxyLog
 	for _, entry := range batch {
 		if entry.log != nil {
 			p.applyParsedPassthrough(entry.log)
@@ -558,6 +565,12 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 		if entry.endpointLogUpdate != nil {
 			endpointLogUpdates = append(endpointLogUpdates, entry.endpointLogUpdate)
 		}
+		if entry.proxyLog != nil {
+			proxyLogs = append(proxyLogs, entry.proxyLog)
+		}
+		if entry.proxyLogUpdate != nil {
+			proxyLogUpdates = append(proxyLogUpdates, entry.proxyLogUpdate)
+		}
 	}
 
 	unwrittenLogs := writeWithRecovery(p, ctx, "log", logs, func(ctx context.Context, chunk []*logstore.Log) error {
@@ -574,6 +587,13 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 		_, err := p.store.BatchCreateRelayLogsIfNotExists(ctx, chunk)
 		return err
 	}, p.insertEndpointLogIndividually)
+	unwrittenProxy := writeWithRecovery(p, ctx, "proxy log", proxyLogs, func(ctx context.Context, chunk []*logstore.ProxyLog) error {
+		for _, pl := range chunk {
+			_ = pl.SerializeFields()
+		}
+		_, err := p.store.BatchCreateProxyLogsIfNotExists(ctx, chunk)
+		return err
+	}, p.insertProxyLogIndividually)
 	// Updates run after the inserts so a partial-row insert and its reconciling
 	// update landing in the same batch resolve correctly: the row exists by the
 	// time the update runs. The queue is FIFO and the insert is always enqueued
@@ -581,6 +601,25 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 	unwrittenUpdates := writeWithRecovery(p, ctx, "log update", logUpdates, func(ctx context.Context, chunk []*logstore.Log) error {
 		return p.store.BatchUpdate(ctx, chunk)
 	}, p.updateLogIndividually)
+	unwrittenProxyUpdates := writeWithRecovery(p, ctx, "proxy log update", proxyLogUpdates, func(ctx context.Context, chunk []*logstore.ProxyLog) error {
+		for _, u := range chunk {
+			if err := p.store.UpdateProxyLog(ctx, u.ID, buildProxyLogUpdateMap(u)); err != nil && !errors.Is(err, logstore.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	}, func(ctx context.Context, u *logstore.ProxyLog) bool {
+		err := p.store.UpdateProxyLog(ctx, u.ID, buildProxyLogUpdateMap(u))
+		if err == nil || errors.Is(err, logstore.ErrNotFound) {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		p.logger.Warn("individual update failed for proxy log %s: %v", u.ID, err)
+		p.droppedRequests.Add(1)
+		return true
+	})
 	// Relay reconciles run after the relay inserts for the same reason. A row the processing-row
 	// flush already reaped is skipped, not retried.
 	unwrittenEndpointUpdates := writeWithRecovery(p, ctx, "relay log update", endpointLogUpdates, func(ctx context.Context, chunk []*relayLogUpdate) error {
@@ -611,7 +650,7 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 	// than one log type is handed back whole if any part is unwritten; persisted
 	// parts are re-inserted as no-ops by conflict-safe insertion.
 	var unwritten []*writeQueueEntry
-	unwrittenCount := len(unwrittenLogs) + len(unwrittenUpdates) + len(unwrittenMCP) + len(unwrittenAgent) + len(unwrittenEndpoint) + len(unwrittenEndpointUpdates)
+	unwrittenCount := len(unwrittenLogs) + len(unwrittenUpdates) + len(unwrittenMCP) + len(unwrittenAgent) + len(unwrittenEndpoint) + len(unwrittenEndpointUpdates) + len(unwrittenProxy) + len(unwrittenProxyUpdates)
 	skip := make(map[*writeQueueEntry]struct{}, unwrittenCount)
 	if unwrittenCount > 0 {
 		pending := make(map[any]struct{}, unwrittenCount)
@@ -633,6 +672,12 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 		for _, u := range unwrittenEndpointUpdates {
 			pending[u] = struct{}{}
 		}
+		for _, pl := range unwrittenProxy {
+			pending[pl] = struct{}{}
+		}
+		for _, pu := range unwrittenProxyUpdates {
+			pending[pu] = struct{}{}
+		}
 		for _, entry := range batch {
 			_, logPending := pending[entry.log]
 			_, updatePending := pending[entry.logUpdate]
@@ -640,7 +685,9 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 			_, agentPending := pending[entry.agentLog]
 			_, endpointPending := pending[entry.endpointLog]
 			_, endpointUpdatePending := pending[entry.endpointLogUpdate]
-			if (entry.log != nil && logPending) || (entry.logUpdate != nil && updatePending) || (entry.mcpLog != nil && mcpPending) || (entry.agentLog != nil && agentPending) || (entry.endpointLog != nil && endpointPending) || (entry.endpointLogUpdate != nil && endpointUpdatePending) {
+			_, proxyPending := pending[entry.proxyLog]
+			_, proxyUpdatePending := pending[entry.proxyLogUpdate]
+			if (entry.log != nil && logPending) || (entry.logUpdate != nil && updatePending) || (entry.mcpLog != nil && mcpPending) || (entry.agentLog != nil && agentPending) || (entry.endpointLog != nil && endpointPending) || (entry.endpointLogUpdate != nil && endpointUpdatePending) || (entry.proxyLog != nil && proxyPending) || (entry.proxyLogUpdate != nil && proxyUpdatePending) {
 				skip[entry] = struct{}{}
 				unwritten = append(unwritten, entry)
 			}
@@ -665,8 +712,13 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 		cb  func(*logstore.MCPToolLog)
 		log *logstore.MCPToolLog
 	}
+	type proxyCbPair struct {
+		cb  func(*logstore.ProxyLog)
+		log *logstore.ProxyLog
+	}
 	var callbacks []cbPair
 	var mcpCallbacks []mcpCbPair
+	var proxyCallbacks []proxyCbPair
 	for _, entry := range batch {
 		if _, held := skip[entry]; held {
 			continue
@@ -682,9 +734,16 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 		if entry.mcpCallback != nil {
 			mcpCallbacks = append(mcpCallbacks, mcpCbPair{cb: entry.mcpCallback, log: entry.mcpLog})
 		}
+		if entry.proxyCallback != nil {
+			cbProxy := entry.proxyLog
+			if cbProxy == nil {
+				cbProxy = entry.proxyLogUpdate
+			}
+			proxyCallbacks = append(proxyCallbacks, proxyCbPair{cb: entry.proxyCallback, log: cbProxy})
+		}
 	}
-	if len(callbacks) > 0 || len(mcpCallbacks) > 0 {
-		go func(callbacks []cbPair, mcpCallbacks []mcpCbPair) {
+	if len(callbacks) > 0 || len(mcpCallbacks) > 0 || len(proxyCallbacks) > 0 {
+		go func(callbacks []cbPair, mcpCallbacks []mcpCbPair, proxyCallbacks []proxyCbPair) {
 			defer func() {
 				if r := recover(); r != nil {
 					p.logger.Warn("log callback panicked: %v", r)
@@ -696,7 +755,10 @@ func (p *LoggerPlugin) processBatch(ctx context.Context, batch []*writeQueueEntr
 			for _, pair := range mcpCallbacks {
 				pair.cb(pair.log)
 			}
-		}(callbacks, mcpCallbacks)
+			for _, pair := range proxyCallbacks {
+				pair.cb(pair.log)
+			}
+		}(callbacks, mcpCallbacks, proxyCallbacks)
 	}
 	return unwritten
 }
@@ -887,6 +949,9 @@ func (p *LoggerPlugin) persistEvictedPartial(key any, pending *PendingLogData) {
 		dropCapturedInput(partial)
 	}
 	partial.ContentHidden = !policy.visible()
+	if pending.IsProxyRequest {
+		p.markProxyRequest(partial.ID, pending.ProxyMeta)
+	}
 	if !p.tryEnqueueLogEntry(partial, nil) {
 		// Nothing persisted: keep the entry so its input survives. The next sweep
 		// retries the insert, or a completion takes the entry and writes the full
@@ -987,6 +1052,20 @@ func (p *LoggerPlugin) releaseHeldGuardrailRows() {
 // the queue after releasing held rows. A send racing the final channel close
 // is absorbed, as for any other producer.
 func (p *LoggerPlugin) writeHeldRow(entry *logstore.Log, callback func(entry *logstore.Log)) {
+	var queueItem *writeQueueEntry
+	if p.hasProxyRequests.Load() {
+		if meta, ok := p.takeProxyMeta(entry.ID); ok {
+			p.applyParsedPassthrough(entry)
+			omitBinaryBodies(entry)
+			queueItem = &writeQueueEntry{
+				proxyLog:      buildProxyLogFromLogEntry(entry, meta),
+				proxyCallback: func(pl *logstore.ProxyLog) { p.notifyProxyLogCallbacks("update", pl) },
+			}
+		}
+	}
+	if queueItem == nil {
+		queueItem = &writeQueueEntry{log: entry, callback: callback}
+	}
 	queued := func() (queued bool) {
 		defer func() {
 			if recover() != nil {
@@ -994,7 +1073,7 @@ func (p *LoggerPlugin) writeHeldRow(entry *logstore.Log, callback func(entry *lo
 			}
 		}()
 		select {
-		case p.writeQueue <- &writeQueueEntry{log: entry, callback: callback}:
+		case p.writeQueue <- queueItem:
 			return true
 		default:
 			return false
@@ -1013,6 +1092,20 @@ func (p *LoggerPlugin) tryEnqueueLogEntry(entry *logstore.Log, callback func(ent
 	if p.closed.Load() {
 		return false
 	}
+	var queueItem *writeQueueEntry
+	if p.hasProxyRequests.Load() {
+		if meta, ok := p.takeProxyMeta(entry.ID); ok {
+			p.applyParsedPassthrough(entry)
+			omitBinaryBodies(entry)
+			queueItem = &writeQueueEntry{
+				proxyLog:      buildProxyLogFromLogEntry(entry, meta),
+				proxyCallback: func(pl *logstore.ProxyLog) { p.notifyProxyLogCallbacks("update", pl) },
+			}
+		}
+	}
+	if queueItem == nil {
+		queueItem = &writeQueueEntry{log: entry, callback: callback}
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			// Channel was closed between the check and send.
@@ -1020,7 +1113,7 @@ func (p *LoggerPlugin) tryEnqueueLogEntry(entry *logstore.Log, callback func(ent
 		}
 	}()
 	select {
-	case p.writeQueue <- &writeQueueEntry{log: entry, callback: callback}:
+	case p.writeQueue <- queueItem:
 		return true
 	default:
 		return false
@@ -1042,6 +1135,20 @@ func (p *LoggerPlugin) enqueueLogUpdate(entry *logstore.Log, callback func(entry
 	if p.closed.Load() {
 		return
 	}
+	var queueItem *writeQueueEntry
+	if p.hasProxyRequests.Load() {
+		if meta, ok := p.takeProxyMeta(entry.ID); ok {
+			p.applyParsedPassthrough(entry)
+			omitBinaryBodies(entry)
+			queueItem = &writeQueueEntry{
+				proxyLogUpdate: buildProxyLogFromLogEntry(entry, meta),
+				proxyCallback:  func(pl *logstore.ProxyLog) { p.notifyProxyLogCallbacks("update", pl) },
+			}
+		}
+	}
+	if queueItem == nil {
+		queueItem = &writeQueueEntry{logUpdate: entry, callback: callback}
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			p.logger.Error("recovered from a panic %v. dropping log update", r)
@@ -1050,7 +1157,7 @@ func (p *LoggerPlugin) enqueueLogUpdate(entry *logstore.Log, callback func(entry
 		}
 	}()
 	select {
-	case p.writeQueue <- &writeQueueEntry{logUpdate: entry, callback: callback}:
+	case p.writeQueue <- queueItem:
 		// enqueued successfully
 	default:
 		p.countDrop()

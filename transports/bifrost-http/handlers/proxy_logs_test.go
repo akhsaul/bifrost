@@ -9,6 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
@@ -178,5 +179,172 @@ func TestProxyLogsHandler_SearchFilterDataDetailAndDelete(t *testing.T) {
 		handler.getCACert(&certCtx)
 		require.Equal(t, fasthttp.StatusOK, certCtx.Response.StatusCode())
 		assert.Contains(t, string(certCtx.Response.Body()), "BEGIN CERTIFICATE")
+	})
+}
+
+func TestProxyLogsHandler_ParityAnalyticsAndSettings(t *testing.T) {
+	ctx := context.Background()
+	store, err := logstore.NewLogStore(ctx, &logstore.Config{
+		Enabled: true,
+		Type:    logstore.LogStoreTypeSQLite,
+		Config:  &logstore.SQLiteConfig{Path: filepath.Join(t.TempDir(), "logs-parity.db")},
+	}, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close(ctx) })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	parentID := "parity-root-1"
+	childID := "parity-child-1"
+	costA := 0.12
+	costB := 0.30
+	latA := 95.0
+	latB := 220.0
+	_, err = store.BatchCreateProxyLogsIfNotExists(ctx, []*logstore.ProxyLog{
+		{
+			ID:           parentID,
+			Timestamp:    now.Add(-48 * time.Hour),
+			CreatedAt:    now.Add(-48 * time.Hour),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:generateContent",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+			Provider:     "anthropic",
+			Model:        "claude-sonnet-4-5",
+			ObjectType:   "responses",
+			Latency:      &latA,
+			TotalTokens:  120,
+			Cost:         &costA,
+		},
+		{
+			ID:              childID,
+			ParentRequestID: &parentID,
+			FallbackIndex:   1,
+			Timestamp:       now.Add(-5 * time.Minute),
+			CreatedAt:       now.Add(-5 * time.Minute),
+			ProxyScope:      "antigravity",
+			EntryChannel:    "inference",
+			HTTPMethod:      "POST",
+			TargetDomain:    "daily-cloudcode-pa.googleapis.com",
+			EndpointPath:    "/v1internal:streamGenerateContent",
+			Disposition:     "routed",
+			Status:          "success",
+			StatusCode:      200,
+			Provider:        "openai",
+			Model:           "gpt-4o",
+			ObjectType:      "responses_stream",
+			Latency:         &latB,
+			TotalTokens:     250,
+			Cost:            &costB,
+		},
+	})
+	require.NoError(t, err)
+
+	cfgStore, err := configstore.NewConfigStore(ctx, &configstore.Config{
+		Enabled: true,
+		Type:    configstore.ConfigStoreTypeSQLite,
+		Config:  &configstore.SQLiteConfig{Path: filepath.Join(t.TempDir(), "config-parity.db")},
+	}, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cfgStore.Close(ctx) })
+
+	cfg := &lib.Config{
+		ConfigStore:  cfgStore,
+		LogsStore:    store,
+		ClientConfig: &configstore.ClientConfig{InitialPoolSize: schemas.DefaultInitialPoolSize, LogRetentionDays: 365},
+	}
+	handler := NewProxyLogsHandler(cfg)
+
+	var gotNonStream, gotStreamGen int
+	handler.SetRetentionUpdater(func(_ context.Context, nonStreamDays, streamGenDays int) error {
+		gotNonStream = nonStreamDays
+		gotStreamGen = streamGenDays
+		return nil
+	})
+
+	t.Run("request_id bypasses narrow period filter", func(t *testing.T) {
+		var rc fasthttp.RequestCtx
+		rc.Request.Header.SetMethod(fasthttp.MethodGet)
+		rc.Request.SetRequestURI("/api/proxy/logs?period=1h&request_id=" + parentID)
+		handler.listLogs(&rc)
+		require.Equal(t, fasthttp.StatusOK, rc.Response.StatusCode())
+
+		var res struct {
+			Logs []logstore.ProxyLog `json:"logs"`
+		}
+		require.NoError(t, sonic.Unmarshal(rc.Response.Body(), &res))
+		require.Len(t, res.Logs, 1)
+		assert.Equal(t, parentID, res.Logs[0].ID)
+	})
+
+	t.Run("sort_by=tokens|cost validation and histogram endpoints", func(t *testing.T) {
+		var badSort fasthttp.RequestCtx
+		badSort.Request.SetRequestURI("/api/proxy/logs?sort_by=invalid")
+		handler.listLogs(&badSort)
+		assert.Equal(t, fasthttp.StatusBadRequest, badSort.Response.StatusCode())
+
+		for _, ep := range []func(*fasthttp.RequestCtx){
+			handler.getHistogram,
+			handler.getTokenHistogram,
+			handler.getCostHistogram,
+			handler.getLatencyHistogram,
+		} {
+			var hctx fasthttp.RequestCtx
+			hctx.Request.SetRequestURI("/api/proxy/logs/histogram?period=7d")
+			ep(&hctx)
+			require.Equal(t, fasthttp.StatusOK, hctx.Response.StatusCode())
+		}
+	})
+
+	t.Run("GET /api/proxy/logs/{log_id}/trace returns trace", func(t *testing.T) {
+		var rc fasthttp.RequestCtx
+		rc.SetUserValue("log_id", childID)
+		handler.getLogTrace(&rc)
+		require.Equal(t, fasthttp.StatusOK, rc.Response.StatusCode())
+
+		var tr logstore.ProxyLogTraceResult
+		require.NoError(t, sonic.Unmarshal(rc.Response.Body(), &tr))
+		require.NotNil(t, tr.Root)
+		assert.Equal(t, parentID, tr.Root.ID)
+	})
+
+	t.Run("GET/PUT /api/proxy/settings defaults to 30, validates >=1 integer, persists and updates cleaner", func(t *testing.T) {
+		var gctx fasthttp.RequestCtx
+		handler.getSettings(&gctx)
+		require.Equal(t, fasthttp.StatusOK, gctx.Response.StatusCode())
+		var settings ProxyRetentionSettings
+		require.NoError(t, sonic.Unmarshal(gctx.Response.Body(), &settings))
+		assert.Equal(t, 30, settings.ProxyLogRetentionDays)
+		assert.Equal(t, 30, settings.ProxyStreamGenerateRetentionDays)
+
+		for _, invalidBody := range []string{
+			`{"proxy_log_retention_days":0,"proxy_stream_generate_retention_days":30}`,
+			`{"proxy_log_retention_days":14,"proxy_stream_generate_retention_days":-1}`,
+			`{"proxy_log_retention_days":14}`,
+			`{"proxy_log_retention_days":"14","proxy_stream_generate_retention_days":7}`,
+			`{"proxy_log_retention_days":14.5,"proxy_stream_generate_retention_days":7}`,
+		} {
+			var pctx fasthttp.RequestCtx
+			pctx.Request.Header.SetMethod(fasthttp.MethodPut)
+			pctx.Request.SetBodyString(invalidBody)
+			handler.updateSettings(&pctx)
+			assert.Equal(t, fasthttp.StatusBadRequest, pctx.Response.StatusCode(), invalidBody)
+		}
+
+		var okCtx fasthttp.RequestCtx
+		okCtx.Request.Header.SetMethod(fasthttp.MethodPut)
+		okCtx.Request.SetBodyString(`{"proxy_log_retention_days":14,"proxy_stream_generate_retention_days":7}`)
+		handler.updateSettings(&okCtx)
+		require.Equal(t, fasthttp.StatusOK, okCtx.Response.StatusCode(), string(okCtx.Response.Body()))
+		assert.Equal(t, 14, gotNonStream)
+		assert.Equal(t, 7, gotStreamGen)
+
+		persisted, err := cfgStore.GetClientConfig(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 14, persisted.ProxyLogRetentionDays)
+		assert.Equal(t, 7, persisted.ProxyStreamGenerateRetentionDays)
 	})
 }

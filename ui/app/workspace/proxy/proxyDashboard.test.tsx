@@ -33,6 +33,8 @@ describe("Proxy navigation & Dashboard isolation", () => {
 			tunneled_count: 2,
 			average_latency: 18.4,
 			total_bytes: 2048,
+			total_tokens: 1200,
+			total_cost: 0.04,
 		};
 
 		const html = renderToStaticMarkup(<ProxyMetricStrip stats={stats} loading={false} />);
@@ -94,8 +96,7 @@ describe("Proxy navigation & Dashboard isolation", () => {
 				totalItems={2}
 				pagination={{ limit: 25, offset: 0, sort_by: "timestamp", order: "desc" }}
 				onPaginationChange={() => {}}
-				onRowClick={() => {}}
-				canBlock={true}
+				onSelectLog={() => {}}
 			/>,
 		);
 

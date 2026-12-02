@@ -3245,6 +3245,34 @@ func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context) (*ProxyLogFi
 	return h.inner.GetProxyLogFilterData(ctx)
 }
 
+func (h *HybridLogStore) SearchProxyLogsForBilling(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
+	return h.inner.SearchProxyLogsForBilling(ctx, filters, pagination)
+}
+
+func (h *HybridLogStore) UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error {
+	return h.inner.UpdateProxyLog(ctx, id, updates)
+}
+
+func (h *HybridLogStore) GetProxyLogsHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*HistogramResult, error) {
+	return h.inner.GetProxyLogsHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsTokenHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*TokenHistogramResult, error) {
+	return h.inner.GetProxyLogsTokenHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsCostHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*CostHistogramResult, error) {
+	return h.inner.GetProxyLogsCostHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsLatencyHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*LatencyHistogramResult, error) {
+	return h.inner.GetProxyLogsLatencyHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogTrace(ctx context.Context, id string) (*ProxyLogTraceResult, error) {
+	return h.inner.GetProxyLogTrace(ctx, id)
+}
+
 func (h *HybridLogStore) HasProxyLogs(ctx context.Context) (bool, error) {
 	return h.inner.HasProxyLogs(ctx)
 }
@@ -3255,6 +3283,14 @@ func (h *HybridLogStore) DeleteProxyLogs(ctx context.Context, ids []string) erro
 
 func (h *HybridLogStore) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	return h.inner.DeleteProxyLogsBatch(ctx, cutoff, batchSize)
+}
+
+func (h *HybridLogStore) DeleteProxyLogsNonStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	return h.inner.DeleteProxyLogsNonStreamGenerateBatch(ctx, cutoff, batchSize)
+}
+
+func (h *HybridLogStore) DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	return h.inner.DeleteProxyLogsStreamGenerateBatch(ctx, cutoff, batchSize)
 }
 
 func (h *HybridLogStore) FlushProxyLogs(ctx context.Context, since time.Time) error {

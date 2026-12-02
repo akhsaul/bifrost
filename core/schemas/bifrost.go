@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -513,6 +514,8 @@ const (
 	BifrostContextKeyMCPAddedTools                       BifrostContextKey = "bifrost-mcp-added-tools"                    // []string (set by bifrost - DO NOT SET THIS MANUALLY)) - list of tools added to the request by MCP, all the tool are in the format "clientName-toolName"
 	BifrostContextKeyIsProxyRequest                      BifrostContextKey = "bifrost-is-proxy-request"                   // bool (set by HTTP transport on Antigravity proxy/passthrough requests so guardrails can route target="proxy" rules)
 	BifrostContextKeyProxyRuleMatched                    BifrostContextKey = "bifrost-proxy-rule-matched"                 // bool (set by HTTP transport after an Antigravity proxy rule matches; blocks plugin mutations while preserving Governance allowlists/LB)
+	BifrostContextKeyProxyLogMeta                        BifrostContextKey = "bifrost-proxy-log-meta"                     // *ProxyLogMeta (compact HTTP transport proxy metadata without stream-sized buffers; set by HTTP transport)
+	BifrostContextKeyProxyLogHandled                     BifrostContextKey = "bifrost-proxy-log-handled"                  // bool (marked by LoggerPlugin when an Antigravity proxy request is routed exclusively to proxy_logs)
 	BifrostContextKeyMCPInstructionsInjected             BifrostContextKey = "bifrost-mcp-instructions-injected"          // bool (set by bifrost - DO NOT SET THIS MANUALLY) - guards the agent loop from stacking the instructions block on every turn
 	BifrostContextKeyMCPInstructionsText                 BifrostContextKey = "bifrost-mcp-instructions-text"              // *string (set by bifrost - DO NOT SET THIS MANUALLY) - the injected instructions block, so prompt-cache placement can skip it
 	BifrostContextKeyMCPAgentServedRoute                 BifrostContextKey = "bifrost-mcp-agent-served-route"             // *RoutingInfo (set by the MCP agent loop - DO NOT SET THIS MANUALLY) - route that served turn 1; marks a continuation turn
@@ -2634,4 +2637,43 @@ type BifrostErrorExtraFields struct {
 	// ErrorTypeOther rather than in a wrong bucket. Empty is normal for provider
 	// errors, which are still inferred.
 	ErrorType ErrorType `json:"error_type,omitempty"`
+}
+
+// ProxyLogMeta holds compact transport-level metadata attached to BifrostContext
+// for requests arriving through the /antigravity proxy gateway. Stream and body
+// buffers must never be placed in BifrostContext; only scalar metadata and
+// sanitized headers live here.
+type ProxyLogMeta struct {
+	ProxyScope      string            `json:"proxy_scope,omitempty"`
+	EntryChannel    string            `json:"entry_channel,omitempty"`
+	Disposition     string            `json:"disposition,omitempty"`
+	HTTPMethod      string            `json:"http_method,omitempty"`
+	TargetDomain    string            `json:"target_domain,omitempty"`
+	EndpointPath    string            `json:"endpoint_path,omitempty"`
+	RawQuery        string            `json:"raw_query,omitempty"`
+	MatchedRuleID   string            `json:"matched_rule_id,omitempty"`
+	MatchedRuleName string            `json:"matched_rule_name,omitempty"`
+	RequestHeaders  map[string]string `json:"request_headers,omitempty"`
+	OutgoingHeaders map[string]string `json:"outgoing_headers,omitempty"`
+	BytesIn         int64             `json:"bytes_in,omitempty"`
+	BytesOut        int64             `json:"bytes_out,omitempty"`
+	StatusCode      int               `json:"status_code,omitempty"`
+	UserAgent       string            `json:"user_agent,omitempty"`
+	ClientIP        string            `json:"client_ip,omitempty"`
+
+	handled atomic.Bool
+}
+
+// MarkHandled records atomically that the logger plugin handled persisting
+// this request to proxy_logs so the HTTP transport does not insert a duplicate row.
+func (m *ProxyLogMeta) MarkHandled() {
+	if m != nil {
+		m.handled.Store(true)
+	}
+}
+
+// IsHandled reports whether the logger plugin already claimed proxy_logs
+// persistence for this request.
+func (m *ProxyLogMeta) IsHandled() bool {
+	return m != nil && m.handled.Load()
 }

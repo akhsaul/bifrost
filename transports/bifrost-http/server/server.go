@@ -324,6 +324,7 @@ type BifrostHTTPServer struct {
 	proxyEngine          *proxy.Engine
 	blockEngine          *proxy.BlockEngine
 	proxyLogWriter       *proxy.ProxyLogWriter
+	proxyLogsHandler     *handlers.ProxyLogsHandler
 	forwardProxy         *proxy.ForwardProxy
 	wsLiveHandler        *handlers.WSLiveHandler
 	wsSpeechHandler      *handlers.WSSpeechSessionHandler
@@ -1797,6 +1798,7 @@ func (s *BifrostHTTPServer) ReloadClientConfigFromConfigStore(ctx context.Contex
 	s.Config.Mu.Unlock()
 	if s.LogsCleaner != nil {
 		s.LogsCleaner.UpdateRetentionDays(config.LogRetentionDays)
+		s.LogsCleaner.UpdateProxyRetentionDays(config.ProxyLogRetentionDays, config.ProxyStreamGenerateRetentionDays)
 	}
 	s.reloadBifrostMCP(ctx)
 	// Cluster peers reload here too, so every node's /mcp follows the cap.
@@ -2739,6 +2741,14 @@ func (s *BifrostHTTPServer) SyncLoadedPlugin(ctx context.Context, name string, p
 	if plugin.GetName() == logging.PluginName || plugin.GetName() == s.getGovernancePluginName() {
 		s.WireBatchAccountingSweeper()
 	}
+	if plugin.GetName() == logging.PluginName {
+		if lp, ok := plugin.(*logging.LoggerPlugin); ok {
+			s.wireLoggerProxyCallback(lp)
+			if s.proxyLogsHandler != nil && s.Config != nil {
+				s.proxyLogsHandler.SetSidekiqBackend(s.SidekiqRunner, s.Config.ConfigStore, lp)
+			}
+		}
+	}
 	// 5. Update plugin status
 	s.Config.UpdatePluginOverallStatus(plugin.GetName(), name, schemas.PluginStatusActive,
 		[]string{fmt.Sprintf("plugin %s reloaded successfully", name)}, InferPluginTypes(plugin))
@@ -3308,6 +3318,17 @@ func dropStaleMCPOAuthState(callbacks staleMCPOAuthDropper) func(ctx context.Con
 	}
 }
 
+func (s *BifrostHTTPServer) wireLoggerProxyCallback(loggerPlugin *logging.LoggerPlugin) {
+	if loggerPlugin == nil {
+		return
+	}
+	loggerPlugin.SetProxyLogCallback(func(op string, entry *logstore.ProxyLog) {
+		if s.WebSocketHandler != nil {
+			s.WebSocketHandler.BroadcastProxyLog(op, entry)
+		}
+	})
+}
+
 // RegisterAPIRoutes initializes the routes for the Bifrost HTTP server.
 func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks ServerCallbacks, middlewares ...schemas.BifrostHTTPMiddleware) error {
 	var err error
@@ -3601,6 +3622,17 @@ func (s *BifrostHTTPServer) RegisterAPIRoutes(ctx context.Context, callbacks Ser
 	}
 	proxyLogsHandler := handlers.NewProxyLogsHandler(s.Config)
 	proxyLogsHandler.SetForwardProxy(s.forwardProxy)
+	if s.Config != nil {
+		proxyLogsHandler.SetSidekiqBackend(s.SidekiqRunner, s.Config.ConfigStore, loggerPlugin)
+	}
+	proxyLogsHandler.SetRetentionUpdater(func(_ context.Context, nonStreamDays, streamGenDays int) error {
+		if s.LogsCleaner != nil {
+			s.LogsCleaner.UpdateProxyRetentionDays(nonStreamDays, streamGenDays)
+		}
+		return nil
+	})
+	s.proxyLogsHandler = proxyLogsHandler
+	s.wireLoggerProxyCallback(loggerPlugin)
 	proxyLogsHandler.RegisterRoutes(s.Router, middlewares...)
 	if countTokenRulesHandler != nil {
 		countTokenRulesHandler.RegisterRoutes(s.Router, middlewares...)
@@ -3996,36 +4028,49 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 		}
 	}
 	s.Config.PluginLoader = dynamicPlugins.NewSharedObjectPluginLoader(pluginDownloadAllowlist, dynamicPlugins.WithHTTPClientFactory(s.HTTPClientFactory))
-	// Initialize log retention cleaner if log store is configured
+	// Initialize log retention cleaner if log store is configured.
+	// Proxy log retention (non-streamGenerate and streamGenerate) is always active with a 30-day default
+	// even when general LLM log retention (log_retention_days) is 0.
 	if s.Config.LogsStore != nil {
-		// If log retention days remains 0, then we wont be initializing the log retention cleaner
 		logRetentionDays := 0
+		proxyLogRetentionDays := 30
+		proxyStreamGenerateRetentionDays := 30
 		if s.Config.ConfigStore != nil {
-			// Get logs store config from config store
 			clientConfig, err := s.Config.ConfigStore.GetClientConfig(ctx)
 			if err != nil {
 				logger.Warn("failed to get logs store config: %v", err)
-				// So we wont be initializing the log retention cleaner
 			}
 			if clientConfig != nil {
 				logRetentionDays = clientConfig.LogRetentionDays
-			}
-		} else {
-			// We will check if the config file has the log retention days set
-			logRetentionDays = s.Config.ClientConfig.LogRetentionDays
-		}
-		logger.Info("log retention days: %d", logRetentionDays)
-		if logRetentionDays > 0 {
-			// Type assert to get RDBLogStore (which implements LogRetentionManager)
-			if rdbStore, ok := s.Config.LogsStore.(logstore.LogRetentionManager); ok {
-				cleanerConfig := logstore.CleanerConfig{
-					RetentionDays: logRetentionDays,
+				if clientConfig.ProxyLogRetentionDays >= 1 {
+					proxyLogRetentionDays = clientConfig.ProxyLogRetentionDays
 				}
-				s.LogsCleaner = logstore.NewLogsCleaner(rdbStore, cleanerConfig, logger)
-				s.LogsCleaner.StartCleanupRoutine()
-				logger.Info("log retention cleaner initialized with %d days retention",
-					logRetentionDays)
+				if clientConfig.ProxyStreamGenerateRetentionDays >= 1 {
+					proxyStreamGenerateRetentionDays = clientConfig.ProxyStreamGenerateRetentionDays
+				}
 			}
+		} else if s.Config.ClientConfig != nil {
+			logRetentionDays = s.Config.ClientConfig.LogRetentionDays
+			if s.Config.ClientConfig.ProxyLogRetentionDays >= 1 {
+				proxyLogRetentionDays = s.Config.ClientConfig.ProxyLogRetentionDays
+			}
+			if s.Config.ClientConfig.ProxyStreamGenerateRetentionDays >= 1 {
+				proxyStreamGenerateRetentionDays = s.Config.ClientConfig.ProxyStreamGenerateRetentionDays
+			}
+		}
+		logger.Info("log retention days: %d (proxy non-streamGenerate: %d, proxy streamGenerate: %d)",
+			logRetentionDays, proxyLogRetentionDays, proxyStreamGenerateRetentionDays)
+		if rdbStore, ok := s.Config.LogsStore.(logstore.LogRetentionManager); ok {
+			cleanerConfig := logstore.CleanerConfig{
+				RetentionDays:                    logRetentionDays,
+				ProxyLogRetentionDays:            proxyLogRetentionDays,
+				ProxyStreamGenerateRetentionDays: proxyStreamGenerateRetentionDays,
+				DisableLogsRetention:             logRetentionDays <= 0,
+			}
+			s.LogsCleaner = logstore.NewLogsCleaner(rdbStore, cleanerConfig, logger)
+			s.LogsCleaner.StartCleanupRoutine()
+			logger.Info("log retention cleaner initialized (logs: %d days, proxy: %d/%d days)",
+				logRetentionDays, proxyLogRetentionDays, proxyStreamGenerateRetentionDays)
 		}
 	}
 	// Initialize async job cleaner if log store is configured

@@ -111,7 +111,9 @@ type ClientConfig struct {
 	AllowDirectKeys                         bool                                  `json:"allow_direct_keys"`                          // Allow callers to bypass the registered key pool via x-bf-direct-key: true header
 	VKRotationCooldown                      schemas.Duration                      `json:"vk_rotation_cooldown,omitempty"`             // Grace period during which a rotated virtual key's previous value still authenticates (e.g. "5m"); 0 = old value stops working immediately
 	DisableDBPingsInHealth                  bool                                  `json:"disable_db_pings_in_health"`
-	LogRetentionDays                        int                                   `json:"log_retention_days" validate:"min=1"`           // Number of days to retain logs (minimum 1 day)
+	LogRetentionDays                        int                                   `json:"log_retention_days" validate:"min=1"`                      // Number of days to retain logs (minimum 1 day)
+	ProxyLogRetentionDays                   int                                   `json:"proxy_log_retention_days" validate:"min=1"`                // Number of days to retain non-streamGenerate Antigravity proxy logs (minimum 1 day)
+	ProxyStreamGenerateRetentionDays        int                                   `json:"proxy_stream_generate_retention_days" validate:"min=1"`    // Number of days to retain streamGenerate Antigravity proxy logs (minimum 1 day)
 	EnforceAuthOnInference                  bool                                  `json:"enforce_auth_on_inference"`                     // Require auth (VK, API key, or user token) on inference endpoints
 	DualCredentialConflictBehavior          tables.DualCredentialConflictBehavior `json:"dual_credential_conflict_behavior,omitempty"`   // Behavior when both an IDP token and a VK are present on an inference request
 	ExtraFieldsPlacement                    tables.ExtraFieldsPlacement           `json:"extra_fields_placement,omitempty"`              // Where inference responses carry extra_fields: "body" (default) or "headers"
@@ -437,6 +439,24 @@ func (c *ClientConfig) GenerateClientConfigHash() (string, error) {
 		return "", err
 	}
 	hash.Write(data)
+
+	if c.ProxyLogRetentionDays > 0 {
+		data, err = sonic.Marshal(c.ProxyLogRetentionDays)
+		if err != nil {
+			return "", err
+		}
+		hash.Write([]byte("proxyLogRetentionDays:"))
+		hash.Write(data)
+	}
+
+	if c.ProxyStreamGenerateRetentionDays > 0 {
+		data, err = sonic.Marshal(c.ProxyStreamGenerateRetentionDays)
+		if err != nil {
+			return "", err
+		}
+		hash.Write([]byte("proxyStreamGenerateRetentionDays:"))
+		hash.Write(data)
+	}
 
 	data, err = sonic.Marshal(c.MaxRequestBodySizeMB)
 	if err != nil {

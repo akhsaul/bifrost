@@ -62,9 +62,15 @@ type RelayLogRetentionManager interface {
 	DeleteRelayLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
 }
 
+// defaultProxyRetentionDays is used for both Antigravity proxy log scopes
+// whenever a configured value is missing or < 1 (proxy cleanup cannot be disabled).
+const defaultProxyRetentionDays = 30
+
 // ProxyLogRetentionManager is implemented by stores that can expire proxy_logs rows.
 type ProxyLogRetentionManager interface {
 	DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
+	DeleteProxyLogsNonStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
+	DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (deletedCount int64, err error)
 }
 
 // WarpTopicRetentionManager is implemented by stores that keep Warp's topic
@@ -83,7 +89,11 @@ type RetentionScheduler interface {
 
 // CleanerConfig holds configuration for the log cleaner
 type CleanerConfig struct {
-	RetentionDays int
+	RetentionDays                    int
+	ProxyLogRetentionDays            int
+	ProxyStreamGenerateRetentionDays int
+	// DisableLogsRetention skips non-proxy log cleanup when RetentionDays <= 0 while keeping proxy retention active.
+	DisableLogsRetention bool
 }
 
 // LogsCleaner manages the cleanup of old logs
@@ -99,6 +109,12 @@ type LogsCleaner struct {
 
 // NewLogsCleaner creates a new LogsCleaner instance
 func NewLogsCleaner(manager LogRetentionManager, config CleanerConfig, logger schemas.Logger) *LogsCleaner {
+	if config.ProxyLogRetentionDays < 1 {
+		config.ProxyLogRetentionDays = defaultProxyRetentionDays
+	}
+	if config.ProxyStreamGenerateRetentionDays < 1 {
+		config.ProxyStreamGenerateRetentionDays = defaultProxyRetentionDays
+	}
 	return &LogsCleaner{
 		manager: manager,
 		config:  config,
@@ -113,11 +129,41 @@ func (c *LogsCleaner) RetentionDays() int {
 	return c.config.RetentionDays
 }
 
+// ProxyRetentionDays returns the non-streamGenerate and streamGenerate proxy retention periods in days.
+func (c *LogsCleaner) ProxyRetentionDays() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	nonStream := c.config.ProxyLogRetentionDays
+	if nonStream < 1 {
+		nonStream = defaultProxyRetentionDays
+	}
+	streamGen := c.config.ProxyStreamGenerateRetentionDays
+	if streamGen < 1 {
+		streamGen = defaultProxyRetentionDays
+	}
+	return nonStream, streamGen
+}
+
 // UpdateRetentionDays updates the retention period used by subsequent cleanup
 // passes. A pass already in progress keeps its cutoff for both log tables.
 func (c *LogsCleaner) UpdateRetentionDays(retentionDays int) {
 	c.mu.Lock()
 	c.config.RetentionDays = retentionDays
+	c.mu.Unlock()
+}
+
+// UpdateProxyRetentionDays updates the two Antigravity proxy log retention periods
+// (minimum 1 day each). Proxy retention cleanup cannot be disabled.
+func (c *LogsCleaner) UpdateProxyRetentionDays(nonStreamDays, streamGenerateDays int) {
+	if nonStreamDays < 1 {
+		nonStreamDays = defaultProxyRetentionDays
+	}
+	if streamGenerateDays < 1 {
+		streamGenerateDays = defaultProxyRetentionDays
+	}
+	c.mu.Lock()
+	c.config.ProxyLogRetentionDays = nonStreamDays
+	c.config.ProxyStreamGenerateRetentionDays = streamGenerateDays
 	c.mu.Unlock()
 }
 
@@ -198,30 +244,50 @@ func (c *LogsCleaner) runCleanupPass(stopCh <-chan struct{}) {
 func (c *LogsCleaner) cleanupOldLogs(ctx context.Context) {
 	c.mu.Lock()
 	retentionDays := c.config.RetentionDays
+	disableLogs := c.config.DisableLogsRetention
+	proxyNonStreamDays := c.config.ProxyLogRetentionDays
+	proxyStreamDays := c.config.ProxyStreamGenerateRetentionDays
 	c.mu.Unlock()
-	if retentionDays < 1 {
+	runStandardLogsCleanup := retentionDays > 0 || !disableLogs
+	if retentionDays < 1 && runStandardLogsCleanup {
 		retentionDays = defaultRetentionDays
 	}
+	if proxyNonStreamDays < 1 {
+		proxyNonStreamDays = defaultProxyRetentionDays
+	}
+	if proxyStreamDays < 1 {
+		proxyStreamDays = defaultProxyRetentionDays
+	}
 
-	// Calculate cutoff time
-	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	c.logger.Info("starting log cleanup: deleting logs older than %s (retention: %d days)", cutoff.Format(time.RFC3339), retentionDays)
+	// Calculate cutoff times
+	now := time.Now().UTC()
+	cutoff := now.AddDate(0, 0, -retentionDays)
+	proxyNonStreamCutoff := now.AddDate(0, 0, -proxyNonStreamDays)
+	proxyStreamCutoff := now.AddDate(0, 0, -proxyStreamDays)
+	c.logger.Info(
+		"starting log cleanup: logs cutoff=%s (%d days), proxy non-streamGenerate cutoff=%s (%d days), proxy streamGenerate cutoff=%s (%d days)",
+		cutoff.Format(time.RFC3339), retentionDays,
+		proxyNonStreamCutoff.Format(time.RFC3339), proxyNonStreamDays,
+		proxyStreamCutoff.Format(time.RFC3339), proxyStreamDays,
+	)
 
 	mcp, hasMCP := c.manager.(MCPToolLogRetentionManager)
 	topics, hasTopics := c.manager.(WarpTopicRetentionManager)
 	proxyLogs, hasProxyLogs := c.manager.(ProxyLogRetentionManager)
-	// A logs backlog can outlast the whole pass, and a logs delete can fail on
-	// every run. Neither may starve the tables after it of retention, so logs get
-	// their own sub-deadline that leaves a reserved share of the pass for the
-	// rest, and the rest run whatever the logs outcome, unless the pass itself
-	// has ended (stopped or past its deadline).
-	logsCtx, cancelLogs := ctx, context.CancelFunc(func() {})
-	if deadline, ok := ctx.Deadline(); ok && (hasMCP || hasTopics || hasProxyLogs) {
-		logsBudget := time.Until(deadline) * cleanupLogsShareNum / cleanupLogsShareDen
-		logsCtx, cancelLogs = context.WithTimeout(ctx, logsBudget)
+	if runStandardLogsCleanup {
+		// A logs backlog can outlast the whole pass, and a logs delete can fail on
+		// every run. Neither may starve the tables after it of retention, so logs get
+		// their own sub-deadline that leaves a reserved share of the pass for the
+		// rest, and the rest run whatever the logs outcome, unless the pass itself
+		// has ended (stopped or past its deadline).
+		logsCtx, cancelLogs := ctx, context.CancelFunc(func() {})
+		if deadline, ok := ctx.Deadline(); ok && (hasMCP || hasTopics || hasProxyLogs) {
+			logsBudget := time.Until(deadline) * cleanupLogsShareNum / cleanupLogsShareDen
+			logsCtx, cancelLogs = context.WithTimeout(ctx, logsBudget)
+		}
+		c.drainExpired(logsCtx, "logs", cutoff, c.manager.DeleteLogsBatch)
+		cancelLogs()
 	}
-	c.drainExpired(logsCtx, "logs", cutoff, c.manager.DeleteLogsBatch)
-	cancelLogs()
 
 	// The tables after logs share what logs left. Each may use an equal part of
 	// the time remaining when it starts, so an endless backlog on one cannot
@@ -230,22 +296,28 @@ func (c *LogsCleaner) cleanupOldLogs(ctx context.Context) {
 	// narrow and indexed on the cutoff column.
 	type expiringTable struct {
 		label       string
+		cutoff      time.Time
 		deleteBatch func(context.Context, time.Time, int) (int64, error)
 	}
 	var rest []expiringTable
-	if hasMCP {
-		rest = append(rest, expiringTable{"MCP tool logs", mcp.DeleteMCPToolLogsBatch})
-	}
-	if endpoints, ok := c.manager.(RelayLogRetentionManager); ok {
-		rest = append(rest, expiringTable{"relay logs", endpoints.DeleteRelayLogsBatch})
+	if runStandardLogsCleanup {
+		if hasMCP {
+			rest = append(rest, expiringTable{"MCP tool logs", cutoff, mcp.DeleteMCPToolLogsBatch})
+		}
+		if endpoints, ok := c.manager.(RelayLogRetentionManager); ok {
+			rest = append(rest, expiringTable{"relay logs", cutoff, endpoints.DeleteRelayLogsBatch})
+		}
 	}
 	if hasProxyLogs {
-		rest = append(rest, expiringTable{"proxy logs", proxyLogs.DeleteProxyLogsBatch})
-	}
-	if hasTopics {
 		rest = append(rest,
-			expiringTable{"Warp topic assignments", topics.DeleteWarpTopicAssignmentsBatch},
-			expiringTable{"Warp unmatched requests", topics.DeleteWarpTopicUnmatchedBatch})
+			expiringTable{"proxy logs (non-streamGenerate)", proxyNonStreamCutoff, proxyLogs.DeleteProxyLogsNonStreamGenerateBatch},
+			expiringTable{"proxy logs (streamGenerate)", proxyStreamCutoff, proxyLogs.DeleteProxyLogsStreamGenerateBatch},
+		)
+	}
+	if runStandardLogsCleanup && hasTopics {
+		rest = append(rest,
+			expiringTable{"Warp topic assignments", cutoff, topics.DeleteWarpTopicAssignmentsBatch},
+			expiringTable{"Warp unmatched requests", cutoff, topics.DeleteWarpTopicUnmatchedBatch})
 	}
 	for index, table := range rest {
 		if ctx.Err() != nil {
@@ -255,7 +327,7 @@ func (c *LogsCleaner) cleanupOldLogs(ctx context.Context) {
 		if deadline, ok := ctx.Deadline(); ok && index < len(rest)-1 {
 			tableCtx, cancelTable = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(rest)-index))
 		}
-		c.drainExpired(tableCtx, table.label, cutoff, table.deleteBatch)
+		c.drainExpired(tableCtx, table.label, table.cutoff, table.deleteBatch)
 		cancelTable()
 	}
 }

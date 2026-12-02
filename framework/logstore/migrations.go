@@ -360,6 +360,7 @@ var logstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"logs_tune_retention_autovacuum"}, run: migrationTuneRetentionAutovacuum},
 	{IDs: []string{"relay_logs_add_job_debug_widen_job_status"}, run: migrationRelayLogJobColumns},
 	{IDs: []string{"add_proxy_logs_table"}, run: migrationAddProxyLogsTable},
+	{IDs: []string{"proxy_logs_add_llm_parity_columns"}, run: migrationAddProxyLogsLLMParityColumns},
 }
 
 // areThereAnyPendingMigrations returns true if there are any pending migrations to be applied.
@@ -6131,6 +6132,107 @@ func migrationAddCallerCorrelationIDColumnToAgentLogs(ctx context.Context, db *g
 	opts := *migrator.DefaultOptions
 	opts.UseTransaction = true
 	m := migrator.New(db, &opts, []*migrator.Migration{callerCorrelationIDColumnMigration(ctx, logger)})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running db migration %s: %w", migrationName, err)
+	}
+	return nil
+}
+
+var proxyLogLLMParityColumns = []string{
+	"ObjectType",
+	"IsPassthrough",
+	"Alias",
+	"ServedModel",
+	"ParentRequestID",
+	"FallbackIndex",
+	"NumberOfRetries",
+	"SelectedKeyID",
+	"SelectedKeyName",
+	"RoutingRuleID",
+	"RoutingRuleName",
+	"ModelRouterID",
+	"ModelRouterName",
+	"RoutingEnginesUsedStr",
+	"ComplexityTier",
+	"ComplexityMechanism",
+	"App",
+	"SessionID",
+	"AgentCorrelationID",
+	"InputHistory",
+	"ResponsesInputHistory",
+	"OutputMessage",
+	"ResponsesOutput",
+	"Params",
+	"Tools",
+	"ToolCalls",
+	"ToolCallNamesStr",
+	"StopReason",
+	"TokenUsage",
+	"PromptTokens",
+	"CompletionTokens",
+	"TotalTokens",
+	"CachedReadTokens",
+	"Cost",
+	"InputCost",
+	"OutputCost",
+	"AdditionalCost",
+	"UpstreamLatency",
+	"OverheadLatency",
+	"CacheDebug",
+	"GuardrailDebug",
+	"RoutingMetadata",
+	"Metadata",
+	"PluginLogs",
+	"ErrorDetails",
+	"ContentSummary",
+	"RawRequest",
+	"RawResponse",
+	"IsLargePayloadRequest",
+	"IsLargePayloadResponse",
+	"HasObject",
+}
+
+var proxyLogLLMParityIndexes = []string{
+	"idx_proxy_logs_object_type",
+	"idx_proxy_logs_alias",
+	"idx_proxy_logs_parent_req_id",
+	"idx_proxy_logs_selected_key_id",
+	"idx_proxy_logs_routing_rule_id",
+	"idx_proxy_logs_app",
+	"idx_proxy_logs_session_id",
+	"idx_proxy_logs_stop_reason",
+	"idx_proxy_logs_total_tokens",
+	"idx_proxy_logs_cost",
+}
+
+// migrationAddProxyLogsLLMParityColumns adds LLM observability parity columns and
+// indexes to the existing proxy_logs table.
+func migrationAddProxyLogsLLMParityColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "proxy_logs_add_llm_parity_columns"
+	logger.Info("[logstore] starting migration %s", migrationName)
+	defer logger.Info("[logstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := boundDDLLockWait(tx); err != nil {
+				return err
+			}
+			for _, field := range proxyLogLLMParityColumns {
+				if err := addColumnIfNotExists(tx, logger, &ProxyLog{}, field); err != nil {
+					return fmt.Errorf("add proxy_logs column %s: %w", field, err)
+				}
+			}
+			for _, idx := range proxyLogLLMParityIndexes {
+				if !tx.Migrator().HasIndex(&ProxyLog{}, idx) {
+					if err := tx.Migrator().CreateIndex(&ProxyLog{}, idx); err != nil {
+						return fmt.Errorf("create proxy_logs index %s: %w", idx, err)
+					}
+				}
+			}
+			return nil
+		},
+	}})
 	if err := m.Migrate(); err != nil {
 		return fmt.Errorf("error while running db migration %s: %w", migrationName, err)
 	}

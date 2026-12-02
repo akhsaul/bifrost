@@ -271,7 +271,7 @@ export function useNavItems(): NavItem[] {
 				url: "/workspace/proxy",
 				icon: ArrowRightLeft,
 				description: "Antigravity proxy traffic dashboard, blocklist, and routing rules",
-				hasAccess: hasLogsAccess || hasRoutingRulesAccess,
+				hasAccess: hasLogsAccess || hasRoutingRulesAccess || hasSettingsAccess,
 				subItems: [
 					{
 						id: "proxy.dashboard",
@@ -288,6 +288,14 @@ export function useNavItems(): NavItem[] {
 						icon: ArrowRightLeft,
 						description: "Antigravity request proxying rules",
 						hasAccess: hasRoutingRulesAccess,
+					},
+					{
+						id: "proxy.settings",
+						title: "Proxy Settings",
+						url: "/workspace/proxy/settings",
+						icon: Settings,
+						description: "Configure automatic retention policies for Antigravity proxy logs",
+						hasAccess: hasSettingsAccess || hasLogsAccess,
 					},
 				],
 			},

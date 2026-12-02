@@ -12,6 +12,8 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/logstore"
+	"github.com/maximhq/bifrost/framework/sidekiq"
+	"github.com/maximhq/bifrost/plugins/logging"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/valyala/fasthttp"
@@ -19,10 +21,14 @@ import (
 
 const proxyLogsMaxLimit = 1000
 
-// ProxyLogsHandler serves read/stats/filterdata/delete and CA endpoints for Antigravity proxy logs.
+// ProxyLogsHandler serves read/stats/filterdata/delete, parity analytics, retention settings, and CA endpoints for Antigravity proxy logs.
 type ProxyLogsHandler struct {
-	config       *lib.Config
-	forwardProxy *proxy.ForwardProxy
+	config           *lib.Config
+	forwardProxy     *proxy.ForwardProxy
+	sidekiqRunner    *sidekiq.Runner
+	sidekiqStore     SidekiqJobStore
+	loggerPlugin     *logging.LoggerPlugin
+	retentionUpdater func(ctx context.Context, nonStreamDays, streamGenerateDays int) error
 }
 
 // NewProxyLogsHandler creates a new ProxyLogsHandler.
@@ -35,7 +41,7 @@ func (h *ProxyLogsHandler) SetForwardProxy(fp *proxy.ForwardProxy) {
 	h.forwardProxy = fp
 }
 
-// RegisterRoutes registers /api/proxy/logs* and /api/proxy/ca* endpoints.
+// RegisterRoutes registers /api/proxy/logs*, /api/proxy/settings, and /api/proxy/ca* endpoints.
 func (h *ProxyLogsHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
 	register := func(method, path string, handler fasthttp.RequestHandler) {
 		r.Handle(method, path, lib.ChainMiddlewares(handler, middlewares...))
@@ -44,8 +50,18 @@ func (h *ProxyLogsHandler) RegisterRoutes(r *router.Router, middlewares ...schem
 	register(fasthttp.MethodGet, "/api/proxy/logs", h.listLogs)
 	register(fasthttp.MethodGet, "/api/proxy/logs/stats", h.getStats)
 	register(fasthttp.MethodGet, "/api/proxy/logs/filterdata", h.getFilterData)
+	register(fasthttp.MethodGet, "/api/proxy/logs/histogram", h.getHistogram)
+	register(fasthttp.MethodGet, "/api/proxy/logs/histogram/tokens", h.getTokenHistogram)
+	register(fasthttp.MethodGet, "/api/proxy/logs/histogram/cost", h.getCostHistogram)
+	register(fasthttp.MethodGet, "/api/proxy/logs/histogram/latency", h.getLatencyHistogram)
+	register(fasthttp.MethodPost, "/api/proxy/logs/recalculate-cost", h.recalculateCosts)
+	register(fasthttp.MethodGet, "/api/proxy/logs/recalculate-cost/status", h.getRecalculateCostStatus)
+	register(fasthttp.MethodPost, "/api/proxy/logs/recalculate-cost/cancel", h.cancelRecalculateCostJob)
+	register(fasthttp.MethodGet, "/api/proxy/logs/{log_id}/trace", h.getLogTrace)
 	register(fasthttp.MethodGet, "/api/proxy/logs/{log_id}", h.getLog)
 	register(fasthttp.MethodDelete, "/api/proxy/logs", h.deleteLogs)
+	register(fasthttp.MethodGet, "/api/proxy/settings", h.getSettings)
+	register(fasthttp.MethodPut, "/api/proxy/settings", h.updateSettings)
 	register(fasthttp.MethodGet, "/api/proxy/ca-info", h.getCAInfo)
 	register(fasthttp.MethodGet, "/api/proxy/ca.crt", h.getCACert)
 }
@@ -143,6 +159,9 @@ func parseProxyLogFilters(ctx *fasthttp.RequestCtx) (logstore.ProxyLogFilters, e
 		}
 		f.StartTime, f.EndTime = start, end
 	}
+	if err := parseProxyLogParityFilters(ctx, &f); err != nil {
+		return f, err
+	}
 	return f, nil
 }
 
@@ -181,8 +200,18 @@ func (h *ProxyLogsHandler) listLogs(ctx *fasthttp.RequestCtx) {
 	if pagination.SortBy == "" {
 		pagination.SortBy = "timestamp"
 	}
+	switch pagination.SortBy {
+	case "timestamp", "latency", "tokens", "cost":
+	default:
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid sort_by: must be one of timestamp, latency, tokens, cost")
+		return
+	}
 	if pagination.Order == "" {
 		pagination.Order = "desc"
+	}
+	if pagination.Order != "asc" && pagination.Order != "desc" {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid order: must be asc or desc")
+		return
 	}
 
 	reqCtx := safeProxyContext(ctx)
@@ -198,6 +227,9 @@ func (h *ProxyLogsHandler) listLogs(ctx *fasthttp.RequestCtx) {
 	}
 	if result.Logs == nil {
 		result.Logs = []*logstore.ProxyLog{}
+	}
+	for _, entry := range result.Logs {
+		redactHiddenProxyLog(entry)
 	}
 	result.Stats = stats
 	SendJSON(ctx, result)
@@ -255,11 +287,7 @@ func (h *ProxyLogsHandler) getLog(ctx *fasthttp.RequestCtx) {
 	}
 	// Ensure headers are deserialized and content_hidden is enforced on read as well.
 	_ = entry.DeserializeFields()
-	if entry.ContentHidden {
-		entry.RequestBody = nil
-		entry.ResponseBody = nil
-		entry.RawQuery = ""
-	}
+	redactHiddenProxyLog(entry)
 	SendJSON(ctx, entry)
 }
 

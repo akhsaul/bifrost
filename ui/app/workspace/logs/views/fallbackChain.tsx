@@ -20,9 +20,9 @@ const CHAIN_SETTLE_MS = 10_000;
 
 // Loads the other attempts of the request this row belongs to. Returns a chain
 // only when there is more than one attempt, so ordinary requests render nothing.
-export function useFallbackChain(log: LogEntry): LogEntry[] | undefined {
+export function useFallbackChain(log: LogEntry, disabled = false): LogEntry[] | undefined {
 	const rootId = fallbackChainRootId(log);
-	const skip = !!log.batch_debug || !!log.video_debug;
+	const skip = disabled || !!log.batch_debug || !!log.video_debug;
 	const [pollingInterval, setPollingInterval] = useState(0);
 	const { currentData: children } = useGetLogsQuery(
 		{

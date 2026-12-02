@@ -443,7 +443,7 @@ func newTestTracingMiddleware(t *testing.T, obsPlugins ...schemas.ObservabilityP
 	}
 }
 
-func newTestLoggingPlugin(t *testing.T) (*logging.LoggerPlugin, <-chan *logstore.Log) {
+func newTestLoggingPlugin(t *testing.T) (*logging.LoggerPlugin, logstore.LogStore, <-chan *logstore.Log, <-chan *logstore.ProxyLog) {
 	t.Helper()
 	ctx := context.Background()
 	ls, err := logstore.NewLogStore(ctx, &logstore.Config{
@@ -472,10 +472,16 @@ func newTestLoggingPlugin(t *testing.T) (*logging.LoggerPlugin, <-chan *logstore
 			loggedCh <- entry
 		}
 	})
-	return loggerPlugin, loggedCh
+	proxyLoggedCh := make(chan *logstore.ProxyLog, 16)
+	loggerPlugin.SetProxyLogCallback(func(_ string, entry *logstore.ProxyLog) {
+		if entry != nil {
+			proxyLoggedCh <- entry
+		}
+	})
+	return loggerPlugin, ls, loggedCh, proxyLoggedCh
 }
 
-func waitForLoggedEntry(t *testing.T, ch <-chan *logstore.Log) *logstore.Log {
+func waitForProxyLoggedEntry(t *testing.T, ch <-chan *logstore.ProxyLog) *logstore.ProxyLog {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
@@ -486,7 +492,7 @@ func waitForLoggedEntry(t *testing.T, ch <-chan *logstore.Log) *logstore.Log {
 			}
 			return entry
 		case <-deadline:
-			t.Fatal("timed out waiting for completed logger plugin log entry")
+			t.Fatal("timed out waiting for completed logger plugin proxy log entry")
 			return nil
 		}
 	}
@@ -540,7 +546,7 @@ func TestAntigravityProxy_UnifiedStandardPipeline_NoPassthroughBypass(t *testing
 	engine, err := proxy.NewEngine(&mockProxyRuleProvider{rules: rules}, nil)
 	require.NoError(t, err)
 
-	loggerPlugin, loggedCh := newTestLoggingPlugin(t)
+	loggerPlugin, ls1, loggedCh, proxyLoggedCh := newTestLoggingPlugin(t)
 	spyPlugin := &proxySpyPlugin{}
 
 	traceStore := tracing.NewTraceStore(5*time.Minute, nil)
@@ -613,10 +619,14 @@ func TestAntigravityProxy_UnifiedStandardPipeline_NoPassthroughBypass(t *testing
 		assert.True(t, preCalls[0].proxyRuleMatched)
 		assert.Equal(t, 1, postCalls)
 
-		entry := waitForLoggedEntry(t, loggedCh)
+		entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 		assert.False(t, entry.IsPassthrough, "matched /antigravity inference must not log as passthrough")
-		assert.Equal(t, string(schemas.ResponsesRequest), entry.Object)
+		assert.Equal(t, string(schemas.ResponsesRequest), entry.ObjectType)
 		assert.Equal(t, string(schemas.Antigravity), entry.Provider)
+		assert.Empty(t, loggedCh, "/antigravity traffic must not fire LLM SetLogCallback")
+		llmRes, err := ls1.SearchLogs(context.Background(), logstore.SearchFilters{}, logstore.PaginationOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, llmRes.Logs, "/antigravity traffic must write zero rows to logs table")
 	})
 
 	t.Run("streaming inference uses ResponsesStreamRequest and standard logging", func(t *testing.T) {
@@ -645,10 +655,11 @@ func TestAntigravityProxy_UnifiedStandardPipeline_NoPassthroughBypass(t *testing
 		assert.True(t, preCalls[1].proxyRuleMatched)
 		assert.Greater(t, postCalls, 1)
 
-		entry := waitForLoggedEntry(t, loggedCh)
+		entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 		assert.False(t, entry.IsPassthrough, "matched /antigravity streaming inference must not log as passthrough")
-		assert.Equal(t, string(schemas.ResponsesStreamRequest), entry.Object)
+		assert.Equal(t, string(schemas.ResponsesStreamRequest), entry.ObjectType)
 		assert.Equal(t, string(schemas.Antigravity), entry.Provider)
+		assert.Empty(t, loggedCh, "/antigravity streaming traffic must not fire LLM SetLogCallback")
 	})
 
 	t.Run("non-inference endpoints remain passthrough", func(t *testing.T) {
@@ -818,7 +829,7 @@ func TestAntigravityProxy_TwoStageCustomSystemInstructions(t *testing.T) {
 	engine, err := proxy.NewEngine(&mockProxyRuleProvider{rules: rules}, nil)
 	require.NoError(t, err)
 
-	loggerPlugin, loggedCh := newTestLoggingPlugin(t)
+	loggerPlugin, ls1, loggedCh, proxyLoggedCh := newTestLoggingPlugin(t)
 	spyPlugin := &proxySpyPlugin{}
 
 	traceStore := tracing.NewTraceStore(5*time.Minute, nil)
@@ -881,11 +892,15 @@ func TestAntigravityProxy_TwoStageCustomSystemInstructions(t *testing.T) {
 		assert.Contains(t, lastPre.systemPrompt, "STAGE1_PROXY_RULES")
 		assert.NotContains(t, lastPre.systemPrompt, "CLIENT_RULES")
 
-		entry := waitForLoggedEntry(t, loggedCh)
+		entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 		loggedInput, err := sonic.MarshalString(entry.ResponsesInputHistoryParsed)
 		require.NoError(t, err)
 		assert.Contains(t, loggedInput, "STAGE1_PROXY_RULES")
 		assert.NotContains(t, loggedInput, "CLIENT_RULES")
+		assert.Empty(t, loggedCh)
+		llmRes, err := ls1.SearchLogs(context.Background(), logstore.SearchFilters{}, logstore.PaginationOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, llmRes.Logs)
 
 		openaiMu.Lock()
 		sentToOpenAI := lastOpenAIBody
@@ -920,11 +935,12 @@ func TestAntigravityProxy_TwoStageCustomSystemInstructions(t *testing.T) {
 		assert.Contains(t, lastPre.systemPrompt, "STAGE1_DISTINCT_USER_RULES")
 		assert.Contains(t, lastPre.systemPrompt, "STAGE1_OVERLAPPING_GUIDELINES")
 
-		entry := waitForLoggedEntry(t, loggedCh)
+		entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 		loggedInput, err := sonic.MarshalString(entry.ResponsesInputHistoryParsed)
 		require.NoError(t, err)
 		assert.Contains(t, loggedInput, "STAGE1_DISTINCT_USER_RULES")
 		assert.Contains(t, loggedInput, "STAGE1_OVERLAPPING_GUIDELINES")
+		assert.Empty(t, loggedCh)
 
 		// Antigravity upstream receives Stage 2 guidelines + Stage 1 user_rules
 		agMu.Lock()
@@ -956,10 +972,11 @@ func TestAntigravityProxy_TwoStageCustomSystemInstructions(t *testing.T) {
 		assert.Contains(t, lastPre.systemPrompt, "STAGE1_FULL_REPLACED")
 		assert.NotContains(t, lastPre.systemPrompt, "ORIGINAL_CEL_MARKER")
 
-		entry := waitForLoggedEntry(t, loggedCh)
+		entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 		loggedInput, err := sonic.MarshalString(entry.ResponsesInputHistoryParsed)
 		require.NoError(t, err)
 		assert.Contains(t, loggedInput, "STAGE1_FULL_REPLACED")
+		assert.Empty(t, loggedCh)
 	})
 
 	t.Run("special operations checkpoint and web_search remain unaltered", func(t *testing.T) {
@@ -997,7 +1014,8 @@ func TestAntigravityProxy_TwoStageCustomSystemInstructions(t *testing.T) {
 			r.Handler(&ctx)
 
 			require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), tc.name+": "+string(ctx.Response.Body()))
-			entry := waitForLoggedEntry(t, loggedCh)
+			entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
+			assert.Empty(t, loggedCh)
 			var sysTexts []string
 			for _, msg := range entry.ResponsesInputHistoryParsed {
 				if msg.Role != nil && *msg.Role == schemas.ResponsesInputMessageRoleSystem && msg.Content != nil {
@@ -1052,7 +1070,7 @@ func TestAntigravityProxy_StreamingRawCaptureEndToEnd(t *testing.T) {
 	engine, err := proxy.NewEngine(&mockProxyRuleProvider{rules: rules}, nil)
 	require.NoError(t, err)
 
-	loggerPlugin, loggedCh := newTestLoggingPlugin(t)
+	loggerPlugin, ls1, loggedCh, proxyLoggedCh := newTestLoggingPlugin(t)
 	traceStore := tracing.NewTraceStore(5*time.Minute, nil)
 	defer traceStore.Stop()
 	tracer := tracing.NewTracer(traceStore, nil, &testLogger{})
@@ -1119,13 +1137,17 @@ func TestAntigravityProxy_StreamingRawCaptureEndToEnd(t *testing.T) {
 	assert.Contains(t, string(rawSSE), "Capture")
 	assert.Contains(t, string(rawSSE), `"response"`)
 
-	entry := waitForLoggedEntry(t, loggedCh)
+	entry := waitForProxyLoggedEntry(t, proxyLoggedCh)
 	assert.False(t, entry.IsPassthrough)
-	assert.Equal(t, string(schemas.ResponsesStreamRequest), entry.Object)
+	assert.Equal(t, string(schemas.ResponsesStreamRequest), entry.ObjectType)
 	assert.NotEmpty(t, entry.RawRequest, "completed stream log entry must capture non-empty RawRequest")
 	assert.NotEmpty(t, entry.RawResponse, "completed stream log entry must capture non-empty RawResponse")
 	assert.Contains(t, entry.RawResponse, "Raw ")
 	assert.Contains(t, entry.RawResponse, "Capture")
+	assert.Empty(t, loggedCh)
+	llmRes, err := ls1.SearchLogs(context.Background(), logstore.SearchFilters{}, logstore.PaginationOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, llmRes.Logs, "/antigravity streaming raw capture must write zero rows to logs table")
 }
 
 type mockAntigravityLogStore struct {

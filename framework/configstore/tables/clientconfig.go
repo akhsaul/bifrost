@@ -62,6 +62,8 @@ type TableClientConfig struct {
 	DisableDBPingsInHealth                  bool                           `gorm:"default:false" json:"disable_db_pings_in_health"`
 	DumpErrorsInConsoleLogs                 bool                           `gorm:"default:false" json:"dump_errors_in_console_logs"`       // Dump full error details to the server console logs
 	LogRetentionDays                        int                            `gorm:"default:365" json:"log_retention_days" validate:"min=1"` // Number of days to retain logs (minimum 1 day)
+	ProxyLogRetentionDays                   int                            `gorm:"default:30" json:"proxy_log_retention_days" validate:"min=1"`             // Number of days to retain non-streamGenerate Antigravity proxy logs (minimum 1 day)
+	ProxyStreamGenerateRetentionDays        int                            `gorm:"default:30" json:"proxy_stream_generate_retention_days" validate:"min=1"` // Number of days to retain streamGenerate Antigravity proxy logs (minimum 1 day)
 	EnforceAuthOnInference                  bool                           `gorm:"default:false" json:"enforce_auth_on_inference"`
 	EnforceGovernanceHeader                 bool                           `gorm:"" json:"enforce_governance_header"`
 	EnforceSCIMAuth                         bool                           `gorm:"default:false" json:"enforce_scim_auth"`

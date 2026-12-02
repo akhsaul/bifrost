@@ -1075,6 +1075,8 @@ export interface CoreConfig {
 	disable_db_pings_in_health: boolean;
 	dump_errors_in_console_logs: boolean;
 	log_retention_days: number;
+	proxy_log_retention_days?: number;
+	proxy_stream_generate_retention_days?: number;
 	enforce_auth_on_inference: boolean;
 	dual_credential_conflict_behavior?: "error" | "prefer_vk" | "prefer_idp";
 	extra_fields_placement?: "body" | "headers";

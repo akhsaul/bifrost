@@ -192,6 +192,7 @@ export const baseApi = createApi({
 		"ProxyRules",
 		"ProxyLogs",
 		"ProxyBlockRules",
+		"ProxySettings",
 		"CountTokenRules",
 		"PricingOverrides",
 		"MCPToolGroups",

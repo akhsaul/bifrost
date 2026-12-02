@@ -164,3 +164,226 @@ func TestProxyLogs_MigrationInsertSearchStatsAndRetention(t *testing.T) {
 	_, err = store.FindProxyLog(ctx, "proxy-2")
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestProxyLogsParityAndDualRetention(t *testing.T) {
+	ctx := context.Background()
+	store := newTestProxyLogStore(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	parentID := "ag-root-1"
+	childID := "ag-child-1"
+	streamOldID := "ag-stream-old"
+	nonStreamOldID := "ag-nonstream-old"
+	billingID := "ag-billing-1"
+
+	rootCost := 0.25
+	childCost := 0.15
+	rootLatency := 250.0
+	childLatency := 120.0
+	oldLatency := 80.0
+
+	entries := []*ProxyLog{
+		{
+			ID:                     parentID,
+			Timestamp:              now.Add(-2 * time.Minute),
+			CreatedAt:              now.Add(-2 * time.Minute),
+			ProxyScope:             "antigravity",
+			EntryChannel:           "inference",
+			HTTPMethod:             "POST",
+			TargetDomain:           "daily-cloudcode-pa.googleapis.com",
+			EndpointPath:           "/v1internal:generateContent",
+			Disposition:            "routed",
+			Status:                 "error",
+			StatusCode:             502,
+			Latency:                &rootLatency,
+			Provider:               "anthropic",
+			Model:                  "claude-sonnet-4-5",
+			ObjectType:             "responses",
+			ContentSummary:         "alpha fallback chain root",
+			PromptTokens:           60,
+			CompletionTokens:       40,
+			TotalTokens:            100,
+			Cost:                   &rootCost,
+			Metadata:               `{"env":"prod"}`,
+			IsLargePayloadRequest:  false,
+			IsLargePayloadResponse: false,
+		},
+		{
+			ID:               childID,
+			ParentRequestID:  &parentID,
+			FallbackIndex:    1,
+			Timestamp:        now.Add(-90 * time.Second),
+			CreatedAt:        now.Add(-90 * time.Second),
+			ProxyScope:       "antigravity",
+			EntryChannel:     "inference",
+			HTTPMethod:       "POST",
+			TargetDomain:     "daily-cloudcode-pa.googleapis.com",
+			EndpointPath:     "/v1internal:generateContent",
+			Disposition:      "routed",
+			Status:           "success",
+			StatusCode:       200,
+			Latency:          &childLatency,
+			Provider:         "openai",
+			Model:            "gpt-4o",
+			ObjectType:       "responses",
+			ContentSummary:   "fallback child succeeded",
+			PromptTokens:     120,
+			CompletionTokens: 80,
+			TotalTokens:      200,
+			Cost:             &childCost,
+		},
+		{
+			ID:           streamOldID,
+			Timestamp:    now.AddDate(0, 0, -5),
+			CreatedAt:    now.AddDate(0, 0, -5),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:streamGenerateContent",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+			Latency:      &oldLatency,
+			Provider:     "antigravity",
+			Model:        "gemini-2.5-flash",
+			ObjectType:   "responses_stream",
+		},
+		{
+			ID:           nonStreamOldID,
+			Timestamp:    now.AddDate(0, 0, -5),
+			CreatedAt:    now.AddDate(0, 0, -5),
+			ProxyScope:   "antigravity",
+			EntryChannel: "inference",
+			HTTPMethod:   "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com",
+			EndpointPath: "/v1internal:generateContent",
+			Disposition:  "routed",
+			Status:       "success",
+			StatusCode:   200,
+			Latency:      &oldLatency,
+			Provider:     "antigravity",
+			Model:        "gemini-2.5-flash",
+			ObjectType:   "responses",
+		},
+		{
+			ID:               billingID,
+			Timestamp:        now.Add(-1 * time.Minute),
+			CreatedAt:        now.Add(-1 * time.Minute),
+			ProxyScope:       "antigravity",
+			EntryChannel:     "inference",
+			HTTPMethod:       "POST",
+			TargetDomain:     "daily-cloudcode-pa.googleapis.com",
+			EndpointPath:     "/v1internal:streamGenerateContent",
+			Disposition:      "routed",
+			Status:           "success",
+			StatusCode:       200,
+			Provider:         "antigravity",
+			Model:            "gemini-2.5-flash",
+			ObjectType:       "responses_stream",
+			PromptTokens:     10,
+			CompletionTokens: 5,
+			TotalTokens:      15,
+		},
+	}
+
+	inserted, err := store.BatchCreateProxyLogsIfNotExists(ctx, entries)
+	require.NoError(t, err)
+	require.Len(t, inserted, len(entries))
+
+	// 1. RootsOnly + child aggregation & metadata/content filtering.
+	grouped, err := store.SearchProxyLogs(ctx, ProxyLogFilters{
+		ProxyScope:      "antigravity",
+		RootsOnly:       true,
+		MetadataFilters: map[string][]string{"env": {"prod"}},
+	}, PaginationOptions{Limit: 10, SortBy: "tokens", Order: "desc"})
+	require.NoError(t, err)
+	require.Len(t, grouped.Logs, 1)
+	assert.Equal(t, parentID, grouped.Logs[0].ID)
+	assert.Equal(t, 1, grouped.Logs[0].ChildCount)
+	assert.Equal(t, 200, grouped.Logs[0].ChildrenTokens)
+	assert.InDelta(t, 0.15, grouped.Logs[0].ChildrenCost, 0.0001)
+
+	// 2. ContentSearch & exact RequestID ignoring narrow future window.
+	futureStart := now.Add(24 * time.Hour)
+	futureEnd := now.Add(48 * time.Hour)
+	byID, err := store.SearchProxyLogs(ctx, ProxyLogFilters{
+		RequestID: streamOldID,
+		StartTime: &futureStart,
+		EndTime:   &futureEnd,
+	}, PaginationOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, byID.Logs, 1)
+	assert.Equal(t, streamOldID, byID.Logs[0].ID)
+
+	byContent, err := store.SearchProxyLogs(ctx, ProxyLogFilters{ContentSearch: "fallback chain root"}, PaginationOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, byContent.Logs, 1)
+	assert.Equal(t, parentID, byContent.Logs[0].ID)
+
+	// 3. Stats & FilterData parity facets.
+	stats, err := store.GetProxyLogStats(ctx, ProxyLogFilters{ProxyScope: "antigravity"})
+	require.NoError(t, err)
+	assert.Greater(t, stats.TotalCost, 0.0)
+	assert.Greater(t, stats.TotalTokens, int64(0))
+
+	fd, err := store.GetProxyLogFilterData(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, fd.Providers, "anthropic")
+	assert.Contains(t, fd.Models, "claude-sonnet-4-5")
+
+	// 4. All four histograms & waterfall trace.
+	filterRange := ProxyLogFilters{ProxyScope: "antigravity"}
+	volHist, err := store.GetProxyLogsHistogram(ctx, filterRange, 300)
+	require.NoError(t, err)
+	assert.NotEmpty(t, volHist.Buckets)
+
+	tokHist, err := store.GetProxyLogsTokenHistogram(ctx, filterRange, 300)
+	require.NoError(t, err)
+	assert.NotEmpty(t, tokHist.Buckets)
+
+	costHist, err := store.GetProxyLogsCostHistogram(ctx, filterRange, 300)
+	require.NoError(t, err)
+	assert.NotEmpty(t, costHist.Buckets)
+
+	latHist, err := store.GetProxyLogsLatencyHistogram(ctx, filterRange, 300)
+	require.NoError(t, err)
+	assert.NotEmpty(t, latHist.Buckets)
+
+	traceRes, err := store.GetProxyLogTrace(ctx, childID)
+	require.NoError(t, err)
+	require.NotNil(t, traceRes)
+	require.NotNil(t, traceRes.Root)
+	assert.Equal(t, parentID, traceRes.Root.ID)
+	assert.NotEmpty(t, traceRes.Attempts)
+
+	// 5. UpdateProxyLog & SearchProxyLogsForBilling.
+	billingRes, err := store.SearchProxyLogsForBilling(ctx, ProxyLogFilters{MissingCostOnly: true}, PaginationOptions{Limit: 10})
+	require.NoError(t, err)
+	var billingIDs []string
+	for _, b := range billingRes.Logs {
+		billingIDs = append(billingIDs, b.ID)
+	}
+	assert.Contains(t, billingIDs, billingID)
+	require.NoError(t, store.UpdateProxyLog(ctx, billingID, map[string]any{"cost": 0.05}))
+	updatedBilling, err := store.FindProxyLog(ctx, billingID)
+	require.NoError(t, err)
+	require.NotNil(t, updatedBilling.Cost)
+	assert.InDelta(t, 0.05, *updatedBilling.Cost, 0.0001)
+
+	// 6. Dual independent batch deletion: shorter streamGenerate cutoff only deletes streamGenerate rows;
+	// shorter non-streamGenerate cutoff only deletes non-streamGenerate rows.
+	deletedStream, err := store.DeleteProxyLogsStreamGenerateBatch(ctx, now.AddDate(0, 0, -3), 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), deletedStream)
+	_, err = store.FindProxyLog(ctx, streamOldID)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = store.FindProxyLog(ctx, nonStreamOldID)
+	require.NoError(t, err, "streamGenerate retention sweep must not delete non-streamGenerate logs")
+
+	deletedNonStream, err := store.DeleteProxyLogsNonStreamGenerateBatch(ctx, now.AddDate(0, 0, -3), 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), deletedNonStream)
+	_, err = store.FindProxyLog(ctx, nonStreamOldID)
+	require.ErrorIs(t, err, ErrNotFound)
+}

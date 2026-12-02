@@ -203,6 +203,18 @@
           "description": "Number of days to retain logs",
           "default": 365
         },
+        "proxy_log_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of days to retain Antigravity proxy logs except streamGenerate endpoints",
+          "default": 30
+        },
+        "proxy_stream_generate_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of days to retain Antigravity streamGenerate proxy logs",
+          "default": 30
+        },
         "enforce_governance_header": {
           "type": "boolean",
           "description": "Deprecated: use enforce_auth_on_inference"

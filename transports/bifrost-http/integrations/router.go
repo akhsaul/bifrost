@@ -914,6 +914,37 @@ func writeAntigravityBlockResponse(ctx *fasthttp.RequestCtx, match *proxy.BlockM
 	}
 }
 
+func buildRouterProxyLogMeta(
+	meta antigravityProxyLogMeta,
+	endpointPath string,
+	disposition string,
+	matchedRuleID string,
+	matchedRuleName string,
+	outgoingHeaders map[string]string,
+) *schemas.ProxyLogMeta {
+	pm := &schemas.ProxyLogMeta{
+		ProxyScope:      proxy.ProxyScopeAntigravity,
+		EntryChannel:    meta.entryChannel,
+		Disposition:     disposition,
+		HTTPMethod:      meta.method,
+		TargetDomain:    meta.targetDomain,
+		EndpointPath:    endpointPath,
+		RawQuery:        meta.rawQuery,
+		MatchedRuleID:   matchedRuleID,
+		MatchedRuleName: matchedRuleName,
+		RequestHeaders:  meta.reqHeaders,
+		OutgoingHeaders: outgoingHeaders,
+		BytesIn:         int64(len(meta.reqBody)),
+	}
+	if meta.userAgent != nil {
+		pm.UserAgent = *meta.userAgent
+	}
+	if meta.clientIP != nil {
+		pm.ClientIP = *meta.clientIP
+	}
+	return pm
+}
+
 func (g *GenericRouter) recordAntigravityProxyLog(
 	bifrostCtx *schemas.BifrostContext,
 	meta antigravityProxyLogMeta,
@@ -932,10 +963,26 @@ func (g *GenericRouter) recordAntigravityProxyLog(
 	bytesOut int64,
 	errMsg string,
 ) {
-	if g.proxyLogWriter == nil {
+	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
 		return
 	}
-	if g.passthroughCfg == nil || g.passthroughCfg.Provider != schemas.Antigravity {
+	if bifrostCtx != nil {
+		if pm, ok := bifrostCtx.Value(schemas.BifrostContextKeyProxyLogMeta).(*schemas.ProxyLogMeta); ok && pm != nil {
+			pm.StatusCode = statusCode
+			pm.BytesOut = bytesOut
+			pm.Disposition = disposition
+			if len(outgoingHeaders) > 0 {
+				pm.OutgoingHeaders = outgoingHeaders
+			}
+			if pm.IsHandled() {
+				return
+			}
+		}
+		if handled, _ := bifrostCtx.Value(schemas.BifrostContextKeyProxyLogHandled).(bool); handled {
+			return
+		}
+	}
+	if g.proxyLogWriter == nil {
 		return
 	}
 	latency := float64(time.Since(meta.start).Microseconds()) / 1000.0
@@ -1117,6 +1164,8 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 
 	bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
 	bifrostCtx.SetValue(schemas.BifrostContextKeyProxyRuleMatched, true)
+	proxyLogMeta := buildRouterProxyLogMeta(meta, path, proxy.DispositionRouted, decision.MatchedRuleID, decision.MatchedRuleName, nil)
+	bifrostCtx.SetValue(schemas.BifrostContextKeyProxyLogMeta, proxyLogMeta)
 	if decision.TargetKeyID != "" {
 		bifrostCtx.SetValue(schemas.BifrostContextKeyRoutingPinnedAPIKeyID, decision.TargetKeyID)
 	}
@@ -1216,8 +1265,9 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 	}
 
 	var routedOutgoingHeaders map[string]string
-	if g.proxyLogWriter != nil {
-		routedOutgoingHeaders, _ = extractPassthroughSafeHeaders(ctx, true)
+	routedOutgoingHeaders, _ = extractPassthroughSafeHeaders(ctx, true)
+	if len(routedOutgoingHeaders) > 0 {
+		proxyLogMeta.OutgoingHeaders = routedOutgoingHeaders
 	}
 
 	if !isStreaming {
@@ -1310,6 +1360,15 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 			outWriter = capWriter
 		}
 		defer func() {
+			if capWriter != nil {
+				disp := proxy.DispositionRouted
+				if streamErr != nil {
+					disp = proxy.DispositionError
+				}
+				proxyLogMeta.StatusCode = fasthttp.StatusOK
+				proxyLogMeta.BytesOut = capWriter.total
+				proxyLogMeta.Disposition = disp
+			}
 			if traceCompleter != nil {
 				lib.RunRecovered("antigravity proxy stream trace completer", func() { traceCompleter(nil) })
 			}
@@ -4771,6 +4830,12 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
 	if provider == schemas.Antigravity || cfg.Provider == schemas.Antigravity {
 		bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
+		if antigravityMeta != nil {
+			bifrostCtx.SetValue(
+				schemas.BifrostContextKeyProxyLogMeta,
+				buildRouterProxyLogMeta(*antigravityMeta, path, proxy.DispositionPassthrough, "", "", safeHeaders),
+			)
+		}
 	}
 	isModelFree := cfg.ModelFreePath != nil && cfg.ModelFreePath(string(ctx.Method()), path)
 	resolvedBaseProvider := schemas.ResolveBaseProvider(bifrostCtx, provider)
@@ -5254,6 +5319,17 @@ func (g *GenericRouter) handlePassthroughStreamWithLog(
 				// Must run before reader.Done(): closing eventCh while the heartbeat
 				// goroutine could still be mid-send on it panics ("send on closed channel").
 				lib.StopSSEHeartbeat(reader, heartbeatDone, heartbeatExited)
+			}
+			if antigravityMeta != nil {
+				if pm, ok := bifrostCtx.Value(schemas.BifrostContextKeyProxyLogMeta).(*schemas.ProxyLogMeta); ok && pm != nil {
+					disp := proxy.DispositionPassthrough
+					if streamErr != nil || passthroughResp.StatusCode >= 400 {
+						disp = proxy.DispositionError
+					}
+					pm.StatusCode = passthroughResp.StatusCode
+					pm.BytesOut = totalOut
+					pm.Disposition = disp
+				}
 			}
 			if traceCompleter != nil {
 				lib.RunRecovered("passthrough stream trace completer", func() { traceCompleter(nil) })

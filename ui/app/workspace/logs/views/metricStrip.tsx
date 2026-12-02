@@ -186,7 +186,7 @@ export function RatioBar({ percent, tooltip }: { percent: number; tooltip: React
 }
 
 /** Input/output token split, sized by share rather than absolute magnitude. */
-function StackedBar({ first, second, tooltip }: { first: number; second: number; tooltip: React.ReactNode }) {
+export function StackedBar({ first, second, tooltip }: { first: number; second: number; tooltip: React.ReactNode }) {
 	// Null means there were no tokens to split, which renders as the bare track -
 	// the same empty shape RatioBar shows when its fill collapses to nothing.
 	const split = tokenSplit(first, second);

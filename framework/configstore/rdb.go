@@ -382,6 +382,14 @@ func mcpExternalURLToString(e *schemas.SecretVar) string {
 
 // UpdateClientConfig updates the client configuration in the database.
 func (s *RDBConfigStore) UpdateClientConfig(ctx context.Context, config *ClientConfig) error {
+	proxyLogRetentionDays := config.ProxyLogRetentionDays
+	if proxyLogRetentionDays < 1 {
+		proxyLogRetentionDays = 30
+	}
+	proxyStreamGenerateRetentionDays := config.ProxyStreamGenerateRetentionDays
+	if proxyStreamGenerateRetentionDays < 1 {
+		proxyStreamGenerateRetentionDays = 30
+	}
 	dbConfig := tables.TableClientConfig{
 		DropExcessRequests:                        config.DropExcessRequests,
 		InitialPoolSize:                           config.InitialPoolSize,
@@ -392,6 +400,8 @@ func (s *RDBConfigStore) UpdateClientConfig(ctx context.Context, config *ClientC
 		DisableDBPingsInHealth:                    config.DisableDBPingsInHealth,
 		DumpErrorsInConsoleLogs:                   config.DumpErrorsInConsoleLogs,
 		LogRetentionDays:                          config.LogRetentionDays,
+		ProxyLogRetentionDays:                     proxyLogRetentionDays,
+		ProxyStreamGenerateRetentionDays:          proxyStreamGenerateRetentionDays,
 		EnforceAuthOnInference:                    config.EnforceAuthOnInference,
 		DualCredentialConflictBehavior:            config.DualCredentialConflictBehavior,
 		ExtraFieldsPlacement:                      config.ExtraFieldsPlacement,
@@ -711,17 +721,27 @@ func (s *RDBConfigStore) GetClientConfig(ctx context.Context) (*ClientConfig, er
 		}
 		return nil, err
 	}
+	proxyLogRetentionDays := dbConfig.ProxyLogRetentionDays
+	if proxyLogRetentionDays < 1 {
+		proxyLogRetentionDays = 30
+	}
+	proxyStreamGenerateRetentionDays := dbConfig.ProxyStreamGenerateRetentionDays
+	if proxyStreamGenerateRetentionDays < 1 {
+		proxyStreamGenerateRetentionDays = 30
+	}
 	return &ClientConfig{
-		DropExcessRequests:             dbConfig.DropExcessRequests,
-		InitialPoolSize:                dbConfig.InitialPoolSize,
-		PrometheusLabels:               dbConfig.PrometheusLabels,
-		EnableLogging:                  dbConfig.EnableLogging,
-		DisableContentLogging:          dbConfig.DisableContentLogging,
-		ContentLoggingOnError:          dbConfig.ContentLoggingOnError,
-		RetainContentInObjectStorage:   dbConfig.RetainContentInObjectStorage,
-		DisableDBPingsInHealth:         dbConfig.DisableDBPingsInHealth,
-		DumpErrorsInConsoleLogs:        dbConfig.DumpErrorsInConsoleLogs,
-		LogRetentionDays:               dbConfig.LogRetentionDays,
+		DropExcessRequests:               dbConfig.DropExcessRequests,
+		InitialPoolSize:                  dbConfig.InitialPoolSize,
+		PrometheusLabels:                 dbConfig.PrometheusLabels,
+		EnableLogging:                    dbConfig.EnableLogging,
+		DisableContentLogging:            dbConfig.DisableContentLogging,
+		ContentLoggingOnError:            dbConfig.ContentLoggingOnError,
+		RetainContentInObjectStorage:     dbConfig.RetainContentInObjectStorage,
+		DisableDBPingsInHealth:           dbConfig.DisableDBPingsInHealth,
+		DumpErrorsInConsoleLogs:          dbConfig.DumpErrorsInConsoleLogs,
+		LogRetentionDays:                 dbConfig.LogRetentionDays,
+		ProxyLogRetentionDays:            proxyLogRetentionDays,
+		ProxyStreamGenerateRetentionDays: proxyStreamGenerateRetentionDays,
 		EnforceAuthOnInference:         dbConfig.EnforceAuthOnInference,
 		DualCredentialConflictBehavior: dbConfig.DualCredentialConflictBehavior,
 		ExtraFieldsPlacement:           dbConfig.ExtraFieldsPlacement,

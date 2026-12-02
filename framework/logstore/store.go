@@ -286,11 +286,20 @@ type LogStore interface {
 	BatchCreateProxyLogsIfNotExists(ctx context.Context, entries []*ProxyLog) ([]string, error)
 	FindProxyLog(ctx context.Context, id string) (*ProxyLog, error)
 	SearchProxyLogs(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error)
+	SearchProxyLogsForBilling(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error)
+	UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error
 	GetProxyLogStats(ctx context.Context, filters ProxyLogFilters) (*ProxyLogStats, error)
 	GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilterData, error)
+	GetProxyLogsHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*HistogramResult, error)
+	GetProxyLogsTokenHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*TokenHistogramResult, error)
+	GetProxyLogsCostHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*CostHistogramResult, error)
+	GetProxyLogsLatencyHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*LatencyHistogramResult, error)
+	GetProxyLogTrace(ctx context.Context, id string) (*ProxyLogTraceResult, error)
 	HasProxyLogs(ctx context.Context) (bool, error)
 	DeleteProxyLogs(ctx context.Context, ids []string) error
 	DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	DeleteProxyLogsNonStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	FlushProxyLogs(ctx context.Context, since time.Time) error
 
 	// Async Job methods

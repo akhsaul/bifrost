@@ -2113,9 +2113,51 @@ func (s *ClickHouseLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context
 	return inserted, nil
 }
 
+// UpdateProxyLog applies scalar/cost updates to a proxy_logs row via read-modify-write.
+func (s *ClickHouseLogStore) UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error {
+	if id == "" || len(updates) == 0 {
+		return nil
+	}
+	st, err := chParseSchema(s.db, &ProxyLog{})
+	if err != nil {
+		return err
+	}
+	defer s.lockRMW("proxy_logs", id)()
+	var existing ProxyLog
+	if err := s.chFindForUpdate(ctx, &existing, id); err != nil {
+		return err
+	}
+	if err := chApplyUpdateMap(ctx, st, reflect.ValueOf(&existing).Elem(), updates); err != nil {
+		return err
+	}
+	return s.chReinsert(ctx, &existing)
+}
+
 // DeleteProxyLogsBatch removes proxy_logs rows older than cutoff.
 func (s *ClickHouseLogStore) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, _ int) (int64, error) {
 	return s.chRetentionDelete(ctx, "proxy_logs", "timestamp", cutoff)
+}
+
+// DeleteProxyLogsNonStreamGenerateBatch deletes ClickHouse /antigravity proxy_logs rows whose
+// endpoint_path does not contain "streamgenerate" (case-insensitive) and are older than cutoff.
+func (s *ClickHouseLogStore) DeleteProxyLogsNonStreamGenerateBatch(ctx context.Context, cutoff time.Time, _ int) (int64, error) {
+	return s.chDeleteWhere(
+		ctx,
+		"proxy_logs",
+		"coalesce(proxy_scope, 'antigravity') = 'antigravity' AND lower(coalesce(endpoint_path, '')) NOT LIKE '%streamgenerate%' AND timestamp < fromUnixTimestamp64Milli(?)",
+		cutoff.UnixMilli(),
+	)
+}
+
+// DeleteProxyLogsStreamGenerateBatch deletes ClickHouse /antigravity streamGenerate proxy_logs
+// rows older than cutoff.
+func (s *ClickHouseLogStore) DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cutoff time.Time, _ int) (int64, error) {
+	return s.chDeleteWhere(
+		ctx,
+		"proxy_logs",
+		"coalesce(proxy_scope, 'antigravity') = 'antigravity' AND lower(coalesce(endpoint_path, '')) LIKE '%streamgenerate%' AND timestamp < fromUnixTimestamp64Milli(?)",
+		cutoff.UnixMilli(),
+	)
 }
 
 // DeleteProxyLogs deletes the identified proxy_logs rows with a lightweight delete.

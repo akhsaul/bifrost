@@ -653,6 +653,8 @@ interface LogDetailViewProps {
 	 * and the active tab and "More details" state stay local so several embedded views never share URL keys.
 	 */
 	variant?: "sheet" | "embedded";
+	/** Preloaded fallback chain (used by proxy detail sheet to avoid querying /api/logs). */
+	fallbackChainOverride?: LogEntry[];
 }
 
 // Explains an empty Raw JSON tab. Raw payloads are only persisted when the
@@ -721,6 +723,7 @@ export function LogDetailView({
 	onFilterBySessionId,
 	onOpenLog,
 	variant = "sheet",
+	fallbackChainOverride,
 }: LogDetailViewProps) {
 	const embedded = variant === "embedded";
 	const { t } = useTranslation("observability");
@@ -802,7 +805,13 @@ export function LogDetailView({
 	const detectedAppLabel = detectedApp ? logAppDisplayName(detectedApp, log.user_agent) : "";
 	const showTabs = !isContainer;
 	const complexityRouting = deriveComplexityRouting(log);
-	const fallbackChain = useFallbackChain(log);
+	const queriedFallbackChain = useFallbackChain(log, fallbackChainOverride !== undefined);
+	const fallbackChain =
+		fallbackChainOverride !== undefined
+			? fallbackChainOverride.length > 1
+				? fallbackChainOverride
+				: undefined
+			: queriedFallbackChain;
 	// A downstream build can draw its own routing record at the top of the Routing tab.
 	const RoutingPanel = getLogRoutingPanel();
 	const isPassthrough = isPassthroughLog(log);

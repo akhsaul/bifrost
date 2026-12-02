@@ -5,6 +5,7 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -1171,9 +1172,21 @@ func (p *LoggerPlugin) scheduleDeferredUsageUpdate(ctx *schemas.BifrostContext, 
 				return
 			}
 		}
+		isProxy := isProxyRequest(ctx)
 		var found bool
 		for attempt := range deferredUsageRetries {
-			presentResult, findErr := p.store.IsLogEntryPresent(retryCtx, requestID)
+			var presentResult bool
+			var findErr error
+			if isProxy {
+				var row *logstore.ProxyLog
+				row, findErr = p.store.FindProxyLog(retryCtx, requestID)
+				presentResult = findErr == nil && row != nil
+				if errors.Is(findErr, logstore.ErrNotFound) {
+					findErr = nil
+				}
+			} else {
+				presentResult, findErr = p.store.IsLogEntryPresent(retryCtx, requestID)
+			}
 			if findErr != nil {
 				p.logger.Warn("failed to check if log entry is present for request %s: %v", requestID, findErr)
 			} else if presentResult {
@@ -1198,7 +1211,13 @@ func (p *LoggerPlugin) scheduleDeferredUsageUpdate(ctx *schemas.BifrostContext, 
 
 		updCtx, cancel := context.WithTimeout(p.ctx, deferredUsageDBTimeout)
 		defer cancel()
-		if updErr := p.store.Update(updCtx, requestID, usageUpdates); updErr != nil {
+		var updErr error
+		if isProxy {
+			updErr = p.store.UpdateProxyLog(updCtx, requestID, usageUpdates)
+		} else {
+			updErr = p.store.Update(updCtx, requestID, usageUpdates)
+		}
+		if updErr != nil {
 			p.logger.Warn("failed to update deferred usage for request %s: %v", requestID, updErr)
 		}
 	}()
@@ -1377,6 +1396,9 @@ type LoggerPlugin struct {
 	relaySettleSlots             chan struct{}      // bounds concurrent settles from status checks
 	settlementTracer             schemas.Tracer     // tracer for settled batch/video cost spans; nil disables the bridge
 	mcpToolLogCallback           MCPToolLogCallback // Callback for MCP tool log entries
+	proxyLogCallback             ProxyLogCallback   // Callback for Antigravity proxy logs routed exclusively to proxy_logs
+	hasProxyRequests             atomic.Bool        // Fast-path guard: false unless an Antigravity proxy request was seen
+	proxyMetaByLogID             sync.Map           // Maps log ID -> *schemas.ProxyLogMeta only for active Antigravity proxy requests
 	droppedRequests              atomic.Int64
 	droppedDuringMaintenance     atomic.Int64                   // Subset of droppedRequests dropped while the writer was paused for a logstore migration
 	writerPaused                 atomic.Bool                    // Set by batchWriter while it waits out another node's logstore migration
@@ -2258,6 +2280,14 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 	initialData.RoutingEngineUsed = routingEngines
 	initialData.Status = logStatusProcessing
 
+	isProxy := isProxyRequest(ctx)
+	var proxyMeta *schemas.ProxyLogMeta
+	if isProxy {
+		proxyMeta, _ = ctx.Value(schemas.BifrostContextKeyProxyLogMeta).(*schemas.ProxyLogMeta)
+		proxyMeta.MarkHandled()
+		ctx.SetValue(schemas.BifrostContextKeyProxyLogHandled, true)
+	}
+
 	// Store input data in pendingLogs for later combination with PostLLMHook output.
 	// No DB write here - the write is deferred to PostLLMHook to halve total writes.
 	pending := &PendingLogData{
@@ -2271,6 +2301,8 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 		Status:             logStatusProcessing,
 		ProvisionalInput:   captureProvisional,
 		ContentPolicy:      &requestContentPolicy,
+		IsProxyRequest:     isProxy,
+		ProxyMeta:          proxyMeta,
 	}
 	if liveUnit != "" {
 		pending.Live = &liveSessionState{}
@@ -2287,7 +2319,11 @@ func (p *LoggerPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.Bifr
 		// carries no input until the final policy in PostLLMHook says it may.
 		dropCapturedInput(initialEntry)
 	}
-	p.notifyLogCallbacks(p.ctx, initialEntry)
+	if isProxy {
+		p.notifyProxyLogCallbacks("create", buildProxyLogFromLogEntry(initialEntry, proxyMeta))
+	} else {
+		p.notifyLogCallbacks(p.ctx, initialEntry)
+	}
 	return req, nil, nil
 }
 
@@ -2497,6 +2533,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 				entry.ClusterNodeID = &nodeID
 			}
 			applyLargePayloadPreviewsToEntry(ctx, entry, contentLoggingEnabled)
+			if isProxyRequest(ctx) {
+				p.recordProxyContextForEntry(ctx, entry.ID)
+			}
 			p.storeOrEnqueueEntry(ctx, entry, p.makePostWriteCallback(nil))
 		} else {
 			p.logger.Warn("no pending log data found for request %s, skipping log write", requestID)
@@ -3012,6 +3051,9 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 // here since storeOrEnqueueEntry is skipped; Inject's plugin-log and overhead
 // backfill is not available on this path.
 func (p *LoggerPlugin) persistCompletedEntry(ctx *schemas.BifrostContext, entry *logstore.Log, reconcileFromPartial bool) {
+	if isProxyRequest(ctx) {
+		p.recordProxyContextForEntry(ctx, entry.ID)
+	}
 	p.prepareRealtimeTranscriptLog(ctx, entry)
 	if !reconcileFromPartial {
 		p.storeOrEnqueueEntry(ctx, entry, p.makePostWriteCallback(nil))

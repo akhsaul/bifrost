@@ -779,19 +779,24 @@ func migrationClickHouseComplexitySuggestionTables(ctx context.Context, db *gorm
 }
 
 // migrationClickHouseProxyLogsTable creates the proxy_logs table in ClickHouse.
-func migrationClickHouseProxyLogsTable(ctx context.Context, db *gorm.DB, cluster string, retentionDays int, logger schemas.Logger) error {
+// It intentionally leaves TTL unset so LogsCleaner enforces the separate
+// proxy_log_retention_days and proxy_stream_generate_retention_days windows
+// independently from logs_store.retention_days.
+func migrationClickHouseProxyLogsTable(ctx context.Context, db *gorm.DB, cluster string, _ int, logger schemas.Logger) error {
 	logger.Info("[logstore] clickhouse: creating table proxy_logs")
 	opts := chTableOpts{
 		table:       "proxy_logs",
 		partitionBy: "toYYYYMM(timestamp)",
 		orderBy:     "(timestamp, id)",
-		ttl:         chLogsTTL(retentionDays),
 		skipIndexes: []string{
 			"INDEX idx_proxy_logs_status status TYPE bloom_filter GRANULARITY 1",
 			"INDEX idx_proxy_logs_disposition disposition TYPE bloom_filter GRANULARITY 1",
 			"INDEX idx_proxy_logs_domain target_domain TYPE bloom_filter GRANULARITY 1",
 			"INDEX idx_proxy_logs_channel entry_channel TYPE bloom_filter GRANULARITY 1",
 			"INDEX idx_proxy_logs_id id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_provider provider TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_model model TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_proxy_logs_object_type object_type TYPE bloom_filter GRANULARITY 1",
 		},
 	}
 	if err := clickhouseCreateTable(ctx, db, &ProxyLog{}, opts, cluster); err != nil {
@@ -803,5 +808,22 @@ func migrationClickHouseProxyLogsTable(ctx context.Context, db *gorm.DB, cluster
 	if err := clickhouseReconcileSkipIndexes(ctx, db, "proxy_logs", cluster, opts.skipIndexes, logger); err != nil {
 		return err
 	}
-	return clickhouseReconcileTTL(ctx, db, "proxy_logs", cluster, chLogsTTL(retentionDays), logger)
+	// If a prior build installed a single-table TTL from logs_store.retention_days,
+	// drop it so dual proxy retention policies are never truncated prematurely.
+	var engineFull string
+	if err := db.WithContext(ctx).
+		Raw("SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = ?", "proxy_logs").
+		Scan(&engineFull).Error; err == nil {
+		if _, hasTTL := chTTLDaysFromEngineFull(engineFull); hasTTL {
+			onCluster := ""
+			if cluster != "" {
+				onCluster = fmt.Sprintf(" ON CLUSTER `%s`", chEscapeIdentifier(cluster))
+			}
+			stmt := fmt.Sprintf("ALTER TABLE `proxy_logs`%s REMOVE TTL", onCluster)
+			if err := db.WithContext(ctx).Exec(stmt).Error; err != nil {
+				logger.Warn("[logstore] clickhouse: failed to remove legacy TTL on proxy_logs: %v", err)
+			}
+		}
+	}
+	return nil
 }
