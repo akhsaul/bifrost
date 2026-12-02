@@ -10,7 +10,12 @@ LOG_LEVEL ?= info
 TEST_REPORTS_DIR ?= test-reports
 GOTESTSUM_FORMAT ?= standard-verbose
 FLOW ?=
-VERSION ?= dev-build
+ifndef VERSION
+VERSION := vdev-build-$(shell date +%H:%M:%S_%d_%b)
+endif
+ifndef NAME
+NAME := bifrost-http-$(VERSION)
+endif
 LOCAL ?=
 DEBUG ?=
 COMPAT ?=
@@ -30,9 +35,7 @@ SHELL := /usr/bin/env bash
 # Ensures the Node version pinned in .nvmrc is active before any pnpm/node call.
 # nvm is a shell function, so each recipe that needs it must inline this snippet
 # via `$(USE_NODE); <your command>`.
-USE_NODE = NVM_SH="$${NVM_DIR:-$$HOME/.nvm}/nvm.sh"; \
-	[ -s "$$NVM_SH" ] || NVM_SH="$$(brew --prefix nvm 2>/dev/null)/nvm.sh"; \
-	if [ -s "$$NVM_SH" ]; then . "$$NVM_SH" >/dev/null && nvm install >/dev/null 2>&1 && nvm use >/dev/null 2>&1; fi
+USE_NODE = NVM_SH=""
 
 # Loads secrets into the current recipe shell. Reads USE_INFISICAL env var:
 #   USE_INFISICAL=1|y|Y|yes|YES|true|TRUE  -> source secrets from Infisical (`infisical export --path <p>`)
@@ -393,30 +396,30 @@ build: build-ui ## Build bifrost-http binary (BUILD_TAGS adds Go build tags; the
 		if [ -n "$(DYNAMIC)" ]; then \
 			$(ECHO) "$(CYAN)Building for $$TARGET_OS/$$TARGET_ARCH with dynamic linking...$(NC)"; \
 			cd transports/bifrost-http && CGO_ENABLED=1 GOOS=$$TARGET_OS GOARCH=$$TARGET_ARCH $(if $(LOCAL),,GOWORK=off) go build \
-				-ldflags="-w -s -X main.Version=v$(VERSION)" \
+				-ldflags="-w -s -X main.Version=$(VERSION)" \
 				-a -trimpath \
 				$(if $(BUILD_TAGS),-tags "$(BUILD_TAGS)") \
-				-o ../../tmp/bifrost-http \
+				-o ../../tmp/$(NAME) \
 				.; \
 		else \
 			$(ECHO) "$(CYAN)Building for $$TARGET_OS/$$TARGET_ARCH with static linking...$(NC)"; \
 			cd transports/bifrost-http && CGO_ENABLED=1 GOOS=$$TARGET_OS GOARCH=$$TARGET_ARCH $(if $(LOCAL),,GOWORK=off) go build \
-				-ldflags="-w -s -extldflags "-static" -X main.Version=v$(VERSION)" \
+				-ldflags="-w -s -extldflags "-static" -X main.Version=$(VERSION)" \
 				-a -trimpath \
 				-tags "sqlite_static $(BUILD_TAGS)" \
-				-o ../../tmp/bifrost-http \
+				-o ../../tmp/$(NAME) \
 				.; \
 		fi; \
-		$(ECHO) "$(GREEN)Built: tmp/bifrost-http (version: v$(VERSION))$(NC)"; \
+		$(ECHO) "$(GREEN)Built: tmp/$(NAME) (version: $(VERSION))$(NC)"; \
 	elif [ "$$TARGET_OS" = "$$HOST_OS" ] && [ "$$TARGET_ARCH" = "$$HOST_ARCH" ]; then \
 		$(ECHO) "$(CYAN)Building for $$TARGET_OS/$$TARGET_ARCH (native build with CGO)...$(NC)"; \
 		cd transports/bifrost-http && CGO_ENABLED=1 GOOS=$$TARGET_OS GOARCH=$$TARGET_ARCH $(if $(LOCAL),,GOWORK=off) go build \
-			-ldflags="-w -s -X main.Version=v$(VERSION)" \
+			-ldflags="-w -s -X main.Version=$(VERSION)" \
 			-a -trimpath \
 			-tags "sqlite_static $(BUILD_TAGS)" \
-			-o ../../tmp/bifrost-http \
+			-o ../../tmp/$(NAME) \
 			.; \
-		$(ECHO) "$(GREEN)Built: tmp/bifrost-http (version: v$(VERSION))$(NC)"; \
+		$(ECHO) "$(GREEN)Built: tmp/$(NAME) (version: $(VERSION))$(NC)"; \
 	else \
 		$(ECHO) "$(YELLOW)Cross-compilation detected: $$HOST_OS/$$HOST_ARCH -> $$TARGET_OS/$$TARGET_ARCH$(NC)"; \
 		$(ECHO) "$(CYAN)Using Docker for cross-compilation...$(NC)"; \
@@ -448,10 +451,10 @@ _build-with-docker: # Internal target for Docker-based cross-compilation
 				golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
 				sh -c "apk add --no-cache gcc musl-dev && \
 				go build \
-					-ldflags='-w -s -X main.Version=v$(VERSION)' \
+					-ldflags='-w -s -X main.Version=$(VERSION)' \
 					-a -trimpath \
 					$(if $(BUILD_TAGS),-tags \"$(BUILD_TAGS)\") \
-					-o ../../tmp/bifrost-http \
+					-o ../../tmp/$(NAME) \
 					."; \
 		else \
 			$(ECHO) "$(CYAN)Building for $(TARGET_OS)/$(TARGET_ARCH) in Docker container...$(NC)"; \
@@ -466,13 +469,13 @@ _build-with-docker: # Internal target for Docker-based cross-compilation
 				golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
 				sh -c "apk add --no-cache gcc musl-dev && \
 				go build \
-					-ldflags='-w -s -extldflags "-static" -X main.Version=v$(VERSION)' \
+					-ldflags='-w -s -extldflags "-static" -X main.Version=$(VERSION)' \
 					-a -trimpath \
 					-tags \"sqlite_static $(BUILD_TAGS)\" \
-					-o ../../tmp/bifrost-http \
+					-o ../../tmp/$(NAME) \
 					."; \
 		fi; \
-		$(ECHO) "$(GREEN)Built: tmp/bifrost-http ($(TARGET_OS)/$(TARGET_ARCH), version: v$(VERSION))$(NC)"; \
+		$(ECHO) "$(GREEN)Built: tmp/$(NAME) ($(TARGET_OS)/$(TARGET_ARCH), version: $(VERSION))$(NC)"; \
 	else \
 		$(ECHO) "$(RED)Error: Docker cross-compilation only supports Linux targets$(NC)"; \
 		$(ECHO) "$(YELLOW)For $(TARGET_OS), please build on a native $(TARGET_OS) machine$(NC)"; \
@@ -506,8 +509,8 @@ docs: ## Prepare local docs (bundles OpenAPI spec then starts Mintlify dev serve
 	@cd docs && pnpm dlx mintlify@latest dev
 
 run: build ## Build and run bifrost-http (no hot reload)
-	@$(ECHO) "$(GREEN)Running bifrost-http...$(NC)"
-	@./tmp/bifrost-http \
+	@$(ECHO) "$(GREEN)Running $(NAME)...$(NC)"
+	@./tmp/$(NAME) \
 		-host "$(HOST)" \
 		-port "$(PORT)" \
 		-log-style "$(LOG_STYLE)" \

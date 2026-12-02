@@ -150,14 +150,15 @@ go.work
 
 ### Toolchain rules (hard requirements, do not guess alternatives)
 - JS/TS: **pnpm only — never `npm`/`npx`**. Every UI command runs from `ui/` via pnpm (`pnpm install`, `pnpm run dev`, `pnpm run build`, `pnpm exec vitest run ...`). The Makefile uses pnpm exclusively.
-- Go builds: always **`make build DYNAMIC=1 LOCAL=1`**.
+- Go builds: always **`GOCACHE=/tmp/go-build GOTMPDIR=/tmp/go-tmp make build DYNAMIC=1 LOCAL=1`**.
   - `DYNAMIC=1` → dynamically linked binary (without it the build is static).
   - `LOCAL=1` → build against the local `go.work` instead of released module versions.
 
 ```bash
 # Development
 make dev                                 # Full local dev (UI + API with hot reload via air)
-make build DYNAMIC=1 LOCAL=1             # Build bifrost-http binary (UI via pnpm + Go binary)
+# use tmpfs (using RAM and not SSD/HDD) to make it faster build
+GOCACHE=/tmp/go-build GOTMPDIR=/tmp/go-tmp make build DYNAMIC=1 LOCAL=1           # Build bifrost-http binary (UI via pnpm + Go binary)
 
 # Core tests (provider integration tests — hit live APIs)
 make test-core                           # All providers
