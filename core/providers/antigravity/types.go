@@ -160,9 +160,18 @@ type AntigravitySSEChunk struct {
 	Error         *AntigravityErrorPayload                     `json:"error,omitempty"`
 }
 
+// AntigravityErrorDetail represents a structured detail entry in Google Cloud Code error responses.
+type AntigravityErrorDetail struct {
+	Type     string            `json:"@type,omitempty"`
+	Reason   string            `json:"reason,omitempty"`
+	Domain   string            `json:"domain,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
 // AntigravityErrorPayload represents an error payload in Antigravity responses.
 type AntigravityErrorPayload struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
+	Code    int                      `json:"code"`
+	Message string                   `json:"message"`
+	Status  string                   `json:"status"`
+	Details []AntigravityErrorDetail `json:"details,omitempty"`
 }

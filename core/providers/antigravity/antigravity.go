@@ -171,7 +171,12 @@ func (provider *AntigravityProvider) GetKeyQuotaSummary(
 	var groups []schemas.QuotaGroup
 	var description string
 	if err != nil {
-		provider.logger.Warn("antigravity: retrieveUserQuotaSummary failed, falling back to fetchAvailableModels: %v", err)
+		if provider.logger != nil {
+			provider.logger.Warn("antigravity: retrieveUserQuotaSummary failed, falling back to fetchAvailableModels: %v", err)
+		}
+		if summaryErr := toBifrostAPIError(err); summaryErr != nil && strings.Contains(summaryErr.GetErrorString(), "VALIDATION_REQUIRED") {
+			description = summaryErr.GetErrorString()
+		}
 	} else {
 		groups = make([]schemas.QuotaGroup, 0, len(summaryResp.Groups))
 		for _, g := range summaryResp.Groups {
@@ -210,7 +215,7 @@ func (provider *AntigravityProvider) GetKeyQuotaSummary(
 	// Also populate per-model quota info
 	modelsQuota, mErr := provider.GetModelsQuota(ctx, key)
 	if err != nil && mErr != nil {
-		return nil, providerUtils.NewBifrostOperationError(schemas.ErrProviderDoRequest, err)
+		return nil, mErr
 	}
 	if mErr == nil && len(modelsQuota) > 0 {
 		summary.Models = modelsQuota
@@ -246,7 +251,7 @@ func (provider *AntigravityProvider) GetModelsQuota(
 		}
 	}
 	if err != nil {
-		return nil, providerUtils.NewBifrostOperationError(schemas.ErrProviderDoRequest, err)
+		return nil, toBifrostAPIError(err)
 	}
 
 	now := time.Now()

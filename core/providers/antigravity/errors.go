@@ -1,12 +1,14 @@
 package antigravity
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/valyala/fasthttp"
 )
@@ -53,6 +55,16 @@ func parseAntigravityErrorWithBody(statusCode int, body []byte, model string, re
 			}
 			if errPayload.Error.Code != 0 {
 				bifrostErr.Error.Code = schemas.Ptr(strconv.Itoa(errPayload.Error.Code))
+			}
+			for _, detail := range errPayload.Error.Details {
+				if detail.Reason == "VALIDATION_REQUIRED" {
+					if validationURL := strings.TrimSpace(detail.Metadata["validation_url"]); validationURL != "" {
+						bifrostErr.Error.Message = fmt.Sprintf("%s (VALIDATION_REQUIRED: %s)", bifrostErr.Error.Message, validationURL)
+					} else {
+						bifrostErr.Error.Message = fmt.Sprintf("%s (VALIDATION_REQUIRED)", bifrostErr.Error.Message)
+					}
+					break
+				}
 			}
 		} else {
 			bifrostErr.Error.Message = string(body)
@@ -115,6 +127,30 @@ func newAuthenticationError(message string, err error) *schemas.BifrostError {
 	}
 }
 
+// antigravityAPIError wraps a parsed *schemas.BifrostError so non-inference helpers
+// returning Go errors can preserve HTTP status codes and structured details.
+type antigravityAPIError struct {
+	bifrostErr *schemas.BifrostError
+}
+
+func (e *antigravityAPIError) Error() string {
+	if e == nil || e.bifrostErr == nil {
+		return "antigravity API error"
+	}
+	if e.bifrostErr.StatusCode != nil {
+		return fmt.Sprintf("status %d: %s", *e.bifrostErr.StatusCode, e.bifrostErr.GetErrorString())
+	}
+	return e.bifrostErr.GetErrorString()
+}
+
+func toBifrostAPIError(err error) *schemas.BifrostError {
+	var apiErr *antigravityAPIError
+	if errors.As(err, &apiErr) && apiErr.bifrostErr != nil {
+		return apiErr.bifrostErr
+	}
+	return providerUtils.NewBifrostOperationError(schemas.ErrProviderDoRequest, err)
+}
+
 // isUnauthorized reports whether the error is an upstream 401 Unauthorized.
 func isUnauthorized(bErr *schemas.BifrostError) bool {
 	return bErr != nil && bErr.StatusCode != nil && *bErr.StatusCode == http.StatusUnauthorized
@@ -124,6 +160,10 @@ func isUnauthorized(bErr *schemas.BifrostError) bool {
 func isErrUnauthorized(err error) bool {
 	if err == nil {
 		return false
+	}
+	var apiErr *antigravityAPIError
+	if errors.As(err, &apiErr) && isUnauthorized(apiErr.bifrostErr) {
+		return true
 	}
 	errStr := err.Error()
 	return strings.Contains(errStr, "status 401") || strings.Contains(errStr, "401 Unauthorized")

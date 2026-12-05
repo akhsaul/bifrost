@@ -860,6 +860,142 @@ func TestGetKeyQuotaSummary_FallbackToModelsQuotaOn400(t *testing.T) {
 	}
 }
 
+func TestGetKeyQuotaSummary_ValidationRequired403(t *testing.T) {
+	validationBody := `{
+		"error": {
+			"code": 403,
+			"message": "Verify your account to continue.",
+			"status": "PERMISSION_DENIED",
+			"details": [
+				{
+					"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+					"reason": "VALIDATION_REQUIRED",
+					"domain": "cloudcode-pa.googleapis.com",
+					"metadata": {
+						"validation_url": "https://accounts.google.com/v3/signin/continue?plt=test"
+					}
+				}
+			]
+		}
+	}`
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case RetrieveUserQuotaSummaryPath, FetchModelsPath:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(validationBody))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockServer.Close()
+
+	provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: mockServer.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("failed to create provider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "test-validation-required-key",
+		AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+			ProjectID:   schemas.NewSecretVar("my-test-proj"),
+			AccessToken: schemas.NewSecretVar("valid-access-token"),
+		},
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	_, bErr := provider.GetKeyQuotaSummary(ctx, key)
+	if bErr == nil {
+		t.Fatal("expected BifrostError, got nil")
+	}
+	if bErr.StatusCode == nil || *bErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected status 403, got %v", bErr.StatusCode)
+	}
+	if bErr.Error == nil || !strings.Contains(bErr.Error.Message, "VALIDATION_REQUIRED") {
+		t.Fatalf("expected VALIDATION_REQUIRED in error message, got %v", bErr.Error)
+	}
+	if !strings.Contains(bErr.Error.Message, "https://accounts.google.com/v3/signin/continue?plt=test") {
+		t.Fatalf("expected validation_url in error message, got %q", bErr.Error.Message)
+	}
+}
+
+func TestGetKeyQuotaSummary_FallbackPreservesValidationRequired(t *testing.T) {
+	validationBody := `{
+		"error": {
+			"code": 403,
+			"message": "Verify your account to continue.",
+			"status": "PERMISSION_DENIED",
+			"details": [
+				{
+					"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+					"reason": "VALIDATION_REQUIRED",
+					"domain": "cloudcode-pa.googleapis.com",
+					"metadata": {
+						"validation_url": "https://accounts.google.com/v3/signin/continue?plt=fallback"
+					}
+				}
+			]
+		}
+	}`
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case RetrieveUserQuotaSummaryPath:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(validationBody))
+		case FetchModelsPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"models": {
+					"gemini-3.5-flash-low": {
+						"quotaInfo": {
+							"remainingFraction": 0,
+							"resetTime": "2026-04-06T00:00:00Z"
+						}
+					}
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockServer.Close()
+
+	provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: mockServer.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("failed to create provider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "test-fallback-validation-key",
+		AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+			ProjectID:   schemas.NewSecretVar("my-test-proj"),
+			AccessToken: schemas.NewSecretVar("valid-access-token"),
+		},
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	summary, bErr := provider.GetKeyQuotaSummary(ctx, key)
+	if bErr != nil {
+		t.Fatalf("expected fallback summary without error, got %v", bErr.Error.Message)
+	}
+	if summary == nil || len(summary.Models) != 1 {
+		t.Fatalf("expected 1 model in fallback summary, got %v", summary)
+	}
+	if !strings.Contains(summary.Description, "VALIDATION_REQUIRED") {
+		t.Fatalf("expected VALIDATION_REQUIRED in summary.Description, got %q", summary.Description)
+	}
+	if !strings.Contains(summary.Description, "https://accounts.google.com/v3/signin/continue?plt=fallback") {
+		t.Fatalf("expected validation_url in summary.Description, got %q", summary.Description)
+	}
+}
+
 var serverUA string
 
 func TestGetUserAgent_CLI(t *testing.T) {

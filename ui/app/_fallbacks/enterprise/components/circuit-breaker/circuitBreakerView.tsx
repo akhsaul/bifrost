@@ -26,30 +26,36 @@ import { AlertTriangle, CheckCircle2, Clock, KeyRound, RefreshCw, RotateCcw, Shi
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
+	extractQuotaBuckets,
+	extractQuotaGroups,
 	formatCountdown,
 	formatTripReasonLabel,
 	getTripReasonBadgeClass,
+	hasValidationRequiredForKey,
+	isDisabledModel,
 	sortQuotaSummaries,
 } from "./circuitBreakerView.utils";
 
 interface KeyQuotaCardProps {
 	summary: KeyQuotaSummary;
 	keyName?: string;
+	validationRequired?: boolean;
 }
 
-function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
-	const weeklyBucket = summary.groups?.flatMap((g) => g.buckets).find((b) => b.bucket_id.includes("weekly"));
-	const fiveHourBucket = summary.groups?.flatMap((g) => g.buckets).find((b) => b.bucket_id.includes("5h"));
+function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuotaCardProps) {
+	const { weeklyBucket, fiveHourBucket } = extractQuotaBuckets(summary);
+	const quotaGroups = extractQuotaGroups(summary);
+	const allBuckets = quotaGroups.flatMap((g) => g.buckets);
 
-	const weeklyFraction = weeklyBucket?.remaining_fraction ?? 1.0;
-	const fiveHourFraction = fiveHourBucket?.remaining_fraction ?? 1.0;
-
-	const isFiveHourLimited = fiveHourFraction <= 0;
-	const isWeeklyLimited = weeklyFraction <= 0;
-	const isTripped = isFiveHourLimited || isWeeklyLimited;
+	const isTripped = allBuckets.some((b) => (b.remaining_fraction ?? 1.0) <= 0);
 
 	const modelList = summary.models
 		? Object.values(summary.models).sort((a, b) => {
+				const isDisabledA = isDisabledModel(a.model);
+				const isDisabledB = isDisabledModel(b.model);
+				if (isDisabledA !== isDisabledB) {
+					return isDisabledA ? 1 : -1;
+				}
 				const isLimitedA = a.is_limited || a.remaining_fraction <= 0;
 				const isLimitedB = b.is_limited || b.remaining_fraction <= 0;
 				if (isLimitedA !== isLimitedB) {
@@ -65,7 +71,7 @@ function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
 				return nameA.localeCompare(nameB);
 			})
 		: [];
-	const limitedModels = modelList.filter((m) => m.is_limited || m.remaining_fraction <= 0);
+	const limitedModels = modelList.filter((m) => !isDisabledModel(m.model) && (m.is_limited || m.remaining_fraction <= 0));
 
 	const formatResetTime = (dateStr?: string) => {
 		if (!dateStr) return null;
@@ -112,50 +118,80 @@ function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
 						{summary.key_id} ({summary.provider})
 					</CardDescription>
 				</div>
-				<Badge
-					variant="outline"
-					className={
-						isTripped || limitedModels.length > 0
-							? "border-rose-500/20 bg-rose-500/10 text-rose-600"
-							: "border-emerald-500/20 bg-emerald-500/10 text-emerald-600"
-					}
-				>
-					{isTripped
-						? "Key Rate Limited"
-						: limitedModels.length > 0
-							? `${limitedModels.length} Model${limitedModels.length > 1 ? "s" : ""} Limited`
-							: "Healthy"}
-				</Badge>
+				<div className="flex flex-col items-end gap-1">
+					<Badge
+						variant="outline"
+						className={
+							isTripped || limitedModels.length > 0
+								? "border-rose-500/20 bg-rose-500/10 text-rose-600"
+								: "border-emerald-500/20 bg-emerald-500/10 text-emerald-600"
+						}
+					>
+						{isTripped
+							? "Key Rate Limited"
+							: limitedModels.length > 0
+								? `${limitedModels.length} Model${limitedModels.length > 1 ? "s" : ""} Limited`
+								: "Healthy"}
+					</Badge>
+					{validationRequired && (
+						<Badge variant="outline" className="border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400">
+							validation required
+						</Badge>
+					)}
+				</div>
 			</CardHeader>
 			<CardContent className="flex flex-col gap-4">
-				{/* Quota overview buckets */}
-				<div className="bg-muted/30 flex flex-col gap-3 rounded-md border p-4">
-					<div className="flex flex-col gap-1">
-						<div className="flex items-center justify-between">
-							<div className="flex items-center gap-1.5">
-								<span className="text-sm font-medium">{weeklyBucket?.display_name || "Weekly Limit"}</span>
-								{weeklyResetFormatted && <span className="text-muted-foreground text-[11px]">(Resets at {weeklyResetFormatted})</span>}
-							</div>
-							<span className="text-muted-foreground font-mono text-xs">{(weeklyFraction * 100).toFixed(1)}% Remaining</span>
-						</div>
-						<Progress value={weeklyFraction * 100} className="h-2" />
-					</div>
-
-					<div className="flex flex-col gap-1 pt-1">
-						<div className="flex items-center justify-between">
-							<div className="flex items-center gap-1.5">
-								<span className="text-sm font-medium">{fiveHourBucket?.display_name || "5-Hour Sliding Window"}</span>
-								{fiveHourResetFormatted && (
-									<span className="text-muted-foreground text-[11px]">(Resets at {fiveHourResetFormatted})</span>
+				{/* Quota overview buckets (grouped so multiple weekly / 5h buckets all render) */}
+				{quotaGroups.length > 0 && (
+					<div className="bg-muted/30 flex flex-col gap-4 rounded-md border p-4">
+						{quotaGroups.map((group, groupIdx) => (
+							<div
+								key={group.display_name || `group-${groupIdx}`}
+								className={`flex flex-col gap-2.5 ${groupIdx > 0 ? "border-border/60 border-t pt-3" : ""}`}
+							>
+								{(group.display_name || group.description) && (
+									<div className="flex flex-col gap-0.5">
+										{group.display_name && (
+											<span className="text-foreground text-xs font-semibold tracking-wide uppercase">
+												{group.display_name}
+											</span>
+										)}
+										{group.description && <span className="text-muted-foreground text-[11px]">{group.description}</span>}
+									</div>
 								)}
+								{group.buckets.map((bucket) => {
+									const fraction = bucket.remaining_fraction ?? 1.0;
+									const isFiveHour = bucket.window === "5h" || bucket.bucket_id?.includes("5h");
+									const resetFormatted = formatResetTime(bucket.reset_time);
+									return (
+										<div key={bucket.bucket_id || `${group.display_name}-${bucket.window}`} className="flex flex-col gap-1">
+											<div className="flex items-center justify-between gap-2">
+												<div className="flex flex-wrap items-center gap-1.5">
+													<span className="text-sm font-medium">
+														{bucket.display_name || (isFiveHour ? "5-Hour Sliding Window" : "Weekly Limit")}
+													</span>
+													{resetFormatted && (
+														<span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>
+													)}
+												</div>
+												<span
+													className={`shrink-0 font-mono text-xs ${
+														isFiveHour
+															? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}`
+															: "text-muted-foreground"
+													}`}
+												>
+													{(fraction * 100).toFixed(1)}% Remaining
+												</span>
+											</div>
+											<Progress value={fraction * 100} className="h-2" />
+										</div>
+									);
+								})}
 							</div>
-							<span className={`font-mono text-xs font-semibold ${fiveHourFraction < 0.2 ? "text-rose-600" : "text-amber-600"}`}>
-								{(fiveHourFraction * 100).toFixed(1)}% Remaining
-							</span>
-						</div>
-						<Progress value={fiveHourFraction * 100} className="h-2" />
+						))}
 					</div>
-				</div>
+				)}
 
 				{/* Affected Models / Model Quotas Section */}
 				{modelList.length > 0 && (
@@ -170,8 +206,9 @@ function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
 								const modelDisplayName = modelInfo.display_name?.trim() || modelInfo.model?.trim() || "";
 								if (!modelDisplayName) return null;
 
+								const isDisabled = isDisabledModel(modelInfo.model);
 								const modelFraction = modelInfo.remaining_fraction ?? 1.0;
-								const isModelLimited = modelInfo.is_limited || modelFraction <= 0;
+								const isModelLimited = !isDisabled && (modelInfo.is_limited || modelFraction <= 0);
 
 								return (
 									<div
@@ -186,17 +223,28 @@ function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
 										</div>
 
 										<div className="flex shrink-0 items-center gap-2">
-											<span
-												className={`font-mono text-[11px] font-semibold ${
-													isModelLimited ? "text-rose-600" : modelFraction < 0.3 ? "text-amber-600" : "text-emerald-600"
-												}`}
-											>
-												{(modelFraction * 100).toFixed(0)}%
-											</span>
-											{isModelLimited && (
-												<Badge variant="outline" className="border-rose-500/20 bg-rose-500/10 px-1 py-0 text-[10px] text-rose-600">
-													Limited
+											{isDisabled ? (
+												<Badge
+													variant="outline"
+													className="border-red-500/30 bg-red-500/10 px-1.5 py-0 text-[10px] text-red-600 dark:text-red-400"
+												>
+													Disabled
 												</Badge>
+											) : (
+												<>
+													<span
+														className={`font-mono text-[11px] font-semibold ${
+															isModelLimited ? "text-rose-600" : modelFraction < 0.3 ? "text-amber-600" : "text-emerald-600"
+														}`}
+													>
+														{(modelFraction * 100).toFixed(0)}%
+													</span>
+													{isModelLimited && (
+														<Badge variant="outline" className="border-rose-500/20 bg-rose-500/10 px-1 py-0 text-[10px] text-rose-600">
+															Limited
+														</Badge>
+													)}
+												</>
 											)}
 										</div>
 									</div>
@@ -206,12 +254,22 @@ function KeyQuotaCard({ summary, keyName }: KeyQuotaCardProps) {
 					</div>
 				)}
 
-				<div className="flex items-center justify-between pt-1">
-					<div className="text-muted-foreground flex items-center gap-1.5 text-xs">
-						<Clock className="h-3.5 w-3.5" />
-						<span>{fiveHourResetFormatted ? `5h Window Resets at ${fiveHourResetFormatted}` : "Sliding 5h auto-refreshes"}</span>
+				{(fiveHourBucket || weeklyBucket) && (
+					<div className="flex items-center justify-between pt-1">
+						<div className="text-muted-foreground flex items-center gap-1.5 text-xs">
+							<Clock className="h-3.5 w-3.5" />
+							<span>
+								{fiveHourBucket
+									? fiveHourResetFormatted
+										? `5h Window Resets at ${fiveHourResetFormatted}`
+										: "Sliding 5h auto-refreshes"
+									: weeklyResetFormatted
+										? `Weekly Window Resets at ${weeklyResetFormatted}`
+										: "Weekly quota auto-refreshes"}
+							</span>
+						</div>
 					</div>
-				</div>
+				)}
 			</CardContent>
 		</Card>
 	);
@@ -431,7 +489,7 @@ export default function CircuitBreakerView() {
 												<TableCell>
 													<div className="flex flex-wrap items-center gap-1">
 														<Badge variant="outline" className={`text-[11px] ${getTripReasonBadgeClass(entry.trip_reason)}`}>
-															{formatTripReasonLabel(entry.trip_reason)}
+															{formatTripReasonLabel(entry.trip_reason, entry.status_code)}
 														</Badge>
 														{(entry.reasons ?? [])
 															.filter((r) => r !== entry.trip_reason)
@@ -475,6 +533,13 @@ export default function CircuitBreakerView() {
 							key={`${summary.provider}::${summary.key_id}`}
 							summary={summary}
 							keyName={keyNameLookup.get(`${summary.provider}::${summary.key_id}`)}
+							validationRequired={hasValidationRequiredForKey(
+								summary.provider,
+								summary.key_id,
+								trippedEntries,
+								probeErrors,
+								summary.description,
+							)}
 						/>
 					))
 				) : (

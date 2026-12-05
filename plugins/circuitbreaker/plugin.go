@@ -3,6 +3,7 @@ package circuitbreaker
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -231,6 +232,14 @@ func (p *Plugin) SyncQuota(ctx *schemas.BifrostContext, prov schemas.Provider, k
 
 	summary, bifrostErr := quotaProvider.GetKeyQuotaSummary(ctx, key)
 	if bifrostErr != nil {
+		statusCode := 0
+		if bifrostErr.StatusCode != nil {
+			statusCode = *bifrostErr.StatusCode
+		}
+		if bifrost.ClassifyFailure(bifrostErr) == schemas.FailureClassCredential || statusCode == 401 || statusCode == 403 {
+			now := time.Now()
+			p.store.TripWithReason(key.ID, prov.GetProviderKey(), "*", TripReasonAuthError, now.Add(p.config.DefaultCooldown.D()), bifrostErr.GetErrorString(), statusCode)
+		}
 		return nil, fmt.Errorf("failed to fetch quota summary from provider: %s", bifrostErr.GetErrorString())
 	}
 	if summary == nil {
@@ -242,6 +251,14 @@ func (p *Plugin) SyncQuota(ctx *schemas.BifrostContext, prov schemas.Provider, k
 
 	now := time.Now()
 	defaultReset := now.Add(p.config.DefaultCooldown.D())
+
+	if strings.Contains(summary.Description, "VALIDATION_REQUIRED") {
+		p.store.TripWithReason(key.ID, providerKey, "*", TripReasonAuthError, defaultReset, summary.Description, 403)
+	}
+
+	if strings.Contains(summary.Description, "VALIDATION_REQUIRED") {
+		p.store.TripWithReason(key.ID, providerKey, "*", TripReasonAuthError, defaultReset, summary.Description, 403)
+	}
 
 	if len(summary.Models) > 0 {
 		p.store.ResetReason(key.ID, providerKey, "*", TripReasonQuotaExhausted)

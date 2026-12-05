@@ -136,7 +136,9 @@ func FetchRawAvailableModelsFromAPI(
 	}
 
 	if resp.StatusCode() != fasthttp.StatusOK {
-		return nil, fmt.Errorf("fetchAvailableModels returned status %d: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, &antigravityAPIError{
+			bifrostErr: parseAntigravityError(resp, "", schemas.UnknownRequest),
+		}
 	}
 
 	var fetchResp AntigravityFetchModelsResponse
@@ -196,7 +198,9 @@ func RetrieveUserQuotaSummaryFromAPI(
 	}
 
 	if resp.StatusCode() != fasthttp.StatusOK {
-		return nil, fmt.Errorf("retrieveUserQuotaSummary returned status %d: %s", resp.StatusCode(), string(resp.Body()))
+		return nil, &antigravityAPIError{
+			bifrostErr: parseAntigravityError(resp, "", schemas.UnknownRequest),
+		}
 	}
 
 	var quotaResp AntigravityUserQuotaSummaryResponse

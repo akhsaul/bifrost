@@ -1,10 +1,10 @@
 import type { KeyQuotaSummary } from "@/lib/store";
-import type { TrippedKeyEntry, TripReason } from "@/lib/store/apis/circuitBreakerApi";
+import type { QuotaRefreshError, TrippedKeyEntry, TripReason } from "@/lib/store/apis/circuitBreakerApi";
 
-export function formatTripReasonLabel(reason: TripReason | string): string {
+export function formatTripReasonLabel(reason: TripReason | string, statusCode?: number): string {
 	switch (reason) {
 		case "auth_error":
-			return "Auth Error (401)";
+			return statusCode && statusCode > 0 ? `Auth Error (${statusCode})` : "Auth Error (401)";
 		case "passive_429":
 			return "Rate Limited (429)";
 		case "quota_exhausted":
@@ -12,6 +12,42 @@ export function formatTripReasonLabel(reason: TripReason | string): string {
 		default:
 			return reason || "Tripped";
 	}
+}
+
+export function isDisabledModel(modelId?: string): boolean {
+	return Boolean(modelId && modelId.trim().endsWith("-disabled"));
+}
+
+export function extractQuotaBuckets(summary: KeyQuotaSummary) {
+	const allBuckets = summary.groups?.flatMap((g) => g.buckets ?? []) ?? [];
+	const weeklyBucket = allBuckets.find((b) => b.window === "weekly" || b.bucket_id?.includes("weekly"));
+	const fiveHourBucket = allBuckets.find((b) => b.window === "5h" || b.bucket_id?.includes("5h"));
+	return { weeklyBucket, fiveHourBucket };
+}
+
+export function extractQuotaGroups(summary: KeyQuotaSummary) {
+	return (summary.groups ?? [])
+		.map((group) => ({
+			...group,
+			buckets: (group.buckets ?? []).filter(Boolean),
+		}))
+		.filter((group) => group.buckets.length > 0);
+}
+
+export function hasValidationRequiredForKey(
+	provider: string,
+	keyId: string,
+	trippedEntries: TrippedKeyEntry[],
+	probeErrors: QuotaRefreshError[],
+	summaryDescription?: string,
+): boolean {
+	return (
+		Boolean(summaryDescription?.includes("VALIDATION_REQUIRED")) ||
+		trippedEntries.some(
+			(t) => t.provider === provider && t.key_id === keyId && Boolean(t.reason?.includes("VALIDATION_REQUIRED")),
+		) ||
+		probeErrors.some((e) => e.provider === provider && e.key_id === keyId && Boolean(e.error?.includes("VALIDATION_REQUIRED")))
+	);
 }
 
 export function getTripReasonBadgeClass(reason: TripReason | string): string {

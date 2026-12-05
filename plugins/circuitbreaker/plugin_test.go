@@ -213,6 +213,7 @@ func TestCircuitBreaker_CustomPatternAndManualReset(t *testing.T) {
 type mockQuotaProvider struct {
 	schemas.Provider
 	keySummary  *schemas.KeyQuotaSummary
+	summaryErr  *schemas.BifrostError
 	modelsQuota map[string]schemas.ModelQuotaInfo
 }
 
@@ -221,7 +222,7 @@ func (m *mockQuotaProvider) GetProviderKey() schemas.ModelProvider {
 }
 
 func (m *mockQuotaProvider) GetKeyQuotaSummary(_ *schemas.BifrostContext, key schemas.Key) (*schemas.KeyQuotaSummary, *schemas.BifrostError) {
-	return m.keySummary, nil
+	return m.keySummary, m.summaryErr
 }
 
 func (m *mockQuotaProvider) GetModelsQuota(_ *schemas.BifrostContext, key schemas.Key) (map[string]schemas.ModelQuotaInfo, *schemas.BifrostError) {
@@ -410,4 +411,60 @@ func TestCircuitBreaker_AttemptTrailDualCauseAndAuthError(t *testing.T) {
 	// 4. Cleanup preserves store across plugin reloads.
 	require.NoError(t, plugin.Cleanup())
 	assert.True(t, plugin.GetStore().IsTripped("key-dual", schemas.Antigravity, "gemini-3-flash", time.Now()))
+}
+
+func TestCircuitBreaker_SyncQuota_TripsOn403ValidationRequired(t *testing.T) {
+	plugin, err := New(Config{DefaultCooldown: schemas.Duration(5 * time.Hour)}, nil)
+	require.NoError(t, err)
+
+	status403 := 403
+	errType := "PERMISSION_DENIED"
+	prov := &mockQuotaProvider{
+		summaryErr: &schemas.BifrostError{
+			StatusCode: &status403,
+			Error: &schemas.ErrorField{
+				Type:    &errType,
+				Message: "Verify your account to continue. (VALIDATION_REQUIRED: https://accounts.google.com/v3/signin/continue?plt=test)",
+			},
+		},
+	}
+
+	_, syncErr := plugin.SyncQuota(schemas.NewBifrostContext(context.Background(), schemas.NoDeadline), prov, schemas.Key{ID: "key-validation"})
+	require.Error(t, syncErr)
+	assert.Contains(t, syncErr.Error(), "VALIDATION_REQUIRED")
+
+	tripped, ok := plugin.GetStore().GetStatus("key-validation", schemas.Antigravity, "gemini-3-flash", time.Now())
+	require.True(t, ok, "403 VALIDATION_REQUIRED during quota sync should trip key-wide auth_error")
+	assert.Equal(t, TripReasonAuthError, tripped.TripReason)
+	assert.Equal(t, 403, tripped.StatusCode)
+	assert.Contains(t, tripped.Reason, "VALIDATION_REQUIRED")
+}
+
+func TestCircuitBreaker_SyncQuota_TripsOnSummaryDescriptionValidationRequired(t *testing.T) {
+	plugin, err := New(Config{DefaultCooldown: schemas.Duration(5 * time.Hour)}, nil)
+	require.NoError(t, err)
+
+	prov := &mockQuotaProvider{
+		keySummary: &schemas.KeyQuotaSummary{
+			KeyID:       "key-fallback-validation",
+			Provider:    schemas.Antigravity,
+			Description: "Verify your account to continue. (VALIDATION_REQUIRED: https://accounts.google.com/v3/signin/continue?plt=fallback)",
+			Models: map[string]schemas.ModelQuotaInfo{
+				"gemini-3-flash": {
+					Model:             "gemini-3-flash",
+					RemainingFraction: 1.0,
+				},
+			},
+		},
+	}
+
+	summary, syncErr := plugin.SyncQuota(schemas.NewBifrostContext(context.Background(), schemas.NoDeadline), prov, schemas.Key{ID: "key-fallback-validation"})
+	require.NoError(t, syncErr)
+	require.NotNil(t, summary)
+
+	tripped, ok := plugin.GetStore().GetStatus("key-fallback-validation", schemas.Antigravity, "gemini-3-flash", time.Now())
+	require.True(t, ok, "VALIDATION_REQUIRED in summary.Description should trip key-wide auth_error")
+	assert.Equal(t, TripReasonAuthError, tripped.TripReason)
+	assert.Equal(t, 403, tripped.StatusCode)
+	assert.Contains(t, tripped.Reason, "VALIDATION_REQUIRED")
 }
