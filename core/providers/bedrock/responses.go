@@ -2844,6 +2844,7 @@ func ToBedrockResponsesRequest(ctx *schemas.BifrostContext, bifrostReq *schemas.
 				}
 			}
 		}
+		applyBedrockThinkingBlockBinding(bedrockReq.AdditionalModelRequestFields, anthropic.NativeThinkingBlockBinding(ctx))
 		if bifrostReq.Params.Text != nil {
 			if outputConfig := responsesNativeOutputConfig(ctx, caps, bifrostReq.Model, bifrostReq.Params, bedrockReq.Messages); outputConfig != nil {
 				bedrockReq.OutputConfig = outputConfig
@@ -3105,6 +3106,7 @@ func ToBedrockResponsesRequest(ctx *schemas.BifrostContext, bifrostReq *schemas.
 		// converter branch has contributed its markers.
 		clampBedrockCachePoints(bedrockReq)
 	}
+	applyBedrockDropBlockRetry(ctx, bedrockReq, bifrostReq.Model)
 
 	return bedrockReq, nil
 }

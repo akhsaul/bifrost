@@ -11,6 +11,7 @@ import {
 	LogsHistogramResponse,
 	LogStats,
 	LogStatsResponse,
+	ModelGroupBy,
 	ModelHistogramResponse,
 	ModelRankingsResponse,
 	Pagination,
@@ -147,6 +148,10 @@ function buildFilterParams(filters: LogFilters): Record<string, string | number>
  * Row-cap params shared by the ranking endpoints. `all` wins over `limit`: the
  * backend ignores a limit when all=true so exports are never truncated.
  */
+function buildModelGroupByParams(groupBy?: ModelGroupBy): Record<string, string> {
+	return groupBy === "model" ? { group_by: groupBy } : {};
+}
+
 function buildRankingLimitParams(limit?: number, all?: boolean): Record<string, string | number> {
 	if (all) return { all: "true" };
 	if (limit !== undefined) return { limit };
@@ -282,11 +287,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ModelHistogramResponse,
 			{
 				filters: LogFilters;
+				groupBy?: ModelGroupBy;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, groupBy }) => ({
 				url: "/logs/histogram/models",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...buildModelGroupByParams(groupBy) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -384,11 +390,12 @@ export const logsApi = baseApi.injectEndpoints({
 				filters: LogFilters;
 				limit?: number;
 				all?: boolean;
+				groupBy?: ModelGroupBy;
 			}
 		>({
-			query: ({ filters, limit, all }) => ({
+			query: ({ filters, limit, all, groupBy }) => ({
 				url: "/logs/rankings",
-				params: { ...buildFilterParams(filters), ...buildRankingLimitParams(limit, all) },
+				params: { ...buildFilterParams(filters), ...buildRankingLimitParams(limit, all), ...buildModelGroupByParams(groupBy) },
 			}),
 			providesTags: ["Logs"],
 		}),

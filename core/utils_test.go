@@ -405,6 +405,8 @@ func TestClearCtxForFallback(t *testing.T) {
 		schemas.BifrostContextKeyLoadBalancerAttempt,
 		// A fallback model decides its own structured-output path.
 		schemas.BifrostContextKeyStructuredOutputGrammarRetry,
+		// Tools the previous attempt's provider dropped; the next attempt reports its own.
+		schemas.BifrostContextKeyDroppedUnsupportedTools,
 		// Resolved effort can differ per fallback attempt's model/provider.
 		schemas.BifrostContextKeyResolvedEffort,
 	}

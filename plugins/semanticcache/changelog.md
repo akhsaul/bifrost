@@ -1,2 +1,1 @@
-- feat: a request with `prompt_cache_options.prewarm` gets its own cache key
-- chore: upgraded core to v1.17.0 and framework to v1.14.0
+- chore: upgraded core to v1.18.0 and framework to v1.15.0
