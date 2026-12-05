@@ -13,11 +13,33 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"github.com/bytedance/sonic"
+	"github.com/cespare/xxhash/v2"
 	"github.com/google/uuid"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/valyala/fasthttp"
 )
+
+// maxKiroToolUseIDLen is the longest toolUseId Kiro accepts. Verified live against
+// kiro/claude-haiku-5.5: a 64-char id returns 200, a 65-char id returns 400
+// "Invalid tool use format".
+const maxKiroToolUseIDLen = 64
+
+// normalizeKiroToolUseID makes a tool call id acceptable to Kiro. Ids within the limit
+// are returned untouched (only a length check on the common path). Longer ids, such as
+// Gemini's "<id>_ts_<thoughtSignature>", first lose the signature, and if still too
+// long are replaced by a hash of the id. The mapping is deterministic, so a tool call
+// and its tool result always normalize to the same value.
+func normalizeKiroToolUseID(id string) string {
+	if len(id) <= maxKiroToolUseIDLen {
+		return id
+	}
+	id = providerUtils.StripThoughtSignature(id)
+	if len(id) <= maxKiroToolUseIDLen {
+		return providerUtils.SanitizeAnthropicToolUseID(id)
+	}
+	return fmt.Sprintf("call_%016x", xxhash.Sum64String(id))
+}
 
 // ToKiroChatRequest converts a BifrostChatRequest into Kiro's GenerateAssistantResponse payload.
 // This is a pure transformation function with no network or logging side effects.
@@ -100,7 +122,7 @@ func ToKiroChatRequest(
 		case schemas.ChatMessageRoleTool:
 			toolUseID := ""
 			if msg.ChatToolMessage != nil && msg.ChatToolMessage.ToolCallID != nil {
-				toolUseID = *msg.ChatToolMessage.ToolCallID
+				toolUseID = normalizeKiroToolUseID(*msg.ChatToolMessage.ToolCallID)
 			}
 			if toolUseID == "" {
 				toolUseID = "tool_call"
@@ -121,7 +143,7 @@ func ToKiroChatRequest(
 				for _, tc := range msg.ChatAssistantMessage.ToolCalls {
 					id := ""
 					if tc.ID != nil {
-						id = *tc.ID
+						id = normalizeKiroToolUseID(*tc.ID)
 					}
 					name := ""
 					if tc.Function.Name != nil {

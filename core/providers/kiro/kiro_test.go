@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1084,4 +1085,110 @@ func BenchmarkKiroResponsesStreamConversion(b *testing.B) {
 			finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
 		}
 	})
+}
+
+// kiroToolIDRequest builds a request with one assistant tool call and its tool result.
+func kiroToolIDRequest(callID, resultID string) *schemas.BifrostChatRequest {
+	return &schemas.BifrostChatRequest{
+		Provider: schemas.Kiro,
+		Model:    "claude-haiku-5.5",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Call get_time")}},
+			{
+				Role: schemas.ChatMessageRoleAssistant,
+				ChatAssistantMessage: &schemas.ChatAssistantMessage{ToolCalls: []schemas.ChatAssistantMessageToolCall{{
+					ID:       schemas.Ptr(callID),
+					Function: schemas.ChatAssistantMessageToolCallFunction{Name: schemas.Ptr("get_time"), Arguments: `{"tz":"UTC"}`},
+				}}},
+			},
+			{
+				Role:            schemas.ChatMessageRoleTool,
+				Content:         &schemas.ChatMessageContent{ContentStr: schemas.Ptr("12:00")},
+				ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: schemas.Ptr(resultID)},
+			},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Summarize")}},
+		},
+	}
+}
+
+// kiroToolIDs returns the toolUseId values of the assistant tool use and the tool result.
+func kiroToolIDs(t *testing.T, req *schemas.BifrostChatRequest) (useID, resultID string) {
+	t.Helper()
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	kiroReq, err := ToKiroChatRequest(ctx, req, DefaultProfileARN)
+	require.NoError(t, err)
+	for _, h := range kiroReq.ConversationState.History {
+		if h.AssistantResponseMessage != nil {
+			for _, tu := range h.AssistantResponseMessage.ToolUses {
+				useID = tu.ToolUseID
+			}
+		}
+		if h.UserInputMessage != nil && h.UserInputMessage.UserInputMessageContext != nil {
+			for _, tr := range h.UserInputMessage.UserInputMessageContext.ToolResults {
+				resultID = tr.ToolUseID
+			}
+		}
+	}
+	// The last user message is popped from history into the current message.
+	if msgCtx := kiroReq.ConversationState.CurrentMessage.UserInputMessage.UserInputMessageContext; msgCtx != nil {
+		for _, tr := range msgCtx.ToolResults {
+			resultID = tr.ToolUseID
+		}
+	}
+	return useID, resultID
+}
+
+func TestToKiroChatRequestToolUseIDNormalization(t *testing.T) {
+	longSig := strings.Repeat("A", 2048)
+	safe := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+	t.Run("gemini signature id is shortened and pairs", func(t *testing.T) {
+		id := "call_1_ts_" + longSig
+		useID, resultID := kiroToolIDs(t, kiroToolIDRequest(id, id))
+		assert.Equal(t, "call_1", useID)
+		assert.Equal(t, useID, resultID)
+	})
+	t.Run("long id without signature is hashed within limit", func(t *testing.T) {
+		id := strings.Repeat("x", 200)
+		useID, resultID := kiroToolIDs(t, kiroToolIDRequest(id, id))
+		assert.LessOrEqual(t, len(useID), maxKiroToolUseIDLen)
+		assert.Regexp(t, safe, useID)
+		assert.Equal(t, useID, resultID)
+	})
+	t.Run("short and 64-char ids pass through", func(t *testing.T) {
+		exact := "call_1_ts_" + strings.Repeat("A", maxKiroToolUseIDLen-10)
+		for _, id := range []string{"call_1", exact} {
+			useID, resultID := kiroToolIDs(t, kiroToolIDRequest(id, id))
+			assert.Equal(t, id, useID)
+			assert.Equal(t, id, resultID)
+		}
+	})
+	t.Run("distinct long ids with different bases do not collide", func(t *testing.T) {
+		a, _ := kiroToolIDs(t, kiroToolIDRequest("call_1_ts_"+longSig, "call_1_ts_"+longSig))
+		b, _ := kiroToolIDs(t, kiroToolIDRequest("call_2_ts_"+longSig, "call_2_ts_"+longSig))
+		assert.NotEqual(t, a, b)
+	})
+	t.Run("input request is not mutated", func(t *testing.T) {
+		id := "call_1_ts_" + longSig
+		req := kiroToolIDRequest(id, id)
+		kiroToolIDs(t, req)
+		assert.Equal(t, id, *req.Input[1].ChatAssistantMessage.ToolCalls[0].ID)
+		assert.Equal(t, id, *req.Input[2].ChatToolMessage.ToolCallID)
+	})
+}
+
+func BenchmarkToKiroChatRequestToolIDs(b *testing.B) {
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	long := "call_1_ts_" + strings.Repeat("A", 2048)
+	for name, id := range map[string]string{"short": "call_1", "gemini_signature": long} {
+		req := kiroToolIDRequest(id, id)
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := ToKiroChatRequest(ctx, req, DefaultProfileARN); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
