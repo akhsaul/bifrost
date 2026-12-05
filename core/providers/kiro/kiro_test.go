@@ -878,6 +878,164 @@ func TestResponsesStreamErrorPaths(t *testing.T) {
 	})
 }
 
+func TestToKiroChatRequestReasoningSignatures(t *testing.T) {
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+
+	t.Run("drops unsigned cross-provider reasoning for Claude models while preserving tool calls", func(t *testing.T) {
+		req := &schemas.BifrostChatRequest{
+			Provider: schemas.Kiro,
+			Model:    "claude-haiku-5.5",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Check file")}},
+				{
+					Role:    schemas.ChatMessageRoleAssistant,
+					Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("")},
+					ChatAssistantMessage: &schemas.ChatAssistantMessage{
+						Reasoning: schemas.Ptr("Gemini thought without Claude signature"),
+						ReasoningDetails: []schemas.ChatReasoningDetails{
+							{Index: 0, Type: schemas.BifrostReasoningDetailsTypeEncrypted, Data: schemas.Ptr("gemini-encrypted-blob")},
+							{Index: 1, Type: schemas.BifrostReasoningDetailsTypeText, Text: schemas.Ptr("Gemini thought without Claude signature")},
+						},
+						ToolCalls: []schemas.ChatAssistantMessageToolCall{
+							{
+								ID:   schemas.Ptr("call_1"),
+								Type: schemas.Ptr("function"),
+								Function: schemas.ChatAssistantMessageToolCallFunction{
+									Name:      schemas.Ptr("read_file"),
+									Arguments: `{"Path":"a.go"}`,
+								},
+							},
+						},
+					},
+				},
+				{
+					Role:            schemas.ChatMessageRoleTool,
+					Content:         &schemas.ChatMessageContent{ContentStr: schemas.Ptr("ok")},
+					ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: schemas.Ptr("call_1")},
+				},
+			},
+		}
+
+		kiroReq, err := ToKiroChatRequest(ctx, req, DefaultProfileARN)
+		require.NoError(t, err)
+		require.Len(t, kiroReq.ConversationState.History, 4) // 2 synthetic + user + assistant
+		assistantMsg := kiroReq.ConversationState.History[3].AssistantResponseMessage
+		require.NotNil(t, assistantMsg)
+		assert.Nil(t, assistantMsg.ReasoningContent, "unsigned reasoning must be stripped for Claude")
+		require.Len(t, assistantMsg.ToolUses, 1)
+		assert.Equal(t, "read_file", assistantMsg.ToolUses[0].Name)
+	})
+
+	t.Run("preserves reasoning and signature when valid signature is present", func(t *testing.T) {
+		req := &schemas.BifrostChatRequest{
+			Provider: schemas.Kiro,
+			Model:    "claude-haiku-5.5",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hi")}},
+				{
+					Role:    schemas.ChatMessageRoleAssistant,
+					Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hello")},
+					ChatAssistantMessage: &schemas.ChatAssistantMessage{
+						Reasoning: schemas.Ptr("Step 1"),
+						ReasoningDetails: []schemas.ChatReasoningDetails{
+							{Index: 0, Type: schemas.BifrostReasoningDetailsTypeText, Text: schemas.Ptr("Step 1")},
+							{Index: 1, Type: schemas.BifrostReasoningDetailsTypeText, Signature: schemas.Ptr("claude-sig-123")},
+						},
+					},
+				},
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Next")}},
+			},
+		}
+
+		kiroReq, err := ToKiroChatRequest(ctx, req, DefaultProfileARN)
+		require.NoError(t, err)
+		require.Len(t, kiroReq.ConversationState.History, 4)
+		assistantMsg := kiroReq.ConversationState.History[3].AssistantResponseMessage
+		require.NotNil(t, assistantMsg)
+		require.NotNil(t, assistantMsg.ReasoningContent)
+		require.NotNil(t, assistantMsg.ReasoningContent.ReasoningText)
+		assert.Equal(t, "Step 1", assistantMsg.ReasoningContent.ReasoningText.Text)
+		assert.Equal(t, "claude-sig-123", assistantMsg.ReasoningContent.ReasoningText.Signature)
+	})
+
+	t.Run("preserves unsigned reasoning for non-Claude models", func(t *testing.T) {
+		req := &schemas.BifrostChatRequest{
+			Provider: schemas.Kiro,
+			Model:    "deepseek-r1",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hi")}},
+				{
+					Role:    schemas.ChatMessageRoleAssistant,
+					Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hello")},
+					ChatAssistantMessage: &schemas.ChatAssistantMessage{
+						Reasoning: schemas.Ptr("Unsigned thought"),
+					},
+				},
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Next")}},
+			},
+		}
+
+		kiroReq, err := ToKiroChatRequest(ctx, req, DefaultProfileARN)
+		require.NoError(t, err)
+		assistantMsg := kiroReq.ConversationState.History[3].AssistantResponseMessage
+		require.NotNil(t, assistantMsg)
+		require.NotNil(t, assistantMsg.ReasoningContent)
+		require.NotNil(t, assistantMsg.ReasoningContent.ReasoningText)
+		assert.Equal(t, "Unsigned thought", assistantMsg.ReasoningContent.ReasoningText.Text)
+		assert.Empty(t, assistantMsg.ReasoningContent.ReasoningText.Signature)
+	})
+}
+
+func TestChatCompletionStreamReasoningSignature(t *testing.T) {
+	provider, _, key := newMockKiroStreamProvider(t, false, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		_, _ = w.Write(encodeEventStreamFrame(t, "event", "reasoningContentEvent", map[string]any{
+			"text": "Analyzing...",
+		}))
+		_, _ = w.Write(encodeEventStreamFrame(t, "event", "reasoningContentEvent", map[string]any{
+			"signature": "sig-abc-123",
+		}))
+		_, _ = w.Write(encodeEventStreamFrame(t, "event", "assistantResponseEvent", map[string]any{
+			"content": "Done.",
+		}))
+		_, _ = w.Write(encodeEventStreamFrame(t, "event", "metadataEvent", map[string]any{
+			"stopReason": "END_TURN",
+		}))
+	})
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	stream, bErr := provider.ChatCompletionStream(ctx, func(ctx *schemas.BifrostContext, resp *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		return resp, err
+	}, nil, key, &schemas.BifrostChatRequest{
+		Provider: schemas.Kiro,
+		Model:    "claude-haiku-5.5",
+		Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Hi")}}},
+	})
+	require.Nil(t, bErr)
+
+	var gotReasoning string
+	var gotSignature string
+	for ch := range stream {
+		require.Nil(t, ch.BifrostError)
+		if ch.BifrostChatResponse != nil && len(ch.BifrostChatResponse.Choices) > 0 && ch.BifrostChatResponse.Choices[0].ChatStreamResponseChoice != nil {
+			delta := ch.BifrostChatResponse.Choices[0].ChatStreamResponseChoice.Delta
+			if delta != nil {
+				if delta.Reasoning != nil {
+					gotReasoning += *delta.Reasoning
+				}
+				for _, rd := range delta.ReasoningDetails {
+					if rd.Signature != nil {
+						gotSignature += *rd.Signature
+					}
+				}
+			}
+		}
+	}
+
+	assert.Equal(t, "Analyzing...", gotReasoning)
+	assert.Equal(t, "sig-abc-123", gotSignature)
+}
+
 func indexOfEventType(types []schemas.ResponsesStreamResponseType, target schemas.ResponsesStreamResponseType) int {
 	for i, typ := range types {
 		if typ == target {

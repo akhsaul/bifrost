@@ -796,17 +796,7 @@ func configureNetHTTPDialer(
 				return nil, blockErr
 			}
 		}
-		ordered := make([]net.IP, 0, len(ips))
-		for _, ip := range ips {
-			if ip.To4() != nil {
-				ordered = append(ordered, ip)
-			}
-		}
-		for _, ip := range ips {
-			if ip.To4() == nil {
-				ordered = append(ordered, ip)
-			}
-		}
+		ordered := network.OrderIPsPreferIPv4(ips)
 		var lastErr error
 		for _, ip := range ordered {
 			conn, dialErr := dial(ctx, netw, net.JoinHostPort(ip.String(), port))
@@ -903,15 +893,27 @@ func configureDialer(
 			if resolveErr != nil {
 				return nil, resolveErr
 			}
-			dialer := &net.Dialer{
-				Timeout:         client.ReadTimeout,
-				KeepAliveConfig: keepAliveCfg,
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no usable address resolved for %s", host)
 			}
-			var lastErr error
 			for _, ip := range ips {
 				if blockErr := checkDialIP(ip, allowPrivateNetwork); blockErr != nil {
 					return nil, blockErr
 				}
+			}
+			// Try IPv4 before IPv6 because dialing IP literals bypasses net.Dialer's
+			// dual-stack racing (matching configureNetHTTPDialer).
+			ordered := network.OrderIPsPreferIPv4(ips)
+			dialTimeout := client.ReadTimeout
+			if dialTimeout <= 0 {
+				dialTimeout = 30 * time.Second
+			}
+			dialer := &net.Dialer{
+				Timeout:         dialTimeout,
+				KeepAliveConfig: keepAliveCfg,
+			}
+			var lastErr error
+			for _, ip := range ordered {
 				conn, err = dial(dialer, "tcp", net.JoinHostPort(ip.String(), port))
 				if err == nil {
 					break

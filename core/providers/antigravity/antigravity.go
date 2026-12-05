@@ -168,32 +168,35 @@ func (provider *AntigravityProvider) GetKeyQuotaSummary(
 			summaryResp, err = RetrieveUserQuotaSummaryFromAPI(ctx, provider.client, accessToken, projectID, provider.networkConfig.BaseURL, provider.networkConfig.ExtraHeaders, provider.logger)
 		}
 	}
+	var groups []schemas.QuotaGroup
+	var description string
 	if err != nil {
-		return nil, providerUtils.NewBifrostOperationError(schemas.ErrProviderDoRequest, err)
-	}
-
-	groups := make([]schemas.QuotaGroup, 0, len(summaryResp.Groups))
-	for _, g := range summaryResp.Groups {
-		buckets := make([]schemas.QuotaBucket, 0, len(g.Buckets))
-		for _, b := range g.Buckets {
-			var resetTime time.Time
-			if b.ResetTime != "" {
-				resetTime, _ = time.Parse(time.RFC3339, b.ResetTime)
+		provider.logger.Warn("antigravity: retrieveUserQuotaSummary failed, falling back to fetchAvailableModels: %v", err)
+	} else {
+		groups = make([]schemas.QuotaGroup, 0, len(summaryResp.Groups))
+		for _, g := range summaryResp.Groups {
+			buckets := make([]schemas.QuotaBucket, 0, len(g.Buckets))
+			for _, b := range g.Buckets {
+				var resetTime time.Time
+				if b.ResetTime != "" {
+					resetTime, _ = time.Parse(time.RFC3339, b.ResetTime)
+				}
+				buckets = append(buckets, schemas.QuotaBucket{
+					BucketID:          b.BucketID,
+					DisplayName:       b.DisplayName,
+					Window:            b.Window,
+					ResetTime:         resetTime,
+					Description:       b.Description,
+					RemainingFraction: b.RemainingFraction,
+				})
 			}
-			buckets = append(buckets, schemas.QuotaBucket{
-				BucketID:          b.BucketID,
-				DisplayName:       b.DisplayName,
-				Window:            b.Window,
-				ResetTime:         resetTime,
-				Description:       b.Description,
-				RemainingFraction: b.RemainingFraction,
+			groups = append(groups, schemas.QuotaGroup{
+				DisplayName: g.DisplayName,
+				Description: g.Description,
+				Buckets:     buckets,
 			})
 		}
-		groups = append(groups, schemas.QuotaGroup{
-			DisplayName: g.DisplayName,
-			Description: g.Description,
-			Buckets:     buckets,
-		})
+		description = summaryResp.Description
 	}
 
 	summary := &schemas.KeyQuotaSummary{
@@ -201,11 +204,15 @@ func (provider *AntigravityProvider) GetKeyQuotaSummary(
 		Provider:    provider.GetProviderKey(),
 		Groups:      groups,
 		FetchedAt:   time.Now(),
-		Description: summaryResp.Description,
+		Description: description,
 	}
 
 	// Also populate per-model quota info
-	if modelsQuota, mErr := provider.GetModelsQuota(ctx, key); mErr == nil && len(modelsQuota) > 0 {
+	modelsQuota, mErr := provider.GetModelsQuota(ctx, key)
+	if err != nil && mErr != nil {
+		return nil, providerUtils.NewBifrostOperationError(schemas.ErrProviderDoRequest, err)
+	}
+	if mErr == nil && len(modelsQuota) > 0 {
 		summary.Models = modelsQuota
 	}
 

@@ -808,6 +808,58 @@ func TestAntigravityProvider_QuotaMethods(t *testing.T) {
 	}
 }
 
+func TestGetKeyQuotaSummary_FallbackToModelsQuotaOn400(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case RetrieveUserQuotaSummaryPath:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"bad request"}}`))
+		case FetchModelsPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"models": {
+					"gemini-3.5-flash-low": {
+						"quotaInfo": {
+							"remainingFraction": 0.85,
+							"resetTime": "2026-04-06T00:00:00Z"
+						}
+					}
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockServer.Close()
+
+	provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{BaseURL: mockServer.URL},
+	}, nil)
+	if err != nil {
+		t.Fatalf("failed to create provider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "test-quota-fallback-key",
+		AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+			ProjectID:   schemas.NewSecretVar("my-test-proj"),
+			AccessToken: schemas.NewSecretVar("valid-access-token"),
+		},
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	summary, bErr := provider.GetKeyQuotaSummary(ctx, key)
+	if bErr != nil {
+		t.Fatalf("expected GetKeyQuotaSummary to fall back to GetModelsQuota, got error: %v", bErr.Error.Message)
+	}
+	if summary == nil || len(summary.Models) != 1 {
+		t.Fatalf("expected 1 model in summary.Models, got %v", summary)
+	}
+	if summary.Models["gemini-3.5-flash-low"].RemainingFraction != 0.85 {
+		t.Errorf("expected 0.85, got %f", summary.Models["gemini-3.5-flash-low"].RemainingFraction)
+	}
+}
+
 var serverUA string
 
 func TestGetUserAgent_CLI(t *testing.T) {

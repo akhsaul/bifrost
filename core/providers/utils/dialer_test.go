@@ -754,3 +754,104 @@ func BenchmarkConfigureNetHTTPDialer(b *testing.B) {
 		_ = conn.Close()
 	}
 }
+
+func TestConfigureDialer_IPv4PreferredAndFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ipv4 dialed before ipv6", func(t *testing.T) {
+		var dials []string
+		var gotTimeout time.Duration
+		lookupIP := func(_ context.Context, _, _ string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("2600:1f18::1"), net.ParseIP("52.94.0.10")}, nil
+		}
+		dial := func(d *net.Dialer, _, addr string) (net.Conn, error) {
+			dials = append(dials, addr)
+			gotTimeout = d.Timeout
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		client := &fasthttp.Client{ReadTimeout: 0}
+		configureDialer(client, false, lookupIP, dial)
+
+		conn, err := client.Dial("provider.example:443")
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		_ = conn.Close()
+		if !slices.Equal(dials, []string{"52.94.0.10:443"}) {
+			t.Fatalf("dials = %v, want [52.94.0.10:443]", dials)
+		}
+		if gotTimeout != 30*time.Second {
+			t.Fatalf("dialer.Timeout = %v, want 30s when ReadTimeout is 0", gotTimeout)
+		}
+	})
+
+	t.Run("falls back to ipv6 when ipv4 fails", func(t *testing.T) {
+		var dials []string
+		lookupIP := func(_ context.Context, _, _ string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("2600:1f18::1"), net.ParseIP("52.94.0.10")}, nil
+		}
+		dial := func(_ *net.Dialer, _, addr string) (net.Conn, error) {
+			dials = append(dials, addr)
+			if addr == "52.94.0.10:443" {
+				return nil, errors.New("ipv4 unreachable")
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		client := &fasthttp.Client{ReadTimeout: time.Second}
+		configureDialer(client, false, lookupIP, dial)
+
+		conn, err := client.Dial("provider.example:443")
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		_ = conn.Close()
+		want := []string{"52.94.0.10:443", "[2600:1f18::1]:443"}
+		if !slices.Equal(dials, want) {
+			t.Fatalf("dials = %v, want %v", dials, want)
+		}
+	})
+
+	t.Run("all resolved IPs checked before any dial", func(t *testing.T) {
+		var dials []string
+		lookupIP := func(_ context.Context, _, _ string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("52.94.0.10"), net.ParseIP("10.0.1.5")}, nil
+		}
+		dial := func(_ *net.Dialer, _, addr string) (net.Conn, error) {
+			dials = append(dials, addr)
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		client := &fasthttp.Client{ReadTimeout: time.Second}
+		configureDialer(client, false, lookupIP, dial)
+
+		_, err := client.Dial("provider.example:443")
+		var blocked *DialBlockedError
+		if !errors.As(err, &blocked) || blocked.Reason != DialBlockedPrivate {
+			t.Fatalf("err = %v, want DialBlockedError(private)", err)
+		}
+		if len(dials) != 0 {
+			t.Fatalf("refused IP set must not dial any address, got %v", dials)
+		}
+	})
+}
+
+func BenchmarkConfigureDialer_DualStack(b *testing.B) {
+	ips := []net.IP{net.ParseIP("2600:1f18::1"), net.ParseIP("52.94.0.10")}
+	lookupIP := func(_ context.Context, _, _ string) ([]net.IP, error) {
+		return ips, nil
+	}
+	dial := func(_ *net.Dialer, _, _ string) (net.Conn, error) {
+		return nil, nil
+	}
+	client := &fasthttp.Client{ReadTimeout: time.Second}
+	configureDialer(client, false, lookupIP, dial)
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = client.Dial("provider.example:443")
+	}
+}

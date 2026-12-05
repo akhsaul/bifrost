@@ -141,14 +141,7 @@ func ToKiroChatRequest(
 					})
 				}
 			}
-			var reasoning *KiroReasoningContent
-			if msg.ChatAssistantMessage != nil && msg.ChatAssistantMessage.Reasoning != nil && *msg.ChatAssistantMessage.Reasoning != "" {
-				reasoning = &KiroReasoningContent{
-					ReasoningText: &KiroReasoningText{
-						Text: *msg.ChatAssistantMessage.Reasoning,
-					},
-				}
-			}
+			reasoning := buildKiroReasoningContent(modelID, msg.ChatAssistantMessage)
 			history = append(history, KiroHistoryMessage{
 				AssistantResponseMessage: &KiroAssistantResponseMessage{
 					Content:          content,
@@ -296,6 +289,60 @@ func buildAdditionalModelRequestFields(modelID string, params *schemas.ChatParam
 		return nil
 	}
 	return fields
+}
+
+// buildKiroReasoningContent maps assistant reasoning history to Kiro's ReasoningContent.
+// Claude models require a cryptographic signature on every thinking block; unsigned or
+// cross-provider reasoning (e.g. from Gemini/Antigravity) is omitted so the backend
+// does not reject the request with ValidationException.
+func buildKiroReasoningContent(modelID string, msg *schemas.ChatAssistantMessage) *KiroReasoningContent {
+	if msg == nil {
+		return nil
+	}
+	if len(msg.ReasoningDetails) == 0 && (msg.Reasoning == nil || *msg.Reasoning == "") {
+		return nil
+	}
+
+	isClaude := strings.HasPrefix(strings.ToLower(modelID), "claude-")
+	if len(msg.ReasoningDetails) > 0 {
+		var textBuf strings.Builder
+		var signature string
+		for _, detail := range msg.ReasoningDetails {
+			if detail.Type != schemas.BifrostReasoningDetailsTypeText {
+				continue
+			}
+			if detail.Text != nil && *detail.Text != "" {
+				textBuf.WriteString(*detail.Text)
+			}
+			if detail.Signature != nil && strings.TrimSpace(*detail.Signature) != "" {
+				signature = *detail.Signature
+			}
+		}
+		if signature != "" {
+			text := textBuf.String()
+			if text == "" && msg.Reasoning != nil {
+				text = *msg.Reasoning
+			}
+			return &KiroReasoningContent{
+				ReasoningText: &KiroReasoningText{
+					Text:      text,
+					Signature: signature,
+				},
+			}
+		}
+	}
+
+	if isClaude {
+		return nil
+	}
+	if msg.Reasoning != nil && *msg.Reasoning != "" {
+		return &KiroReasoningContent{
+			ReasoningText: &KiroReasoningText{
+				Text: *msg.Reasoning,
+			},
+		}
+	}
+	return nil
 }
 
 func extractMessageText(msg schemas.ChatMessage) string {
@@ -714,13 +761,25 @@ func (provider *KiroProvider) doChatCompletionStream(
 				if err := sonic.Unmarshal(msg.Payload, &evt); err != nil {
 					continue
 				}
-				if evt.Text == "" {
+				if evt.Text == "" && evt.Signature == "" {
 					continue
 				}
-				reasoning := evt.Text
 				chunkResp := providerUtils.CreateBifrostChatCompletionChunkResponse(streamID, nil, nil, chunkIndex, request.Model, int(startTime.Unix()))
 				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Role = schemas.Ptr(string(schemas.ChatMessageRoleAssistant))
-				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Reasoning = &reasoning
+				detail := schemas.ChatReasoningDetails{
+					Index: 0,
+					Type:  schemas.BifrostReasoningDetailsTypeText,
+				}
+				if evt.Text != "" {
+					reasoning := evt.Text
+					chunkResp.Choices[0].ChatStreamResponseChoice.Delta.Reasoning = &reasoning
+					detail.Text = &reasoning
+				}
+				if evt.Signature != "" {
+					sig := evt.Signature
+					detail.Signature = &sig
+				}
+				chunkResp.Choices[0].ChatStreamResponseChoice.Delta.ReasoningDetails = []schemas.ChatReasoningDetails{detail}
 				if sendBackRawResponse {
 					rawPayloads = append(rawPayloads, formatEventStreamFrame(&msg))
 				}

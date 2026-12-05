@@ -1,7 +1,9 @@
 import { ProxyFilterSidebar } from "@/components/filters/proxyFilterSidebar";
 import { useColumnConfig } from "@/components/table";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { useTablePageSizePreference } from "@/lib/hooks/useTablePageSizePreference";
 import {
@@ -19,7 +21,7 @@ import {
 import type { ProxyBlockAction, ProxyLog, ProxyLogFilters, ProxyLogPagination } from "@/lib/types/proxyControl";
 import { getRangeForPeriod } from "@/lib/utils/timeRange";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import { ShieldCheck } from "lucide-react";
+import { Check, Copy, Info, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ProxyBlockRuleSheet } from "./views/proxyBlockRuleSheet";
@@ -286,38 +288,95 @@ export default function ProxyDashboardPage() {
 	const logs = logsData?.logs ?? [];
 	const totalCount = logsData?.pagination?.total_count ?? statsData?.total_requests ?? logs.length;
 
+	const [copiedEnv, setCopiedEnv] = useState(false);
+
+	const handleCopyEnv = useCallback(async () => {
+		const proxyUrl = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080";
+		const lines = [`export HTTP_PROXY="${proxyUrl}"`, `export HTTPS_PROXY="${proxyUrl}"`];
+		if (caInfo?.ca_cert_path) {
+			lines.push(
+				`export NODE_EXTRA_CA_CERTS="${caInfo.ca_cert_path}"`,
+				`export SSL_CERT_FILE="${caInfo.ca_cert_path}"`,
+				`export REQUESTS_CA_BUNDLE="${caInfo.ca_cert_path}"`,
+			);
+		}
+		try {
+			await navigator.clipboard.writeText(lines.join("\n"));
+			setCopiedEnv(true);
+			toast.success("Proxy environment variables copied to clipboard");
+			setTimeout(() => setCopiedEnv(false), 2000);
+		} catch {
+			toast.error("Failed to copy environment variables");
+		}
+	}, [caInfo?.ca_cert_path]);
+
 	const effectiveDetailLog = openLogId ? ({ ...(selectedLog ?? logs[0]), id: openLogId } as ProxyLog) : selectedLog;
 
 	return (
-		<div className="flex h-full min-h-0 flex-col gap-4 p-4 sm:p-6">
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div>
-					<h1 className="text-lg font-semibold tracking-tight">Proxy Dashboard</h1>
-					<p className="text-muted-foreground text-sm">
-						Monitor and filter isolated Antigravity proxy traffic, fallback chains, cost metrics, and blocklist rules.
-					</p>
-				</div>
-			</div>
-
-			{caInfo?.enabled && (
-				<Alert data-testid="proxy-ca-banner">
-					<ShieldCheck className="h-4 w-4" />
-					<AlertTitle>Forward Proxy MITM CA Ready</AlertTitle>
-					<AlertDescription className="text-xs">
-						HTTPS CONNECT inspection is active{caInfo.ca_cert_path ? ` (CA cert: ${caInfo.ca_cert_path})` : ""}.
-					</AlertDescription>
-				</Alert>
-			)}
-
+		<div className="flex h-full min-h-0 flex-col gap-3 p-4">
 			<Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "logs" | "block-rules")} className="flex min-h-0 flex-1 flex-col gap-3">
-				<TabsList className="w-fit">
-					<TabsTrigger value="logs" data-testid="proxy-tab-logs">
-						Traffic Logs
-					</TabsTrigger>
-					<TabsTrigger value="block-rules" data-testid="proxy-tab-block-rules">
-						Blocklist Rules
-					</TabsTrigger>
-				</TabsList>
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<div className="flex items-center gap-3">
+						<div className="flex items-center gap-1.5">
+							<h1 className="text-base font-semibold tracking-tight">Proxy Dashboard</h1>
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<button
+										type="button"
+										aria-label="About Proxy Dashboard"
+										className="text-muted-foreground hover:text-foreground inline-flex items-center rounded-sm p-0.5 transition-colors"
+									>
+										<Info className="h-3.5 w-3.5" />
+									</button>
+								</TooltipTrigger>
+								<TooltipContent side="bottom" className="max-w-xs text-xs">
+									Monitor and filter isolated Antigravity proxy traffic, fallback chains, cost metrics, and blocklist rules.
+								</TooltipContent>
+							</Tooltip>
+						</div>
+
+						<TabsList className="h-8 w-fit">
+							<TabsTrigger value="logs" data-testid="proxy-tab-logs" className="text-xs">
+								Traffic Logs
+							</TabsTrigger>
+							<TabsTrigger value="block-rules" data-testid="proxy-tab-block-rules" className="text-xs">
+								Blocklist Rules
+							</TabsTrigger>
+						</TabsList>
+					</div>
+
+					{caInfo?.enabled && (
+						<div className="flex items-center gap-1.5">
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<Badge
+										variant="outline"
+										data-testid="proxy-ca-banner"
+										className="text-muted-foreground inline-flex cursor-default items-center gap-1.5 px-2 py-0.5 text-xs font-normal"
+									>
+										<ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+										MITM CA Ready
+									</Badge>
+								</TooltipTrigger>
+								<TooltipContent side="bottom" className="max-w-sm text-xs">
+									Forward Proxy MITM CA Ready — HTTPS CONNECT inspection is active
+									{caInfo.ca_cert_path ? ` (CA cert: ${caInfo.ca_cert_path})` : ""}.
+								</TooltipContent>
+							</Tooltip>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={handleCopyEnv}
+								data-testid="proxy-copy-env-btn"
+								className="h-6 gap-1 px-2 text-xs"
+							>
+								{copiedEnv ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+								Copy Env
+							</Button>
+						</div>
+					)}
+				</div>
 
 				<TabsContent value="logs" className="mt-0 flex min-h-0 flex-1 gap-4">
 					<ProxyFilterSidebar filters={filters} onFiltersChange={handleFiltersChange} />

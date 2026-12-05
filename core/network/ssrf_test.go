@@ -120,10 +120,10 @@ func TestSSRFSafeDialContextDialsValidatedIPDirectly(t *testing.T) {
 	// The connection must go to the IP that passed validation, not through a
 	// second hostname resolution — that closes the DNS-rebinding TOCTOU.
 	resolver := &fakeResolver{ips: []net.IP{net.ParseIP("93.184.216.34"), net.ParseIP("93.184.216.35")}}
-	var dialed string
+	var dialed []string
 	dialErr := errors.New("stop before real network")
 	dial := ssrfSafeDialContext(resolver, func(_ context.Context, _, addr string) (net.Conn, error) {
-		dialed = addr
+		dialed = append(dialed, addr)
 		return nil, dialErr
 	}, nil)
 
@@ -131,8 +131,31 @@ func TestSSRFSafeDialContextDialsValidatedIPDirectly(t *testing.T) {
 	if !errors.Is(err, dialErr) {
 		t.Fatalf("expected sentinel dial error, got %v", err)
 	}
-	if dialed != "93.184.216.34:443" {
-		t.Fatalf("dialed %q, want first validated IP %q", dialed, "93.184.216.34:443")
+	if len(dialed) != 2 || dialed[0] != "93.184.216.34:443" || dialed[1] != "93.184.216.35:443" {
+		t.Fatalf("dialed %v, want validated IPs [93.184.216.34:443 93.184.216.35:443]", dialed)
+	}
+}
+
+func TestSSRFSafeDialContextIPv4PreferredAndFallback(t *testing.T) {
+	resolver := &fakeResolver{ips: []net.IP{net.ParseIP("2606:2800:220:1::1"), net.ParseIP("93.184.216.34")}}
+	var dialed []string
+	dial := ssrfSafeDialContext(resolver, func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr == "93.184.216.34:443" {
+			return nil, errors.New("ipv4 failed")
+		}
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}, nil)
+
+	conn, err := dial(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	_ = conn.Close()
+	if len(dialed) != 2 || dialed[0] != "93.184.216.34:443" || dialed[1] != "[2606:2800:220:1::1]:443" {
+		t.Fatalf("dialed %v, want IPv4 first then IPv6 fallback", dialed)
 	}
 }
 

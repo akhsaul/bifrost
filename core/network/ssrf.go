@@ -202,7 +202,15 @@ func ssrfSafeDialContext(resolver ipLookuper, dial func(ctx context.Context, net
 				return nil, fmt.Errorf("blocked connection to non-public address %s (host %s)", ip, host)
 			}
 		}
-		return dial(ctx, netw, net.JoinHostPort(ips[0].String(), port))
+		var lastErr error
+		for _, ip := range OrderIPsPreferIPv4(ips) {
+			conn, dialErr := dial(ctx, netw, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
 	}
 }
 

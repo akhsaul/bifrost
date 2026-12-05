@@ -84,3 +84,37 @@ func IsPrivateIP(ip net.IP) bool {
 	}
 	return false
 }
+
+// OrderIPsPreferIPv4 returns ips with IPv4 addresses ordered before IPv6 addresses,
+// preserving relative order within each address family. Returns ips unchanged
+// without allocating when reordering is not needed.
+func OrderIPsPreferIPv4(ips []net.IP) []net.IP {
+	if len(ips) <= 1 {
+		return ips
+	}
+	seenV6 := false
+	needsReorder := false
+	for _, ip := range ips {
+		if ip.To4() == nil {
+			seenV6 = true
+		} else if seenV6 {
+			needsReorder = true
+			break
+		}
+	}
+	if !needsReorder {
+		return ips
+	}
+	ordered := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		if ip.To4() != nil {
+			ordered = append(ordered, ip)
+		}
+	}
+	for _, ip := range ips {
+		if ip.To4() == nil {
+			ordered = append(ordered, ip)
+		}
+	}
+	return ordered
+}
