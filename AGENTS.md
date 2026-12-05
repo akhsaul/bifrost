@@ -153,6 +153,9 @@ go.work
 - Go builds: always **`GOCACHE=/tmp/go-build GOTMPDIR=/tmp/go-tmp make build DYNAMIC=1 LOCAL=1`**.
   - `DYNAMIC=1` → dynamically linked binary (without it the build is static).
   - `LOCAL=1` → build against the local `go.work` instead of released module versions.
+  
+if want hit live API on localhost or 127.0.0.1 then use header x-bifrost-setup-token: $SETUP_TOKEN
+ask user for $SETUP_TOKEN
 
 ```bash
 # Development
