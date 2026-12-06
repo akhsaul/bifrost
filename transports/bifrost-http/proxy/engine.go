@@ -354,7 +354,7 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 		Headers:     evalCtx.Headers,
 		QueryParams: evalCtx.QueryParams,
 		ComputeBody: func() map[string]any {
-			return evalCtx.extractBodyMap(e.logger)
+			return evalCtx.extractBodyMap()
 		},
 		ComputeSystemPrompt: func() string {
 			return evalCtx.extractSystemPrompt()
@@ -374,30 +374,7 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 			return ""
 		},
 		ComputeLastUserMessage: func() string {
-			body := evalCtx.extractBodyMap(e.logger)
-			reqMap, _ := body["request"].(map[string]any)
-			contents, _ := reqMap["contents"].([]any)
-			for i := len(contents) - 1; i >= 0; i-- {
-				msg, _ := contents[i].(map[string]any)
-				if role, _ := msg["role"].(string); role != "" && role != "user" {
-					continue
-				}
-				parts, _ := msg["parts"].([]any)
-				var sb strings.Builder
-				for _, p := range parts {
-					part, _ := p.(map[string]any)
-					if txt, _ := part["text"].(string); txt != "" {
-						if sb.Len() > 0 {
-							sb.WriteString("\n")
-						}
-						sb.WriteString(txt)
-					}
-				}
-				if sb.Len() > 0 {
-					return sb.String()
-				}
-			}
-			return ""
+			return evalCtx.extractLastUserMessage()
 		},
 		ComputeComplexity: func() *complexity.ComplexityResult {
 			if e.routingFn == nil {

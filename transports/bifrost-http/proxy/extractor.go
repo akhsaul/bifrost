@@ -4,11 +4,8 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
-	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/tidwall/gjson"
 )
-
-const maxLazyProxyBodyBytes = 1 << 20 // 1 MiB cap for CEL body map unmarshaling
 
 // ExtractAntigravityProxyContext initializes a lazy EvaluationContext from an incoming Antigravity request.
 // Expensive operations (body JSON map unmarshal, system_prompt assembly, agent lookup) execute only
@@ -93,7 +90,43 @@ func (e *EvaluationContext) extractAgent() string {
 	return ""
 }
 
-func (e *EvaluationContext) extractBodyMap(logger schemas.Logger) map[string]any {
+func (e *EvaluationContext) extractLastUserMessage() string {
+	if e == nil || len(e.RawBody) == 0 {
+		return ""
+	}
+	contents := gjson.GetBytes(e.RawBody, "request.contents")
+	if !contents.Exists() || !contents.IsArray() {
+		return ""
+	}
+	arr := contents.Array()
+	for i := len(arr) - 1; i >= 0; i-- {
+		msg := arr[i]
+		role := msg.Get("role")
+		if role.Type == gjson.String && role.Str != "" && role.Str != "user" {
+			continue
+		}
+		parts := msg.Get("parts")
+		if !parts.Exists() || !parts.IsArray() {
+			continue
+		}
+		var sb strings.Builder
+		for _, p := range parts.Array() {
+			txt := p.Get("text")
+			if txt.Type == gjson.String && txt.Str != "" {
+				if sb.Len() > 0 {
+					sb.WriteString("\n")
+				}
+				sb.WriteString(txt.Str)
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
+	return ""
+}
+
+func (e *EvaluationContext) extractBodyMap() map[string]any {
 	if e == nil {
 		return map[string]any{}
 	}
@@ -103,15 +136,10 @@ func (e *EvaluationContext) extractBodyMap(logger schemas.Logger) map[string]any
 	if len(e.RawBody) == 0 {
 		return map[string]any{}
 	}
-	if len(e.RawBody) > maxLazyProxyBodyBytes {
-		if logger != nil {
-			logger.Warn("[ProxyEngine] Request body (%d bytes) exceeds 1 MiB limit; exposing empty body map to CEL", len(e.RawBody))
-		}
-		return map[string]any{}
-	}
 	var bodyMap map[string]any
 	if err := sonic.Unmarshal(e.RawBody, &bodyMap); err != nil || bodyMap == nil {
 		return map[string]any{}
 	}
+	e.Body = bodyMap
 	return bodyMap
 }

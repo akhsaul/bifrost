@@ -207,7 +207,7 @@ func TestProxyEngine_MultiTargetsModelOverriddenNeedsGovernanceAndReload(t *test
 
 func TestProxyEngine_LazyExtractionLargeBodyAndCelFields(t *testing.T) {
 	largeText := strings.Repeat("a", 1<<20+64)
-	largeRaw := []byte(`{"model":"gemini-3.8-flash-low","request":{"contents":[{"role":"user","parts":[{"text":"` + largeText + `"}]}]}}`)
+	largeRaw := []byte(`{"model":"gemini-3.8-flash-low","request":{"systemInstruction":{"parts":[{"text":"Research subagent"}]},"contents":[{"role":"user","parts":[{"text":"` + largeText + `"}]},{"role":"user","parts":[{"text":"hello world"}]}]}}`)
 	smallRaw := []byte(`{"model":"gemini-3.8-flash-low","request":{"systemInstruction":{"parts":[{"text":"Research subagent"}]},"contents":[{"role":"user","parts":[{"text":"hello world"}]}]},"user_agent":"antigravity/1.0"}`)
 
 	proxyRules := []configstoreTables.TableProxyRule{
@@ -235,13 +235,14 @@ func TestProxyEngine_LazyExtractionLargeBodyAndCelFields(t *testing.T) {
 	require.NotNil(t, dec1)
 	assert.Equal(t, "rule-body", dec1.MatchedRuleID)
 
-	// Over 1 MiB body skips full unmarshal -> body is {} -> no match (no panic/OOM)
+	// Over 1 MiB body (e.g. 500K/1M context sessions) is also evaluated without size rejection
 	dec2, err := engine.Evaluate(context.Background(), &EvaluationContext{
 		Model:   "gemini-3.8-flash-low",
 		RawBody: largeRaw,
 	})
 	require.NoError(t, err)
-	assert.Nil(t, dec2)
+	require.NotNil(t, dec2)
+	assert.Equal(t, "rule-body", dec2.MatchedRuleID)
 }
 
 func TestValidateProxyCELExpression(t *testing.T) {
