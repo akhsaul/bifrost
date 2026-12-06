@@ -15,6 +15,7 @@ import {
 	useLazyGetLogsTokenHistogramQuery,
 } from "@/lib/store";
 import { getOverviewCharts } from "@/lib/registries/dashboard";
+import type { DashboardDataSource } from "@/lib/store/apis/logsApi";
 import type { LogFilters } from "@/lib/types/logs";
 import { forwardRef, useCallback, useImperativeHandle, useMemo } from "react";
 import { computeDisplaySeries } from "../../utils/chartUtils";
@@ -35,6 +36,8 @@ const sanitizeSeriesLabels = (values?: string[]): string[] => {
 
 interface OverviewTabViewProps {
 	filters: LogFilters;
+	/** Which table feeds this panel. */
+	source?: DashboardDataSource;
 	active: boolean;
 	startTime: number;
 	endTime: number;
@@ -61,6 +64,7 @@ interface OverviewTabViewProps {
 export const OverviewTabView = forwardRef<OverviewTabViewHandle, OverviewTabViewProps>(function OverviewTabView(
 	{
 		filters,
+		source = "general",
 		active,
 		startTime,
 		endTime,
@@ -85,7 +89,7 @@ export const OverviewTabView = forwardRef<OverviewTabViewHandle, OverviewTabView
 	},
 	ref,
 ) {
-	const fetchArg = useMemo(() => ({ filters }), [filters]);
+	const fetchArg = useMemo(() => ({ filters, source }), [filters, source]);
 	const skipOpts = useMemo(() => ({ skip: !active }), [active]);
 
 	const { data: histogramData, isLoading: loadingHistogram } = useGetLogsHistogramQuery(fetchArg, skipOpts);

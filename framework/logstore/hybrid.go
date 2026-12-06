@@ -3241,8 +3241,8 @@ func (h *HybridLogStore) GetProxyLogStats(ctx context.Context, filters ProxyLogF
 	return h.inner.GetProxyLogStats(ctx, filters)
 }
 
-func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilterData, error) {
-	return h.inner.GetProxyLogFilterData(ctx)
+func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string) (*ProxyLogFilterData, error) {
+	return h.inner.GetProxyLogFilterData(ctx, dimensions)
 }
 
 func (h *HybridLogStore) SearchProxyLogsForBilling(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
@@ -3267,6 +3267,38 @@ func (h *HybridLogStore) GetProxyLogsCostHistogram(ctx context.Context, filters 
 
 func (h *HybridLogStore) GetProxyLogsLatencyHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*LatencyHistogramResult, error) {
 	return h.inner.GetProxyLogsLatencyHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsModelHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ModelHistogramResult, error) {
+	return h.inner.GetProxyLogsModelHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsThroughputHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ThroughputHistogramResult, error) {
+	return h.inner.GetProxyLogsThroughputHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsProviderCostHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ProviderCostHistogramResult, error) {
+	return h.inner.GetProxyLogsProviderCostHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsProviderTokenHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ProviderTokenHistogramResult, error) {
+	return h.inner.GetProxyLogsProviderTokenHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsProviderLatencyHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ProviderLatencyHistogramResult, error) {
+	return h.inner.GetProxyLogsProviderLatencyHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsProviderThroughputHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*ProviderThroughputHistogramResult, error) {
+	return h.inner.GetProxyLogsProviderThroughputHistogram(ctx, filters, bucketSizeSeconds)
+}
+
+func (h *HybridLogStore) GetProxyLogsModelRankings(ctx context.Context, filters ProxyLogFilters, limit *int) (*ModelRankingResult, error) {
+	return h.inner.GetProxyLogsModelRankings(ctx, filters, limit)
+}
+
+func (h *HybridLogStore) GetProxyLogsDimensionRankings(ctx context.Context, filters ProxyLogFilters, dimension RankingDimension, limit *int) (*DimensionRankingResult, error) {
+	return h.inner.GetProxyLogsDimensionRankings(ctx, filters, dimension, limit)
 }
 
 func (h *HybridLogStore) GetProxyLogTrace(ctx context.Context, id string) (*ProxyLogTraceResult, error) {

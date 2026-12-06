@@ -19,9 +19,18 @@ import { ExportPopover } from "./components/exportPopover";
 import { type DimensionRankingsTabViewHandle, DimensionRankingsTabView } from "./components/tabViews/dimensionRankingsTabView";
 import { type MCPTabViewHandle, MCPTabView } from "./components/tabViews/mcpTabView";
 import { type ModelRankingsTabViewHandle, ModelRankingsTabView } from "./components/tabViews/modelRankingsTabView";
+import { DashboardSourceSelector, toDashboardSource } from "./components/dashboardSourceSelector";
+import { type PanelRefs, type PanelSource, PANEL_SOURCES, panelTestId, SourcePanels, usePanelRefs } from "./components/sourcePanels";
 import { type OverviewTabViewHandle, OverviewTabView } from "./components/tabViews/overviewTabView";
 import { type ProviderUsageTabViewHandle, ProviderUsageTabView } from "./components/tabViews/providerUsageTabView";
-import { type DashboardData, type DashboardTab, type ExportTab, DASHBOARD_EXPORT_TABS } from "./utils/exportUtils";
+import {
+	type DashboardData,
+	type DashboardTab,
+	type ExportHandle,
+	type ExportTab,
+	DASHBOARD_EXPORT_TABS,
+	EMPTY_DASHBOARD_DATA,
+} from "./utils/exportUtils";
 
 const toChartType = (value: string): ChartType => (value === "line" ? "line" : "bar");
 
@@ -51,6 +60,7 @@ export default function DashboardPage() {
 			start_time: parseAsInteger.withDefault(defaultTimeRange.startTime),
 			end_time: parseAsInteger.withDefault(defaultTimeRange.endTime),
 			tab: parseAsString.withDefault("overview"),
+			source: parseAsString.withDefault("all"),
 			virtual_key_ids: parseAsSafeArrayOf.withDefault([]),
 			providers: parseAsSafeArrayOf.withDefault([]),
 			models: parseAsSafeArrayOf.withDefault([]),
@@ -232,60 +242,41 @@ export default function DashboardPage() {
 		],
 	);
 
-	// Tab view refs for export data aggregation
-	const overviewRef = useRef<OverviewTabViewHandle>(null);
-	const providerRef = useRef<ProviderUsageTabViewHandle>(null);
+	// Tab view refs for export data aggregation. Every LLM tab can render a general and a
+	// proxy panel at once, so each gets one ref per panel source; MCP has a single ref.
+	const overviewRefs = usePanelRefs<OverviewTabViewHandle>();
+	const providerRefs = usePanelRefs<ProviderUsageTabViewHandle>();
+	const modelRankingsRefs = usePanelRefs<ModelRankingsTabViewHandle>();
+	const teamRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const customerRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const buRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const projectRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const userRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const virtualKeyRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	const appRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
 	const mcpRef = useRef<MCPTabViewHandle>(null);
-	const modelRankingsRef = useRef<ModelRankingsTabViewHandle>(null);
-	const teamRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const customerRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const buRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const projectRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const userRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const virtualKeyRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
-	const appRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
 
-	const allRefs = [
-		overviewRef,
-		providerRef,
-		mcpRef,
-		modelRankingsRef,
-		teamRankingsRef,
-		customerRankingsRef,
-		buRankingsRef,
-		projectRankingsRef,
-		userRankingsRef,
-		virtualKeyRankingsRef,
-		appRankingsRef,
-	];
+	const llmRefsByTab: Record<Exclude<DashboardTab, "mcp">, PanelRefs<ExportHandle>> = {
+		overview: overviewRefs,
+		"provider-usage": providerRefs,
+		rankings: modelRankingsRefs,
+		"team-rankings": teamRankingsRefs,
+		"customer-rankings": customerRankingsRefs,
+		"bu-rankings": buRankingsRefs,
+		"project-rankings": projectRankingsRefs,
+		"user-rankings": userRankingsRefs,
+		"virtual-key-rankings": virtualKeyRankingsRefs,
+		"app-rankings": appRankingsRefs,
+	};
 
-	const getDashboardData = useCallback((): DashboardData => {
+	/** Export data of one panel source, merged across every tab; MCP data comes along for the general set. */
+	const getDashboardData = useCallback((panelSource: PanelSource): DashboardData => {
 		const merged: Partial<DashboardData> = {};
-		for (const r of allRefs) {
-			if (r.current) Object.assign(merged, r.current.getData());
+		for (const refs of Object.values(llmRefsByTab)) {
+			Object.assign(merged, refs[panelSource].current?.getData());
 		}
-		return {
-			histogramData: null,
-			tokenData: null,
-			costData: null,
-			modelData: null,
-			latencyData: null,
-			providerCostData: null,
-			providerTokenData: null,
-			providerLatencyData: null,
-			rankingsData: null,
-			teamRankingsData: null,
-			customerRankingsData: null,
-			buRankingsData: null,
-			projectRankingsData: null,
-			userRankingsData: null,
-			virtualKeyRankingsData: null,
-			appRankingsData: null,
-			mcpHistogramData: null,
-			mcpCostData: null,
-			mcpTopToolsData: null,
-			...merged,
-		};
+		if (panelSource === "general") Object.assign(merged, mcpRef.current?.getData());
+		return { ...EMPTY_DASHBOARD_DATA, ...merged };
 	}, []);
 
 	// Which scope the in-flight export covers; null when not exporting.
@@ -304,22 +295,13 @@ export default function DashboardPage() {
 		setExportScope(scope);
 		await nextFrames();
 
-		const refsByTab: Record<DashboardTab, RefObject<{ loadData: () => Promise<void> } | null>> = {
-			overview: overviewRef,
-			"provider-usage": providerRef,
-			mcp: mcpRef,
-			rankings: modelRankingsRef,
-			"team-rankings": teamRankingsRef,
-			"customer-rankings": customerRankingsRef,
-			"bu-rankings": buRankingsRef,
-			"project-rankings": projectRankingsRef,
-			"user-rankings": userRankingsRef,
-			"virtual-key-rankings": virtualKeyRankingsRef,
-			"app-rankings": appRankingsRef,
-		};
-
-		const refs = scope === "all" ? allRefs : [refsByTab[scope]];
-		await Promise.all(refs.map((r) => r.current?.loadData()));
+		const tabs = scope === "all" ? DASHBOARD_EXPORT_TABS.map((t) => t.value) : [scope];
+		const loaders = tabs.flatMap((tab) =>
+			tab === "mcp"
+				? [mcpRef.current?.loadData()]
+				: PANEL_SOURCES.map((panelSource) => llmRefsByTab[tab][panelSource].current?.loadData()),
+		);
+		await Promise.all(loaders);
 
 		// Let the loaded snapshots commit before the caller reads getData() or
 		// captures the DOM.
@@ -509,6 +491,7 @@ export default function DashboardPage() {
 	}, []);
 
 	const activeTab = (urlState.tab || "overview") as DashboardTab;
+	const source = toDashboardSource(urlState.source);
 
 	return (
 		<div
@@ -567,8 +550,12 @@ export default function DashboardPage() {
 								</TabsList>
 							</div>
 							<div className="flex shrink-0 flex-wrap items-center gap-2 lg:ml-auto">
+								{activeTab !== "mcp" && (
+									<DashboardSourceSelector value={source} onChange={(next) => void setUrlState({ source: next })} />
+								)}
 								<ExportPopover
 									getData={getDashboardData}
+									source={source}
 									activeTab={activeTab}
 									onPreloadData={handlePreloadData}
 									onPdfExport={handlePdfExport}
@@ -627,76 +614,91 @@ export default function DashboardPage() {
 						{/* Overview Tab */}
 						<TabsContent value="overview" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-overview">
-								<OverviewTabView
-									ref={overviewRef}
-									filters={filters}
-									active={activeTab === "overview" || exportingAll}
-									startTime={urlState.start_time}
-									endTime={urlState.end_time}
-									volumeChartType={toChartType(urlState.volume_chart)}
-									tokenChartType={toChartType(urlState.token_chart)}
-									costChartType={toChartType(urlState.cost_chart)}
-									modelChartType={toChartType(urlState.model_chart)}
-									latencyChartType={toChartType(urlState.latency_chart)}
-									overheadChartType={toChartType(urlState.overhead_chart)}
-									throughputChartType={toChartType(urlState.throughput_chart)}
-									costModel={urlState.cost_model}
-									usageModel={urlState.usage_model}
-									onVolumeChartToggle={handleVolumeChartToggle}
-									onTokenChartToggle={handleTokenChartToggle}
-									onCostChartToggle={handleCostChartToggle}
-									onModelChartToggle={handleModelChartToggle}
-									onLatencyChartToggle={handleLatencyChartToggle}
-									onOverheadChartToggle={handleOverheadChartToggle}
-									onThroughputChartToggle={handleThroughputChartToggle}
-									onCostModelChange={handleCostModelChange}
-									onUsageModelChange={handleUsageModelChange}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-overview">
+									{(panelSource) => (
+										<OverviewTabView
+											ref={overviewRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "overview" || exportingAll}
+											startTime={urlState.start_time}
+											endTime={urlState.end_time}
+											volumeChartType={toChartType(urlState.volume_chart)}
+											tokenChartType={toChartType(urlState.token_chart)}
+											costChartType={toChartType(urlState.cost_chart)}
+											modelChartType={toChartType(urlState.model_chart)}
+											latencyChartType={toChartType(urlState.latency_chart)}
+											overheadChartType={toChartType(urlState.overhead_chart)}
+											throughputChartType={toChartType(urlState.throughput_chart)}
+											costModel={urlState.cost_model}
+											usageModel={urlState.usage_model}
+											onVolumeChartToggle={handleVolumeChartToggle}
+											onTokenChartToggle={handleTokenChartToggle}
+											onCostChartToggle={handleCostChartToggle}
+											onModelChartToggle={handleModelChartToggle}
+											onLatencyChartToggle={handleLatencyChartToggle}
+											onOverheadChartToggle={handleOverheadChartToggle}
+											onThroughputChartToggle={handleThroughputChartToggle}
+											onCostModelChange={handleCostModelChange}
+											onUsageModelChange={handleUsageModelChange}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Provider Usage Tab */}
 						<TabsContent value="provider-usage" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-provider-usage">
-								<ProviderUsageTabView
-									ref={providerRef}
-									filters={filters}
-									active={activeTab === "provider-usage" || exportingAll}
-									startTime={urlState.start_time}
-									endTime={urlState.end_time}
-									providerCostChartType={toChartType(urlState.provider_cost_chart)}
-									providerTokenChartType={toChartType(urlState.provider_token_chart)}
-									providerLatencyChartType={toChartType(urlState.provider_latency_chart)}
-									providerThroughputChartType={toChartType(urlState.provider_throughput_chart)}
-									providerCostProvider={urlState.provider_cost_provider}
-									providerTokenProvider={urlState.provider_token_provider}
-									providerLatencyProvider={urlState.provider_latency_provider}
-									providerThroughputProvider={urlState.provider_throughput_provider}
-									onProviderCostChartToggle={handleProviderCostChartToggle}
-									onProviderTokenChartToggle={handleProviderTokenChartToggle}
-									onProviderLatencyChartToggle={handleProviderLatencyChartToggle}
-									onProviderThroughputChartToggle={handleProviderThroughputChartToggle}
-									onProviderCostProviderChange={handleProviderCostProviderChange}
-									onProviderTokenProviderChange={handleProviderTokenProviderChange}
-									onProviderLatencyProviderChange={handleProviderLatencyProviderChange}
-									onProviderThroughputProviderChange={handleProviderThroughputProviderChange}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-provider-usage">
+									{(panelSource) => (
+										<ProviderUsageTabView
+											ref={providerRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "provider-usage" || exportingAll}
+											startTime={urlState.start_time}
+											endTime={urlState.end_time}
+											providerCostChartType={toChartType(urlState.provider_cost_chart)}
+											providerTokenChartType={toChartType(urlState.provider_token_chart)}
+											providerLatencyChartType={toChartType(urlState.provider_latency_chart)}
+											providerThroughputChartType={toChartType(urlState.provider_throughput_chart)}
+											providerCostProvider={urlState.provider_cost_provider}
+											providerTokenProvider={urlState.provider_token_provider}
+											providerLatencyProvider={urlState.provider_latency_provider}
+											providerThroughputProvider={urlState.provider_throughput_provider}
+											onProviderCostChartToggle={handleProviderCostChartToggle}
+											onProviderTokenChartToggle={handleProviderTokenChartToggle}
+											onProviderLatencyChartToggle={handleProviderLatencyChartToggle}
+											onProviderThroughputChartToggle={handleProviderThroughputChartToggle}
+											onProviderCostProviderChange={handleProviderCostProviderChange}
+											onProviderTokenProviderChange={handleProviderTokenProviderChange}
+											onProviderLatencyProviderChange={handleProviderLatencyProviderChange}
+											onProviderThroughputProviderChange={handleProviderThroughputProviderChange}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Model Rankings Tab */}
 						<TabsContent value="rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-rankings">
-								<ModelRankingsTabView
-									ref={modelRankingsRef}
-									filters={filters}
-									active={activeTab === "rankings" || exportingAll}
-									startTime={urlState.start_time}
-									endTime={urlState.end_time}
-									pdfMode={isExportingTab("rankings")}
-									groupBy={urlState.model_group_by === "model" ? "model" : "model_provider"}
-									onGroupByChange={handleModelGroupByChange}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-rankings">
+									{(panelSource) => (
+										<ModelRankingsTabView
+											ref={modelRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "rankings" || exportingAll}
+											startTime={urlState.start_time}
+											endTime={urlState.end_time}
+											pdfMode={isExportingTab("rankings")}
+											groupBy={urlState.model_group_by === "model" ? "model" : "model_provider"}
+											onGroupByChange={handleModelGroupByChange}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
@@ -720,111 +722,146 @@ export default function DashboardPage() {
 						{/* Team Rankings Tab */}
 						<TabsContent value="team-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-team-rankings">
-								<DimensionRankingsTabView
-									ref={teamRankingsRef}
-									filters={filters}
-									active={activeTab === "team-rankings" || exportingAll}
-									dimension="team"
-									dimensionLabel={t("labels.team")}
-									testIdPrefix="dashboard-team-rankings"
-									dataKey="teamRankingsData"
-									pdfMode={isExportingTab("team-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-team-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={teamRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "team-rankings" || exportingAll}
+											dimension="team"
+											dimensionLabel={t("labels.team")}
+											testIdPrefix={panelTestId("dashboard-team-rankings", panelSource)}
+											dataKey="teamRankingsData"
+											pdfMode={isExportingTab("team-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Customer Rankings Tab */}
 						<TabsContent value="customer-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-customer-rankings">
-								<DimensionRankingsTabView
-									ref={customerRankingsRef}
-									filters={filters}
-									active={activeTab === "customer-rankings" || exportingAll}
-									dimension="customer"
-									dimensionLabel={t("labels.customer")}
-									testIdPrefix="dashboard-customer-rankings"
-									dataKey="customerRankingsData"
-									pdfMode={isExportingTab("customer-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-customer-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={customerRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "customer-rankings" || exportingAll}
+											dimension="customer"
+											dimensionLabel={t("labels.customer")}
+											testIdPrefix={panelTestId("dashboard-customer-rankings", panelSource)}
+											dataKey="customerRankingsData"
+											pdfMode={isExportingTab("customer-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Business Unit Rankings Tab */}
 						<TabsContent value="bu-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-bu-rankings">
-								<DimensionRankingsTabView
-									ref={buRankingsRef}
-									filters={filters}
-									active={activeTab === "bu-rankings" || exportingAll}
-									dimension="business_unit"
-									dimensionLabel={t("labels.businessUnit")}
-									testIdPrefix="dashboard-bu-rankings"
-									dataKey="buRankingsData"
-									pdfMode={isExportingTab("bu-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-bu-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={buRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "bu-rankings" || exportingAll}
+											dimension="business_unit"
+											dimensionLabel={t("labels.businessUnit")}
+											testIdPrefix={panelTestId("dashboard-bu-rankings", panelSource)}
+											dataKey="buRankingsData"
+											pdfMode={isExportingTab("bu-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Project Rankings Tab */}
 						<TabsContent value="project-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-project-rankings">
-								<DimensionRankingsTabView
-									ref={projectRankingsRef}
-									filters={filters}
-									active={activeTab === "project-rankings" || exportingAll}
-									dimension="project"
-									dimensionLabel={t("labels.project")}
-									testIdPrefix="dashboard-project-rankings"
-									dataKey="projectRankingsData"
-									pdfMode={isExportingTab("project-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-project-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={projectRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "project-rankings" || exportingAll}
+											dimension="project"
+											dimensionLabel={t("labels.project")}
+											testIdPrefix={panelTestId("dashboard-project-rankings", panelSource)}
+											dataKey="projectRankingsData"
+											pdfMode={isExportingTab("project-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* User Rankings Tab */}
 						<TabsContent value="user-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-user-rankings">
-								<DimensionRankingsTabView
-									ref={userRankingsRef}
-									filters={filters}
-									active={activeTab === "user-rankings" || exportingAll}
-									dimension="user"
-									dimensionLabel={t("labels.user")}
-									testIdPrefix="dashboard-user-rankings"
-									dataKey="userRankingsData"
-									pdfMode={isExportingTab("user-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-user-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={userRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "user-rankings" || exportingAll}
+											dimension="user"
+											dimensionLabel={t("labels.user")}
+											testIdPrefix={panelTestId("dashboard-user-rankings", panelSource)}
+											dataKey="userRankingsData"
+											pdfMode={isExportingTab("user-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 
 						{/* Virtual Key Rankings Tab */}
 						<TabsContent value="virtual-key-rankings" {...(exportingAll && { forceMount: true })}>
 							<div id="dashboard-section-virtual-key-rankings">
-								<DimensionRankingsTabView
-									ref={virtualKeyRankingsRef}
-									filters={filters}
-									active={activeTab === "virtual-key-rankings" || exportingAll}
-									dimension="virtual_key"
-									dimensionLabel={t("labels.virtualKey")}
-									testIdPrefix="dashboard-virtual-key-rankings"
-									dataKey="virtualKeyRankingsData"
-									pdfMode={isExportingTab("virtual-key-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-virtual-key-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={virtualKeyRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "virtual-key-rankings" || exportingAll}
+											dimension="virtual_key"
+											dimensionLabel={t("labels.virtualKey")}
+											testIdPrefix={panelTestId("dashboard-virtual-key-rankings", panelSource)}
+											dataKey="virtualKeyRankingsData"
+											pdfMode={isExportingTab("virtual-key-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 						{/* App Rankings Tab */}
 						<TabsContent value="app-rankings" {...(isExportingTab("app-rankings") && { forceMount: true })}>
 							<div id="dashboard-section-app-rankings">
-								<DimensionRankingsTabView
-									ref={appRankingsRef}
-									filters={filters}
-									active={activeTab === "app-rankings" || isExportingTab("app-rankings")}
-									dimension="app"
-									dimensionLabel={t("labels.app")}
-									testIdPrefix="dashboard-app-rankings"
-									dataKey="appRankingsData"
-									pdfMode={isExportingTab("app-rankings")}
-								/>
+								<SourcePanels source={source} testIdPrefix="dashboard-app-rankings">
+									{(panelSource) => (
+										<DimensionRankingsTabView
+											ref={appRankingsRefs[panelSource]}
+											source={panelSource}
+											filters={filters}
+											active={activeTab === "app-rankings" || isExportingTab("app-rankings")}
+											dimension="app"
+											dimensionLabel={t("labels.app")}
+											testIdPrefix={panelTestId("dashboard-app-rankings", panelSource)}
+											dataKey="appRankingsData"
+											pdfMode={isExportingTab("app-rankings")}
+										/>
+									)}
+								</SourcePanels>
 							</div>
 						</TabsContent>
 					</Tabs>

@@ -141,8 +141,11 @@ export const proxyControlApi = baseApi.injectEndpoints({
 			},
 			providesTags: ["ProxyLogs"],
 		}),
-		getProxyLogFilterData: builder.query<ProxyLogFilterData, void>({
-			query: () => ({ url: "/proxy/logs/filterdata" }),
+		getProxyLogFilterData: builder.query<ProxyLogFilterData, { dimensions?: string[] } | void>({
+			query: (args) => {
+				const dimensions = args?.dimensions?.join(",");
+				return { url: dimensions ? `/proxy/logs/filterdata?dimensions=${encodeURIComponent(dimensions)}` : "/proxy/logs/filterdata" };
+			},
 			providesTags: ["ProxyLogs"],
 		}),
 		deleteProxyLogs: builder.mutation<{ message: string }, string[]>({

@@ -94,7 +94,7 @@ describe("Proxy navigation & Dashboard isolation", () => {
 			<ProxyTrafficTable
 				logs={logs}
 				totalItems={2}
-				pagination={{ limit: 25, offset: 0, sort_by: "timestamp", order: "desc" }}
+				pagination={{ limit: 10, offset: 0, sort_by: "timestamp", order: "desc" }}
 				onPaginationChange={() => {}}
 				onSelectLog={() => {}}
 			/>,
@@ -114,7 +114,7 @@ describe("Proxy navigation & Dashboard isolation", () => {
 				status: ["blocked"],
 				entry_channels: ["forward_proxy"],
 			},
-			{ limit: 25, offset: 0, sort_by: "timestamp", order: "desc" },
+			{ limit: 10, offset: 0, sort_by: "timestamp", order: "desc" },
 		);
 		expect(qs).toContain("proxy_scope=antigravity");
 		expect(qs).toContain("status=blocked");

@@ -9,11 +9,13 @@ import { ProxyHeaderView } from "./views/proxyHeaderView";
 import { proxyLogToLogEntry } from "./views/proxyLogDetailSheet";
 import { ProxyVolumeChart } from "./views/proxyVolumeChart";
 
+const filterDataCalls = vi.hoisted(() => [] as { args: unknown; options: { skip?: boolean } | undefined }[]);
+
 vi.mock("@/lib/store", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store")>();
 	return {
 		...actual,
-		useGetProxyLogFilterDataQuery: () => ({
+		useGetProxyLogFilterDataQuery: (args: unknown, options?: { skip?: boolean }) => (filterDataCalls.push({ args, options }), {
 			data: {
 				target_domains: ["daily-cloudcode-pa.googleapis.com"],
 				http_methods: ["POST", "CONNECT"],
@@ -151,6 +153,22 @@ describe("Antigravity Proxy Logs Dashboard Parity UI", () => {
 		expect(html).toContain("Token");
 		expect(html).toContain("Cost");
 		expect(html).toContain("Latency");
+	});
+
+	it("does not fetch any filter data until a filter section is opened", () => {
+		filterDataCalls.length = 0;
+		renderToStaticMarkup(<ProxyFilterSidebar filters={{}} onFiltersChange={() => {}} />);
+
+		expect(filterDataCalls.length).toBeGreaterThan(0);
+		expect(filterDataCalls.every((c) => c.options?.skip === true)).toBe(true);
+	});
+
+	it("fetches only the dimension of a section that has an active filter", () => {
+		filterDataCalls.length = 0;
+		renderToStaticMarkup(<ProxyFilterSidebar filters={{ models: ["gemini-2.5-flash"] }} onFiltersChange={() => {}} />);
+
+		const active = filterDataCalls.filter((c) => c.options?.skip !== true);
+		expect(active.map((c) => c.args)).toEqual([{ dimensions: ["models"] }]);
 	});
 
 	it("renders ProxyVolumeChart collapsible header and volume/cost/latency controls", () => {

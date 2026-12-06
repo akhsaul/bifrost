@@ -1,4 +1,5 @@
 import { useGetDimensionRankingsQuery, useLazyGetDimensionRankingsQuery } from "@/lib/store";
+import type { DashboardDataSource } from "@/lib/store/apis/logsApi";
 import type { DimensionRankingsResponse, LogFilters, RankingDimension } from "@/lib/types/logs";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from "react";
 import type { DashboardData } from "../../utils/exportUtils";
@@ -12,6 +13,8 @@ export interface DimensionRankingsTabViewHandle {
 
 interface DimensionRankingsTabViewProps {
 	filters: LogFilters;
+	/** Which table feeds this panel. */
+	source?: DashboardDataSource;
 	active: boolean;
 	dimension: RankingDimension;
 	dimensionLabel: string;
@@ -22,10 +25,10 @@ interface DimensionRankingsTabViewProps {
 }
 
 export const DimensionRankingsTabView = forwardRef<DimensionRankingsTabViewHandle, DimensionRankingsTabViewProps>(
-	function DimensionRankingsTabView({ filters, active, dimension, dimensionLabel, testIdPrefix, dataKey, pdfMode }, ref) {
-		const fetchArg = useMemo(() => ({ filters, dimension, limit: DASHBOARD_RANKINGS_LIMIT }), [filters, dimension]);
+	function DimensionRankingsTabView({ filters, source = "general", active, dimension, dimensionLabel, testIdPrefix, dataKey, pdfMode }, ref) {
+		const fetchArg = useMemo(() => ({ filters, dimension, limit: DASHBOARD_RANKINGS_LIMIT, source }), [filters, dimension, source]);
 		// Exports are never truncated: they ask for every ranked entity.
-		const exportArg = useMemo(() => ({ filters, dimension, all: true }), [filters, dimension]);
+		const exportArg = useMemo(() => ({ filters, dimension, all: true, source }), [filters, dimension, source]);
 		const skipOpts = useMemo(() => ({ skip: !active }), [active]);
 
 		const { data, isLoading: loading } = useGetDimensionRankingsQuery(fetchArg, skipOpts);

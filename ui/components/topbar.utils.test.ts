@@ -57,8 +57,8 @@ describe("deriveTitleFromPathname", () => {
 		expect(deriveTitleFromPathname("/workspace/config/branding")).toBe("Branding");
 	});
 
-	it("maps Proxy routes to distinct Proxy Dashboard, Proxy Rules, and Proxy Settings titles", () => {
-		expect(deriveTitleFromPathname("/workspace/proxy")).toBe("Proxy Dashboard");
+	it("maps Proxy routes to distinct Proxy Logs, Proxy Rules, and Proxy Settings titles", () => {
+		expect(deriveTitleFromPathname("/workspace/proxy")).toBe("Proxy Logs");
 		expect(deriveTitleFromPathname("/workspace/proxy/rules")).toBe("Proxy Rules");
 		expect(deriveTitleFromPathname("/workspace/proxy/settings")).toBe("Proxy Settings");
 	});

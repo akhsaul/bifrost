@@ -142,7 +142,7 @@ func TestProxyLogs_MigrationInsertSearchStatsAndRetention(t *testing.T) {
 	assert.Equal(t, int64(670), stats.TotalBytes)
 
 	// Filter data
-	fd, err := store.GetProxyLogFilterData(ctx)
+	fd, err := store.GetProxyLogFilterData(ctx, nil)
 	require.NoError(t, err)
 	assert.Contains(t, fd.TargetDomains, "play.googleapis.com:443")
 	assert.Contains(t, fd.HTTPMethods, "CONNECT")
@@ -327,7 +327,7 @@ func TestProxyLogsParityAndDualRetention(t *testing.T) {
 	assert.Greater(t, stats.TotalCost, 0.0)
 	assert.Greater(t, stats.TotalTokens, int64(0))
 
-	fd, err := store.GetProxyLogFilterData(ctx)
+	fd, err := store.GetProxyLogFilterData(ctx, nil)
 	require.NoError(t, err)
 	assert.Contains(t, fd.Providers, "anthropic")
 	assert.Contains(t, fd.Models, "claude-sonnet-4-5")

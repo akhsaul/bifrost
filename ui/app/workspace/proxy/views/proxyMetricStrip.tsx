@@ -24,7 +24,6 @@ import type {
 	ProxyLatencyHistogramResponse,
 	ProxyLogsHistogramResponse,
 	ProxyLogStats,
-	ProxyTokenHistogramResponse,
 } from "@/lib/types/proxyControl";
 import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
@@ -33,7 +32,6 @@ import { useMemo } from "react";
 interface ProxyMetricStripProps {
 	stats?: ProxyLogStats;
 	histogram?: ProxyLogsHistogramResponse;
-	tokenHistogram?: ProxyTokenHistogramResponse;
 	costHistogram?: ProxyCostHistogramResponse;
 	latencyHistogram?: ProxyLatencyHistogramResponse;
 	loading?: boolean;
@@ -45,7 +43,6 @@ const FOOTER_NUMBER_FORMAT = { ...COMPACT_NUMBER_FORMAT, maximumFractionDigits: 
 export function ProxyMetricStrip({
 	stats,
 	histogram,
-	tokenHistogram,
 	costHistogram,
 	latencyHistogram,
 	loading,
@@ -212,9 +209,6 @@ export function ProxyMetricStrip({
 										</MetricTooltipRow>
 										<MetricTooltipRow name="Output" className="text-chart-token-output">
 											{`${formatCount(completionTokens)}${tokenSplitSum > 0 ? ` (${((completionTokens / tokenSplitSum) * 100).toFixed(1)}%)` : ""}`}
-										</MetricTooltipRow>
-										<MetricTooltipRow name="Buckets">
-											{formatCount(tokenHistogram?.buckets?.length ?? 0)}
 										</MetricTooltipRow>
 									</MetricTooltipBody>
 								}

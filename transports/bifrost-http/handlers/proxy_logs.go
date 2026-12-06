@@ -253,12 +253,23 @@ func (h *ProxyLogsHandler) getStats(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, stats)
 }
 
+// parseProxyFilterDimensions splits a comma-separated "dimensions" query value; empty input means all dimensions.
+func parseProxyFilterDimensions(raw string) []string {
+	var dims []string
+	for _, part := range strings.Split(raw, ",") {
+		if d := strings.TrimSpace(part); d != "" {
+			dims = append(dims, d)
+		}
+	}
+	return dims
+}
+
 func (h *ProxyLogsHandler) getFilterData(ctx *fasthttp.RequestCtx) {
 	store := h.store(ctx)
 	if store == nil {
 		return
 	}
-	data, err := store.GetProxyLogFilterData(safeProxyContext(ctx))
+	data, err := store.GetProxyLogFilterData(safeProxyContext(ctx), parseProxyFilterDimensions(string(ctx.QueryArgs().Peek("dimensions"))))
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log filter data")
 		return

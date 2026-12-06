@@ -1,9 +1,7 @@
 import { LogDetailView } from "@/app/workspace/logs/sheets/logDetailView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useGetProxyLogQuery, useGetProxyLogTraceQuery } from "@/lib/store";
 import type { LogEntry } from "@/lib/types/logs";
 import type { ProxyLog } from "@/lib/types/proxyControl";
@@ -42,7 +40,8 @@ export function proxyLogToLogEntry(log: ProxyLog): LogEntry {
 		number_of_retries: log.number_of_retries ?? 0,
 		fallback_index: log.fallback_index ?? 0,
 		selected_key_id: log.selected_key_id,
-		selected_key: log.selected_key as LogEntry["selected_key"],
+		selected_key: (log.selected_key ??
+			(log.selected_key_id ? { id: log.selected_key_id, name: log.selected_key_name ?? log.selected_key_id } : undefined)) as LogEntry["selected_key"],
 		virtual_key_id: log.virtual_key_id,
 		virtual_key: log.virtual_key,
 		routing_rule_id: log.routing_rule_id,
@@ -117,31 +116,6 @@ export function proxyLogToLogEntry(log: ProxyLog): LogEntry {
 	};
 }
 
-function HeadersCard({ title, headers }: { title: string; headers?: Record<string, string> }) {
-	const entries = Object.entries(headers ?? {});
-	return (
-		<Card className="shadow-none">
-			<CardHeader className="pb-2">
-				<CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</CardTitle>
-			</CardHeader>
-			<CardContent>
-				{entries.length === 0 ? (
-					<p className="text-muted-foreground text-xs">No headers captured.</p>
-				) : (
-					<div className="space-y-1 font-mono text-xs">
-						{entries.map(([k, v]) => (
-							<div key={k} className="grid grid-cols-[minmax(110px,auto)_1fr] gap-2 border-b border-border/40 py-1 last:border-b-0">
-								<span className="text-muted-foreground font-medium">{k}:</span>
-								<span className="break-all">{v}</span>
-							</div>
-						))}
-					</div>
-				)}
-			</CardContent>
-		</Card>
-	);
-}
-
 export function ProxyLogDetailSheet({
 	log,
 	open,
@@ -172,62 +146,60 @@ export function ProxyLogDetailSheet({
 
 	const logEntry = proxyLogToLogEntry(displayLog);
 
+	const infoBadges = (
+		<div className="flex flex-wrap items-center gap-2" data-testid="proxy-detail-info-badges">
+			<Badge variant="outline" className="font-mono text-xs">
+				{displayLog.http_method}
+			</Badge>
+			<Badge variant={displayLog.status === "success" ? "secondary" : "destructive"} className="capitalize">
+				{displayLog.status}
+			</Badge>
+			<Badge variant="outline" className="capitalize">
+				{displayLog.disposition}
+			</Badge>
+			<Badge variant="outline" className="capitalize">
+				{displayLog.entry_channel?.replace("_", " ")}
+			</Badge>
+			{displayLog.status_code > 0 && <span className="text-muted-foreground font-mono text-xs">{displayLog.status_code}</span>}
+		</div>
+	);
+
+	const actions =
+		onQuickBlock || onDelete ? (
+			<div className="flex items-center gap-2">
+				{onQuickBlock && (
+					<Button size="sm" variant="outline" onClick={() => onQuickBlock(displayLog)} data-testid="proxy-detail-quick-block-btn">
+						<ShieldBan className="mr-1.5 h-3.5 w-3.5" />
+						Quick Block
+					</Button>
+				)}
+				{onDelete && (
+					<Button
+						size="sm"
+						variant="outline"
+						className="text-destructive hover:text-destructive"
+						onClick={() => onDelete(displayLog)}
+						data-testid="proxy-detail-delete-btn"
+					>
+						<Trash2 className="mr-1.5 h-3.5 w-3.5" />
+						Delete
+					</Button>
+				)}
+			</div>
+		) : undefined;
+
 	return (
 		<Sheet open={open} onOpenChange={onOpenChange}>
 			<SheetContent
 				className="border-secondary flex w-full flex-col gap-3 overflow-y-auto border p-4 sm:max-w-[65%] 2xl:max-w-[50%]"
 				data-testid="proxy-log-detail-sheet"
 			>
-				<SheetHeader className="space-y-2 border-b pb-3">
-					<div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-						<div className="flex flex-wrap items-center gap-2">
-							<Badge variant="outline" className="font-mono text-xs">
-								{displayLog.http_method}
-							</Badge>
-							<Badge variant={displayLog.status === "success" ? "secondary" : "destructive"} className="capitalize">
-								{displayLog.status}
-							</Badge>
-							<Badge variant="outline" className="capitalize">
-								{displayLog.disposition}
-							</Badge>
-							<Badge variant="outline" className="capitalize">
-								{displayLog.entry_channel.replace("_", " ")}
-							</Badge>
-							{displayLog.status_code > 0 && (
-								<span className="text-muted-foreground font-mono text-xs">{displayLog.status_code}</span>
-							)}
-						</div>
-						<div className="flex items-center gap-2">
-							{onQuickBlock && (
-								<Button
-									size="sm"
-									variant="outline"
-									onClick={() => onQuickBlock(displayLog)}
-									data-testid="proxy-detail-quick-block-btn"
-								>
-									<ShieldBan className="mr-1.5 h-3.5 w-3.5" />
-									Quick Block
-								</Button>
-							)}
-							{onDelete && (
-								<Button
-									size="sm"
-									variant="outline"
-									className="text-destructive hover:text-destructive"
-									onClick={() => onDelete(displayLog)}
-									data-testid="proxy-detail-delete-btn"
-								>
-									<Trash2 className="mr-1.5 h-3.5 w-3.5" />
-									Delete
-								</Button>
-							)}
-						</div>
-					</div>
-					<SheetTitle className="font-mono text-sm break-all">
+				<SheetHeader className="sr-only">
+					<SheetTitle>
 						{displayLog.target_domain}
 						{displayLog.endpoint_path}
 					</SheetTitle>
-					<SheetDescription className="font-mono text-xs">ID: {displayLog.id}</SheetDescription>
+					<SheetDescription>ID: {displayLog.id}</SheetDescription>
 				</SheetHeader>
 
 				{isLoading && !fullLog ? (
@@ -235,106 +207,15 @@ export function ProxyLogDetailSheet({
 						<Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
 					</div>
 				) : (
-					<Tabs defaultValue="llm" className="flex flex-1 flex-col gap-3">
-						<TabsList className="w-fit">
-							<TabsTrigger value="llm" data-testid="proxy-detail-tab-llm">
-								LLM &amp; Payload
-							</TabsTrigger>
-							<TabsTrigger value="network" data-testid="proxy-detail-tab-network">
-								Network &amp; Policy
-							</TabsTrigger>
-						</TabsList>
-
-						<TabsContent value="llm" className="mt-0 flex-1 space-y-4">
-							<LogDetailView
-								log={logEntry}
-								variant="embedded"
-								fallbackChainOverride={fallbackChain}
-								onFilterByParentRequestId={onFilterByParentRequestId}
-								onOpenLog={onOpenLog}
-							/>
-						</TabsContent>
-
-						<TabsContent value="network" className="mt-0 space-y-4">
-							<Card className="shadow-none">
-								<CardHeader className="pb-2">
-									<CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-										Proxy Metadata
-									</CardTitle>
-								</CardHeader>
-								<CardContent className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-									<div>
-										<span className="text-muted-foreground block">Target Domain</span>
-										<span className="font-mono break-all">{displayLog.target_domain || "-"}</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Endpoint Path</span>
-										<span className="font-mono break-all">{displayLog.endpoint_path || "-"}</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Raw Query</span>
-										<span className="font-mono break-all">{displayLog.raw_query || "-"}</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Bytes In / Out</span>
-										<span className="font-mono">
-											{displayLog.bytes_in} B / {displayLog.bytes_out} B
-										</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Matched Rule</span>
-										<span>{displayLog.matched_rule_name || displayLog.matched_rule_id || "-"}</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Block Rule / Action</span>
-										<span>
-											{displayLog.block_rule_name || displayLog.block_rule_id || "-"}{" "}
-											{displayLog.block_action ? `(${displayLog.block_action})` : ""}
-										</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">Client IP</span>
-										<span className="font-mono">{displayLog.client_ip || "-"}</span>
-									</div>
-									<div>
-										<span className="text-muted-foreground block">User Agent</span>
-										<span className="font-mono break-all">{displayLog.user_agent || "-"}</span>
-									</div>
-								</CardContent>
-							</Card>
-
-							<HeadersCard title="Incoming Request Headers" headers={displayLog.request_headers} />
-							<HeadersCard title="Outgoing Upstream Headers" headers={displayLog.outgoing_headers} />
-
-							{(displayLog.request_body || displayLog.response_body) && (
-								<Card className="shadow-none">
-									<CardHeader className="pb-2">
-										<CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-											Captured Proxy Bodies
-										</CardTitle>
-									</CardHeader>
-									<CardContent className="space-y-3 text-xs">
-										{displayLog.request_body && (
-											<div>
-												<div className="text-muted-foreground mb-1 font-medium">Request Body</div>
-												<pre className="bg-muted max-h-60 overflow-auto rounded p-2 font-mono text-[11px] whitespace-pre-wrap">
-													{displayLog.request_body}
-												</pre>
-											</div>
-										)}
-										{displayLog.response_body && (
-											<div>
-												<div className="text-muted-foreground mb-1 font-medium">Response Body</div>
-												<pre className="bg-muted max-h-60 overflow-auto rounded p-2 font-mono text-[11px] whitespace-pre-wrap">
-													{displayLog.response_body}
-												</pre>
-											</div>
-										)}
-									</CardContent>
-								</Card>
-							)}
-						</TabsContent>
-					</Tabs>
+					<LogDetailView
+						log={logEntry}
+						variant="embedded"
+						headerAction={actions}
+						extraDetails={infoBadges}
+						fallbackChainOverride={fallbackChain}
+						onFilterByParentRequestId={onFilterByParentRequestId}
+						onOpenLog={onOpenLog}
+					/>
 				)}
 			</SheetContent>
 		</Sheet>

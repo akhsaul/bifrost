@@ -869,7 +869,8 @@ func (s *RDBLogStore) GetProxyLogStats(ctx context.Context, filters ProxyLogFilt
 }
 
 // GetProxyLogFilterData returns distinct filter values from recent proxy_logs.
-func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilterData, error) {
+// dimensions limits the work to the named JSON fields (e.g. "models"); empty loads all of them.
+func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string) (*ProxyLogFilterData, error) {
 	distinctStrings := func(col string) ([]string, error) {
 		var values []string
 		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).Distinct().
@@ -927,131 +928,92 @@ func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context) (*ProxyLogFilte
 		return out, nil
 	}
 
-	domains, err := distinctStrings("target_domain")
-	if err != nil {
-		return nil, err
+	out := &ProxyLogFilterData{}
+	strings1 := func(dst *[]string, col string) func() error {
+		return func() (err error) { *dst, err = distinctStrings(col); return err }
 	}
-	methods, err := distinctStrings("http_method")
-	if err != nil {
-		return nil, err
+	csv1 := func(dst *[]string, col string) func() error {
+		return func() (err error) { *dst, err = distinctCSV(col); return err }
 	}
-	channels, err := distinctStrings("entry_channel")
-	if err != nil {
-		return nil, err
+	options1 := func(dst *[]ProxyLogFilterRuleOption, idCol, nameCol string) func() error {
+		return func() (err error) { *dst, err = distinctRuleOptions(idCol, nameCol); return err }
 	}
-	dispositions, err := distinctStrings("disposition")
-	if err != nil {
-		return nil, err
-	}
-	blockRules, err := distinctRuleOptions("block_rule_id", "block_rule_name")
-	if err != nil {
-		return nil, err
-	}
-	matchedRules, err := distinctRuleOptions("matched_rule_id", "matched_rule_name")
-	if err != nil {
-		return nil, err
-	}
-	providers, err := distinctStrings("provider")
-	if err != nil {
-		return nil, err
-	}
-	models, err := distinctStrings("model")
-	if err != nil {
-		return nil, err
-	}
-	aliases, err := distinctStrings("alias")
-	if err != nil {
-		return nil, err
-	}
-	selectedKeys, err := distinctRuleOptions("selected_key_id", "selected_key_name")
-	if err != nil {
-		return nil, err
-	}
-	virtualKeys, err := distinctRuleOptions("virtual_key_id", "virtual_key_name")
-	if err != nil {
-		return nil, err
-	}
-	routingRules, err := distinctRuleOptions("routing_rule_id", "routing_rule_name")
-	if err != nil {
-		return nil, err
-	}
-	routingEngines, err := distinctCSV("routing_engines_used")
-	if err != nil {
-		return nil, err
-	}
-	stopReasons, err := distinctStrings("stop_reason")
-	if err != nil {
-		return nil, err
-	}
-	toolCallNames, err := distinctCSV("tool_call_names")
-	if err != nil {
-		return nil, err
-	}
-	apps, err := distinctStrings("app")
-	if err != nil {
-		return nil, err
-	}
-	userAgents, err := distinctStrings("user_agent")
-	if err != nil {
-		return nil, err
-	}
-
-	// Collect distinct metadata key->values across recent rows.
-	metadataKeys := make(map[string][]string)
-	var metaJSONRows []string
-	if err := s.ScopedDB(ctx).Model(&ProxyLog{}).
-		Where("metadata IS NOT NULL AND metadata <> '' AND metadata <> '{}'").
-		Order("timestamp DESC").Limit(500).Pluck("metadata", &metaJSONRows).Error; err == nil {
-		seenMeta := make(map[string]map[string]struct{})
-		for _, raw := range metaJSONRows {
-			var decoded map[string]any
-			if sonic.Unmarshal([]byte(raw), &decoded) != nil {
-				continue
-			}
-			for k, v := range decoded {
-				if !isValidMetadataKey(k) || v == nil {
+	// Keyed by the JSON field name so the UI can request a single dimension.
+	loaders := []struct {
+		dimension string
+		load      func() error
+	}{
+		{"target_domains", strings1(&out.TargetDomains, "target_domain")},
+		{"http_methods", strings1(&out.HTTPMethods, "http_method")},
+		{"entry_channels", strings1(&out.EntryChannels, "entry_channel")},
+		{"dispositions", strings1(&out.Dispositions, "disposition")},
+		{"block_rules", options1(&out.BlockRules, "block_rule_id", "block_rule_name")},
+		{"matched_rules", options1(&out.MatchedRules, "matched_rule_id", "matched_rule_name")},
+		{"providers", strings1(&out.Providers, "provider")},
+		{"models", strings1(&out.Models, "model")},
+		{"aliases", strings1(&out.Aliases, "alias")},
+		{"selected_keys", options1(&out.SelectedKeys, "selected_key_id", "selected_key_name")},
+		{"virtual_keys", options1(&out.VirtualKeys, "virtual_key_id", "virtual_key_name")},
+		{"routing_rules", options1(&out.RoutingRules, "routing_rule_id", "routing_rule_name")},
+		{"routing_engines", csv1(&out.RoutingEngines, "routing_engines_used")},
+		{"stop_reasons", strings1(&out.StopReasons, "stop_reason")},
+		{"tool_call_names", csv1(&out.ToolCallNames, "tool_call_names")},
+		{"apps", strings1(&out.Apps, "app")},
+		{"user_agents", strings1(&out.UserAgents, "user_agent")},
+		{"metadata_keys", func() error {
+		// Collect distinct metadata key->values across recent rows.
+		out.MetadataKeys = make(map[string][]string)
+		var metaJSONRows []string
+		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).
+			Where("metadata IS NOT NULL AND metadata <> '' AND metadata <> '{}'").
+			Order("timestamp DESC").Limit(500).Pluck("metadata", &metaJSONRows).Error; err == nil {
+			seenMeta := make(map[string]map[string]struct{})
+			for _, raw := range metaJSONRows {
+				var decoded map[string]any
+				if sonic.Unmarshal([]byte(raw), &decoded) != nil {
 					continue
 				}
-				strVal := strings.TrimSpace(fmt.Sprint(v))
-				if strVal == "" {
-					continue
+				for k, v := range decoded {
+					if !isValidMetadataKey(k) || v == nil {
+						continue
+					}
+					strVal := strings.TrimSpace(fmt.Sprint(v))
+					if strVal == "" {
+						continue
+					}
+					if seenMeta[k] == nil {
+						seenMeta[k] = make(map[string]struct{})
+					}
+					seenMeta[k][strVal] = struct{}{}
 				}
-				if seenMeta[k] == nil {
-					seenMeta[k] = make(map[string]struct{})
+			}
+			for k, vals := range seenMeta {
+				list := make([]string, 0, len(vals))
+				for v := range vals {
+					list = append(list, v)
 				}
-				seenMeta[k][strVal] = struct{}{}
+				sort.Strings(list)
+				out.MetadataKeys[k] = list
 			}
 		}
-		for k, vals := range seenMeta {
-			list := make([]string, 0, len(vals))
-			for v := range vals {
-				list = append(list, v)
-			}
-			sort.Strings(list)
-			metadataKeys[k] = list
-		}
+			return nil
+		}},
 	}
 
-	return &ProxyLogFilterData{
-		TargetDomains:  domains,
-		HTTPMethods:    methods,
-		EntryChannels:  channels,
-		Dispositions:   dispositions,
-		BlockRules:     blockRules,
-		MatchedRules:   matchedRules,
-		Providers:      providers,
-		Models:         models,
-		Aliases:        aliases,
-		SelectedKeys:   selectedKeys,
-		VirtualKeys:    virtualKeys,
-		RoutingRules:   routingRules,
-		RoutingEngines: routingEngines,
-		StopReasons:    stopReasons,
-		ToolCallNames:  toolCallNames,
-		Apps:           apps,
-		UserAgents:     userAgents,
-		MetadataKeys:   metadataKeys,
-	}, nil
+	requested := make(map[string]struct{}, len(dimensions))
+	for _, d := range dimensions {
+		requested[d] = struct{}{}
+	}
+	for _, l := range loaders {
+		// No dimensions requested means "all", which keeps the original behaviour.
+		if _, ok := requested[l.dimension]; len(requested) > 0 && !ok {
+			continue
+		}
+		if err := l.load(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // GetProxyLogsHistogram returns time-bucketed request volume and status counts for proxy_logs.

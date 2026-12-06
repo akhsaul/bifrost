@@ -214,6 +214,34 @@ export interface DashboardData {
 	mcpTopToolsData: MCPTopToolsResponse | null;
 }
 
+/** A tab view's export contract: the data it holds now, and a loader for its full snapshot. */
+export interface ExportHandle {
+	getData: () => Partial<DashboardData>;
+	loadData: () => Promise<void>;
+}
+
+export const EMPTY_DASHBOARD_DATA: DashboardData = {
+	histogramData: null,
+	tokenData: null,
+	costData: null,
+	modelData: null,
+	latencyData: null,
+	providerCostData: null,
+	providerTokenData: null,
+	providerLatencyData: null,
+	rankingsData: null,
+	teamRankingsData: null,
+	customerRankingsData: null,
+	buRankingsData: null,
+	projectRankingsData: null,
+	userRankingsData: null,
+	virtualKeyRankingsData: null,
+	appRankingsData: null,
+	mcpHistogramData: null,
+	mcpCostData: null,
+	mcpTopToolsData: null,
+};
+
 export type DashboardTab =
 	| "overview"
 	| "provider-usage"
@@ -321,4 +349,22 @@ export function getCSVSections(data: DashboardData, tab: ExportTab): { name: str
 	}
 
 	return sections;
+}
+
+type SourceData = { panelSource: "general" | "proxy"; data: DashboardData };
+
+/**
+ * CSV sections for every selected source. With several sources each section name is
+ * prefixed by its source, so a general and a proxy sheet of the same metric stay apart.
+ * MCP is not a source: it is exported once, from the general data.
+ */
+export function getCSVSectionsBySource(sources: SourceData[], tab: ExportTab, prefixNames: boolean): { name: string; csv: CSVData }[] {
+	const llm = sources.flatMap(({ panelSource, data }) =>
+		getCSVSections(data, tab)
+			.filter((section) => !section.name.startsWith("mcp-"))
+			.map((section) => ({ ...section, name: prefixNames ? `${panelSource}-${section.name}` : section.name })),
+	);
+	const mcpSource = sources.find((s) => s.panelSource === "general") ?? sources[0];
+	const mcp = mcpSource ? getCSVSections(mcpSource.data, tab).filter((section) => section.name.startsWith("mcp-")) : [];
+	return [...llm, ...mcp];
 }

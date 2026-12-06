@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scrollArea";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useGetProxyLogFilterDataQuery } from "@/lib/store";
-import type { ProxyDisposition, ProxyEntryChannel, ProxyLogFilters, ProxyLogStatus } from "@/lib/types/proxyControl";
+import type { ProxyDisposition, ProxyEntryChannel, ProxyLogFilterData, ProxyLogFilters, ProxyLogStatus } from "@/lib/types/proxyControl";
 import { metadataFilterValueCount, toggleMetadataFilterValue } from "@/lib/utils/metadataFilters";
 import { PanelLeftClose, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -77,47 +77,52 @@ function toggleArrayFilter<K extends ArrayFilterKey>(
 	return { ...filters, [key]: next.length > 0 ? next : undefined };
 }
 
+type FacetItem = { key: string; label: string };
+
 function SearchableFacetSection({
 	title,
-	items,
+	dimension,
+	mapItems,
 	selected,
 	onToggle,
 	defaultOpen = false,
 	placeholder,
 	testIdPrefix,
-	loading,
 	normalizeTestIdKey = true,
 	allowCustom = false,
 }: {
 	title: string;
-	items: { key: string; label: string }[];
+	/** Filter-data field this section lists; fetched on its own, only once the section is open. */
+	dimension: string;
+	mapItems: (data: ProxyLogFilterData | undefined) => FacetItem[];
 	selected: string[];
 	onToggle: (key: string) => void;
 	defaultOpen?: boolean;
 	placeholder?: string;
 	testIdPrefix: string;
-	loading?: boolean;
 	normalizeTestIdKey?: boolean;
 	allowCustom?: boolean;
 }) {
 	const [isOpen, setIsOpen] = useState(defaultOpen || selected.length > 0);
 	const inputRef = useAutoFocusOnOpen(isOpen);
+	const { data, isFetching } = useGetProxyLogFilterDataQuery({ dimensions: [dimension] }, { skip: !isOpen });
 
 	const mergedItems = useMemo(() => {
 		const map = new Map<string, string>();
-		for (const item of items) map.set(item.key, item.label);
+		for (const item of mapItems(data)) map.set(item.key, item.label);
 		for (const key of selected) {
 			if (!map.has(key)) map.set(key, key);
 		}
 		return Array.from(map.entries()).map(([key, label]) => ({ key, label }));
-	}, [items, selected]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [data, selected]);
 
 	return (
 		<FilterSection
 			title={title}
 			defaultOpen={isOpen}
 			onOpenChange={setIsOpen}
-			loading={loading}
+			loading={isFetching && !data}
 			testId={`${testIdPrefix}-toggle`}
 		>
 			{mergedItems.length === 0 && !allowCustom ? (
@@ -133,6 +138,37 @@ function SearchableFacetSection({
 					normalizeTestIdKey={normalizeTestIdKey}
 					allowCustom={allowCustom}
 				/>
+			)}
+		</FilterSection>
+	);
+}
+
+/** Metadata facets are discovered from recent rows, so they load only when this group is opened. */
+function MetadataFilterSection({ filters, onFiltersChange }: ProxyFilterSidebarProps) {
+	const hasActive = Object.keys(filters.metadata_filters ?? {}).length > 0;
+	const [isOpen, setIsOpen] = useState(hasActive);
+	const { data, isFetching } = useGetProxyLogFilterDataQuery({ dimensions: ["metadata_keys"] }, { skip: !isOpen });
+	const entries = Object.entries(data?.metadata_keys ?? {}).sort(([a], [b]) => a.localeCompare(b));
+
+	return (
+		<FilterSection title="Metadata" defaultOpen={isOpen} onOpenChange={setIsOpen} loading={isFetching && !data} testId="proxy-metadata-filter-toggle">
+			{entries.length === 0 ? (
+				<div className="text-muted-foreground px-3 py-2 text-xs">No values observed</div>
+			) : (
+				entries.map(([metaKey, values]) => (
+					<SearchableFacetSection
+						key={metaKey}
+						title={metaKey}
+						dimension="metadata_keys"
+						mapItems={() => values.map((v) => ({ key: v, label: v }))}
+						selected={filters.metadata_filters?.[metaKey] ?? []}
+						onToggle={(value) =>
+							onFiltersChange({ ...filters, metadata_filters: toggleMetadataFilterValue(filters.metadata_filters, metaKey, value) })
+						}
+						placeholder={`Search ${metaKey}...`}
+						testIdPrefix={`proxy-meta-${metaKey}`}
+					/>
+				))
 			)}
 		</FilterSection>
 	);
@@ -215,8 +251,6 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 		});
 	}, []);
 
-	const { data: filterData, isLoading } = useGetProxyLogFilterDataQuery();
-
 	const activeFilterCount = useMemo(() => {
 		const excludedKeys = new Set([
 			"proxy_scope",
@@ -252,8 +286,6 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 	if (collapsed) {
 		return <FilterSidebarTrigger activeFilterCount={activeFilterCount} onClick={toggleCollapsed} testId="proxy-filter-sidebar-trigger" />;
 	}
-
-	const metadataEntries = Object.entries(filterData?.metadata_keys ?? {}).sort(([a], [b]) => a.localeCompare(b));
 
 	return (
 		<div
@@ -337,23 +369,23 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 
 					<SearchableFacetSection
 						title="Target Domain"
-						items={(filterData?.target_domains ?? []).map((d) => ({ key: d, label: d }))}
+						dimension="target_domains"
+						mapItems={(filterData) => (filterData?.target_domains ?? []).map((d) => ({ key: d, label: d }))}
 						selected={filters.target_domains ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "target_domains", key))}
 						placeholder="Search domains..."
 						testIdPrefix="proxy-domain-filter"
-						loading={isLoading}
 						allowCustom
 					/>
 
 					<SearchableFacetSection
 						title="HTTP Method"
-						items={(filterData?.http_methods ?? []).map((m) => ({ key: m, label: m }))}
+						dimension="http_methods"
+						mapItems={(filterData) => (filterData?.http_methods ?? []).map((m) => ({ key: m, label: m }))}
 						selected={filters.http_methods ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "http_methods", key))}
 						placeholder="Filter method..."
 						testIdPrefix="proxy-method-filter"
-						loading={isLoading}
 					/>
 
 					<FilterSection title="Endpoint Path" defaultOpen={!!filters.endpoint_path} testId="proxy-endpoint-filter-toggle">
@@ -372,123 +404,123 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 
 					<SearchableFacetSection
 						title="Provider"
-						items={(filterData?.providers ?? []).map((p) => ({ key: p, label: p }))}
+						dimension="providers"
+						mapItems={(filterData) => (filterData?.providers ?? []).map((p) => ({ key: p, label: p }))}
 						selected={filters.providers ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "providers", key))}
 						placeholder="Search providers..."
 						testIdPrefix="proxy-provider-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Model"
-						items={(filterData?.models ?? []).map((m) => ({ key: m, label: m }))}
+						dimension="models"
+						mapItems={(filterData) => (filterData?.models ?? []).map((m) => ({ key: m, label: m }))}
 						selected={filters.models ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "models", key))}
 						placeholder="Search models..."
 						testIdPrefix="proxy-model-filter"
-						loading={isLoading}
 						allowCustom
 					/>
 
 					<SearchableFacetSection
 						title="Alias"
-						items={(filterData?.aliases ?? []).map((a) => ({ key: a, label: a }))}
+						dimension="aliases"
+						mapItems={(filterData) => (filterData?.aliases ?? []).map((a) => ({ key: a, label: a }))}
 						selected={filters.aliases ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "aliases", key))}
 						placeholder="Search aliases..."
 						testIdPrefix="proxy-alias-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Selected Key"
-						items={(filterData?.selected_keys ?? []).map((k) => ({ key: k.id, label: k.name || k.id }))}
+						dimension="selected_keys"
+						mapItems={(filterData) => (filterData?.selected_keys ?? []).map((k) => ({ key: k.id, label: k.name || k.id }))}
 						selected={filters.selected_key_ids ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "selected_key_ids", key))}
 						placeholder="Search keys..."
 						testIdPrefix="proxy-selected-key-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Virtual Key"
-						items={(filterData?.virtual_keys ?? []).map((vk) => ({ key: vk.id, label: vk.name || vk.id }))}
+						dimension="virtual_keys"
+						mapItems={(filterData) => (filterData?.virtual_keys ?? []).map((vk) => ({ key: vk.id, label: vk.name || vk.id }))}
 						selected={filters.virtual_key_ids ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "virtual_key_ids", key))}
 						placeholder="Search virtual keys..."
 						testIdPrefix="proxy-vk-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Routing Rule"
-						items={(filterData?.routing_rules ?? []).map((r) => ({ key: r.id, label: r.name || r.id }))}
+						dimension="routing_rules"
+						mapItems={(filterData) => (filterData?.routing_rules ?? []).map((r) => ({ key: r.id, label: r.name || r.id }))}
 						selected={filters.routing_rule_ids ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "routing_rule_ids", key))}
 						placeholder="Search routing rules..."
 						testIdPrefix="proxy-routing-rule-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Matched Proxy Rule"
-						items={(filterData?.matched_rules ?? []).map((r) => ({ key: r.id, label: r.name }))}
+						dimension="matched_rules"
+						mapItems={(filterData) => (filterData?.matched_rules ?? []).map((r) => ({ key: r.id, label: r.name }))}
 						selected={filters.matched_rule_ids ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "matched_rule_ids", key))}
 						placeholder="Search matched rules..."
 						testIdPrefix="proxy-matched-rule-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Block Rule"
-						items={(filterData?.block_rules ?? []).map((r) => ({ key: r.id, label: r.name }))}
+						dimension="block_rules"
+						mapItems={(filterData) => (filterData?.block_rules ?? []).map((r) => ({ key: r.id, label: r.name }))}
 						selected={filters.block_rule_ids ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "block_rule_ids", key))}
 						placeholder="Search block rules..."
 						testIdPrefix="proxy-block-rule-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Routing Engine"
-						items={(filterData?.routing_engines ?? []).map((e) => ({ key: e, label: e }))}
+						dimension="routing_engines"
+						mapItems={(filterData) => (filterData?.routing_engines ?? []).map((e) => ({ key: e, label: e }))}
 						selected={filters.routing_engine_used ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "routing_engine_used", key))}
 						placeholder="Search engines..."
 						testIdPrefix="proxy-routing-engine-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Client App"
-						items={(filterData?.apps ?? []).map((a) => ({ key: a, label: a }))}
+						dimension="apps"
+						mapItems={(filterData) => (filterData?.apps ?? []).map((a) => ({ key: a, label: a }))}
 						selected={filters.apps ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "apps", key))}
 						placeholder="Search apps..."
 						testIdPrefix="proxy-app-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Stop Reason"
-						items={(filterData?.stop_reasons ?? []).map((s) => ({ key: s, label: s }))}
+						dimension="stop_reasons"
+						mapItems={(filterData) => (filterData?.stop_reasons ?? []).map((s) => ({ key: s, label: s }))}
 						selected={filters.stop_reasons ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "stop_reasons", key))}
 						placeholder="Search stop reasons..."
 						testIdPrefix="proxy-stop-reason-filter"
-						loading={isLoading}
 					/>
 
 					<SearchableFacetSection
 						title="Tool Calls"
-						items={(filterData?.tool_call_names ?? []).map((n) => ({ key: n, label: n }))}
+						dimension="tool_call_names"
+						mapItems={(filterData) => (filterData?.tool_call_names ?? []).map((n) => ({ key: n, label: n }))}
 						selected={filters.tool_call_names ?? []}
 						onToggle={(key) => onFiltersChange(toggleArrayFilter(filters, "tool_call_names", key))}
 						placeholder="Search tool names..."
 						testIdPrefix="proxy-tool-call-filter"
-						loading={isLoading}
 					/>
 
 					<FilterSection
@@ -583,23 +615,7 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 						testIdPrefix="proxy-cost-range"
 					/>
 
-					{metadataEntries.map(([metaKey, values]) => {
-						const selectedMeta = filters.metadata_filters?.[metaKey] ?? [];
-						return (
-							<SearchableFacetSection
-								key={metaKey}
-								title={`Metadata: ${metaKey}`}
-								items={values.map((v) => ({ key: v, label: v }))}
-								selected={selectedMeta}
-								onToggle={(value) => {
-									const nextMeta = toggleMetadataFilterValue(filters.metadata_filters, metaKey, value);
-									onFiltersChange({ ...filters, metadata_filters: nextMeta });
-								}}
-								placeholder={`Search ${metaKey}...`}
-								testIdPrefix={`proxy-meta-${metaKey}`}
-							/>
-						);
-					})}
+					<MetadataFilterSection filters={filters} onFiltersChange={onFiltersChange} />
 				</div>
 			</ScrollArea>
 		</div>

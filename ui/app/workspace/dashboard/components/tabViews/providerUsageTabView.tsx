@@ -8,6 +8,7 @@ import {
 	useLazyGetLogsProviderThroughputHistogramQuery,
 	useLazyGetLogsProviderTokenHistogramQuery,
 } from "@/lib/store";
+import type { DashboardDataSource } from "@/lib/store/apis/logsApi";
 import type { LogFilters } from "@/lib/types/logs";
 import { forwardRef, useCallback, useImperativeHandle, useMemo } from "react";
 import { computeDisplaySeries } from "../../utils/chartUtils";
@@ -28,6 +29,8 @@ const sanitizeSeriesLabels = (values?: string[]): string[] => {
 
 interface ProviderUsageTabViewProps {
 	filters: LogFilters;
+	/** Which table feeds this panel. */
+	source?: DashboardDataSource;
 	active: boolean;
 	startTime: number;
 	endTime: number;
@@ -52,6 +55,7 @@ interface ProviderUsageTabViewProps {
 export const ProviderUsageTabView = forwardRef<ProviderUsageTabViewHandle, ProviderUsageTabViewProps>(function ProviderUsageTabView(
 	{
 		filters,
+		source = "general",
 		active,
 		startTime,
 		endTime,
@@ -74,7 +78,7 @@ export const ProviderUsageTabView = forwardRef<ProviderUsageTabViewHandle, Provi
 	},
 	ref,
 ) {
-	const fetchArg = useMemo(() => ({ filters }), [filters]);
+	const fetchArg = useMemo(() => ({ filters, source }), [filters, source]);
 	const skipOpts = useMemo(() => ({ skip: !active }), [active]);
 
 	const { data: providerCostData, isLoading: loadingProviderCost } = useGetLogsProviderCostHistogramQuery(fetchArg, skipOpts);

@@ -4,6 +4,7 @@ import {
 	useLazyGetLogsModelHistogramQuery,
 	useLazyGetModelRankingsQuery,
 } from "@/lib/store";
+import type { DashboardDataSource } from "@/lib/store/apis/logsApi";
 import type { LogFilters, ModelGroupBy, ModelRankingsResponse } from "@/lib/types/logs";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { DashboardData } from "../../utils/exportUtils";
@@ -17,6 +18,8 @@ export interface ModelRankingsTabViewHandle {
 
 interface ModelRankingsTabViewProps {
 	filters: LogFilters;
+	/** Which table feeds this panel. */
+	source?: DashboardDataSource;
 	active: boolean;
 	startTime: number;
 	endTime: number;
@@ -27,13 +30,13 @@ interface ModelRankingsTabViewProps {
 }
 
 export const ModelRankingsTabView = forwardRef<ModelRankingsTabViewHandle, ModelRankingsTabViewProps>(function ModelRankingsTabView(
-	{ filters, active, startTime, endTime, pdfMode, groupBy, onGroupByChange },
+	{ filters, source = "general", active, startTime, endTime, pdfMode, groupBy, onGroupByChange },
 	ref,
 ) {
-	const fetchArg = useMemo(() => ({ filters, groupBy }), [filters, groupBy]);
-	const rankingsArg = useMemo(() => ({ filters, limit: DASHBOARD_RANKINGS_LIMIT, groupBy }), [filters, groupBy]);
+	const fetchArg = useMemo(() => ({ filters, groupBy, source }), [filters, groupBy, source]);
+	const rankingsArg = useMemo(() => ({ filters, limit: DASHBOARD_RANKINGS_LIMIT, groupBy, source }), [filters, groupBy, source]);
 	// Exports are never truncated: they ask for every ranked model.
-	const rankingsExportArg = useMemo(() => ({ filters, all: true, groupBy }), [filters, groupBy]);
+	const rankingsExportArg = useMemo(() => ({ filters, all: true, groupBy, source }), [filters, groupBy, source]);
 	const skipOpts = useMemo(() => ({ skip: !active }), [active]);
 
 	const { data: rankingsData, isLoading: loadingRankings } = useGetModelRankingsQuery(rankingsArg, skipOpts);

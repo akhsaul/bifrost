@@ -31,6 +31,11 @@ import { baseApi } from "./baseApi";
 import { GetLogByIdArg, normalizeGetLogByIdArg } from "./logsApi.utils";
 import { RoutingRule } from "@/lib/types/routingRules";
 
+// Which table the dashboard stats/histogram endpoints read. "general" is the default (param omitted).
+export type DashboardDataSource = "general" | "proxy";
+
+const sourceParams = (source?: DashboardDataSource) => (source === "proxy" ? { source } : {});
+
 // Helper function to build filter params
 function buildFilterParams(filters: LogFilters): Record<string, string | number> {
 	const params: Record<string, string | number> = {};
@@ -226,12 +231,14 @@ export const logsApi = baseApi.injectEndpoints({
 				// exact response they got before, and a different RTK cache entry, so
 				// views that do not need the comparison never pay for the extra query.
 				comparePrevious?: boolean;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters, comparePrevious }) => ({
+			query: ({ filters, comparePrevious, source }) => ({
 				url: "/logs/stats",
 				params: {
 					...buildFilterParams(filters),
+					...sourceParams(source),
 					...(comparePrevious ? { compare_to_previous: true } : {}),
 				},
 			}),
@@ -243,11 +250,12 @@ export const logsApi = baseApi.injectEndpoints({
 			LogsHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -257,11 +265,12 @@ export const logsApi = baseApi.injectEndpoints({
 			TokenHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/tokens",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -273,11 +282,12 @@ export const logsApi = baseApi.injectEndpoints({
 				filters: LogFilters;
 				// Overrides the bucket width the server derives from the time range.
 				bucketSizeSeconds?: number;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters, bucketSizeSeconds }) => ({
+			query: ({ filters, bucketSizeSeconds, source }) => ({
 				url: "/logs/histogram/cost",
-				params: { ...buildFilterParams(filters), ...(bucketSizeSeconds ? { bucket_size: bucketSizeSeconds } : {}) },
+				params: { ...buildFilterParams(filters), ...sourceParams(source), ...(bucketSizeSeconds ? { bucket_size: bucketSizeSeconds } : {}) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -287,12 +297,13 @@ export const logsApi = baseApi.injectEndpoints({
 			ModelHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 				groupBy?: ModelGroupBy;
 			}
 		>({
-			query: ({ filters, groupBy }) => ({
+			query: ({ filters, source, groupBy }) => ({
 				url: "/logs/histogram/models",
-				params: { ...buildFilterParams(filters), ...buildModelGroupByParams(groupBy) },
+				params: { ...buildFilterParams(filters), ...sourceParams(source), ...buildModelGroupByParams(groupBy) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -302,11 +313,12 @@ export const logsApi = baseApi.injectEndpoints({
 			LatencyHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/latency",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -316,11 +328,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ThroughputHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/throughput",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -330,11 +343,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ProviderThroughputHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/throughput/by-provider",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -344,11 +358,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ProviderCostHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/cost/by-provider",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -358,11 +373,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ProviderTokenHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/tokens/by-provider",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -372,11 +388,12 @@ export const logsApi = baseApi.injectEndpoints({
 			ProviderLatencyHistogramResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 			}
 		>({
-			query: ({ filters }) => ({
+			query: ({ filters, source }) => ({
 				url: "/logs/histogram/latency/by-provider",
-				params: buildFilterParams(filters),
+				params: { ...buildFilterParams(filters), ...sourceParams(source) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -388,14 +405,15 @@ export const logsApi = baseApi.injectEndpoints({
 			ModelRankingsResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 				limit?: number;
 				all?: boolean;
 				groupBy?: ModelGroupBy;
 			}
 		>({
-			query: ({ filters, limit, all, groupBy }) => ({
+			query: ({ filters, source, limit, all, groupBy }) => ({
 				url: "/logs/rankings",
-				params: { ...buildFilterParams(filters), ...buildRankingLimitParams(limit, all), ...buildModelGroupByParams(groupBy) },
+				params: { ...buildFilterParams(filters), ...sourceParams(source), ...buildRankingLimitParams(limit, all), ...buildModelGroupByParams(groupBy) },
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -404,14 +422,15 @@ export const logsApi = baseApi.injectEndpoints({
 			DimensionRankingsResponse,
 			{
 				filters: LogFilters;
+				source?: DashboardDataSource;
 				dimension: RankingDimension;
 				limit?: number;
 				all?: boolean;
 			}
 		>({
-			query: ({ filters, dimension, limit, all }) => ({
+			query: ({ filters, source, dimension, limit, all }) => ({
 				url: "/logs/rankings/by-dimension",
-				params: { ...buildFilterParams(filters), dimension, ...buildRankingLimitParams(limit, all) },
+				params: { ...buildFilterParams(filters), ...sourceParams(source), dimension, ...buildRankingLimitParams(limit, all) },
 			}),
 			providesTags: ["Logs"],
 		}),

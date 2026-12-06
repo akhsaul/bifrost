@@ -13,12 +13,17 @@ import {
 import { buildCSV, downloadCSV } from "@/lib/utils/csv";
 import { Download, FileSpreadsheet, FileText, Loader2 } from "lucide-react";
 import { useCallback, useState } from "react";
-import { type DashboardData, type DashboardTab, type ExportTab, getCSVSections, getExportTabLabel } from "../utils/exportUtils";
+import { type DashboardData, type DashboardTab, type ExportTab, getCSVSectionsBySource, getExportTabLabel } from "../utils/exportUtils";
+import type { DashboardSource } from "./dashboardSourceSelector";
+import { panelSources, type PanelSource } from "./sourcePanels";
 import { useTranslation } from "react-i18next";
 import { withBasePath } from "@/lib/utils/basePath";
 
 interface ExportPopoverProps {
-	getData: () => DashboardData;
+	/** Export data of one panel source. */
+	getData: (panelSource: PanelSource) => DashboardData;
+	/** Which sources the dashboard shows; the export covers the same ones. */
+	source: DashboardSource;
 	/** The tab currently open, offered as the "this tab only" export scope. */
 	activeTab: DashboardTab;
 	/** Enters export mode, loads the scoped tabs' uncapped data and waits for it to render. */
@@ -29,7 +34,7 @@ interface ExportPopoverProps {
 }
 
 /** Dashboard export menu: CSV or PDF, for the active tab or every tab. */
-export function ExportPopover({ getData, activeTab, onPreloadData, onPdfExport, onExportDone }: ExportPopoverProps) {
+export function ExportPopover({ getData, source, activeTab, onPreloadData, onPdfExport, onExportDone }: ExportPopoverProps) {
 	const { t } = useTranslation("observability");
 	const [exporting, setExporting] = useState(false);
 
@@ -40,7 +45,7 @@ export function ExportPopover({ getData, activeTab, onPreloadData, onPdfExport, 
 			setExporting(true);
 			try {
 				await onPreloadData(scope);
-				const sections = getCSVSections(getData(), scope);
+				const sections = getCSVSectionsBySource(panelSources(source).map((panelSource) => ({ panelSource, data: getData(panelSource) })), scope, source === "all");
 				const parts: string[] = [];
 				for (const section of sections) {
 					if (section.csv.rows.length === 0) continue;
@@ -56,7 +61,7 @@ export function ExportPopover({ getData, activeTab, onPreloadData, onPdfExport, 
 				setExporting(false);
 			}
 		},
-		[getData, onPreloadData, onExportDone, fileName],
+		[getData, source, onPreloadData, onExportDone, fileName],
 	);
 
 	const handlePdfExport = useCallback(

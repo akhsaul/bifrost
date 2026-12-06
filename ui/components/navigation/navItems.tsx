@@ -275,7 +275,7 @@ export function useNavItems(): NavItem[] {
 				subItems: [
 					{
 						id: "proxy.dashboard",
-						title: "Dashboard",
+						title: "Proxy Logs",
 						url: "/workspace/proxy",
 						icon: ChartColumnBig,
 						description: "Monitor Antigravity proxy traffic and block unwanted endpoints or domains",

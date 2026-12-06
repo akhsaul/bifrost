@@ -14,7 +14,6 @@ import {
 	useGetProxyLogsHistogramQuery,
 	useGetProxyLogsLatencyHistogramQuery,
 	useGetProxyLogsQuery,
-	useGetProxyLogsTokenHistogramQuery,
 	useGetProxyLogStatsQuery,
 	useLazyGetProxyLogsQuery,
 } from "@/lib/store";
@@ -22,6 +21,7 @@ import type { ProxyBlockAction, ProxyLog, ProxyLogFilters, ProxyLogPagination } 
 import { getRangeForPeriod } from "@/lib/utils/timeRange";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { Check, Copy, Info, ShieldCheck } from "lucide-react";
+import { useQueryStates } from "nuqs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ProxyBlockRuleSheet } from "./views/proxyBlockRuleSheet";
@@ -30,6 +30,7 @@ import { ProxyHeaderView } from "./views/proxyHeaderView";
 import { ProxyLogDetailSheet } from "./views/proxyLogDetailSheet";
 import { ProxyMetricStrip } from "./views/proxyMetricStrip";
 import { PROXY_TABLE_COLUMN_IDS, PROXY_TABLE_COLUMN_LABELS, ProxyTrafficTable } from "./views/proxyTrafficTable";
+import { DEFAULT_PROXY_PERIOD, proxyUrlStateParsers } from "./proxyUrlState";
 import { ProxyVolumeChart } from "./views/proxyVolumeChart";
 
 type BlockPreset = {
@@ -47,29 +48,44 @@ export default function ProxyDashboardPage() {
 	const hasRoutingDelete = useRbac(RbacResource.RoutingRules, RbacOperation.Delete);
 
 	const [activeTab, setActiveTab] = useState<"logs" | "block-rules">("logs");
-	const [period, setPeriod] = useState<string>("24h");
-	const [polling, setPolling] = useState<boolean>(true);
 	const [grouped, setGrouped] = useState<boolean>(false);
 	const [isChartOpen, setIsChartOpen] = useState<boolean>(true);
 	const [isZoomed, setIsZoomed] = useState<boolean>(false);
 
+	const [pageSizePref] = useTablePageSizePreference("bifrost.proxyLogs.pageSize");
+
+	// URL state mirrors the Logs page so views are shareable and survive reloads.
+	const [urlState, setUrlState] = useQueryStates(proxyUrlStateParsers(pageSizePref), { history: "replace" });
+	const { period, polling, selected_log: selectedLogId } = urlState;
+	const setPeriod = useCallback((next: string) => void setUrlState({ period: next }), [setUrlState]);
+	const setPolling = useCallback((next: boolean) => void setUrlState({ polling: next }), [setUrlState]);
+
 	const [filters, setFilters] = useState<ProxyLogFilters>(() => {
-		const { from, to } = getRangeForPeriod("24h");
+		const { from, to } = getRangeForPeriod(period || DEFAULT_PROXY_PERIOD);
 		return {
 			proxy_scope: "antigravity",
-			period: "24h",
+			period: period || DEFAULT_PROXY_PERIOD,
 			start_time: from.toISOString(),
 			end_time: to.toISOString(),
 		};
 	});
 
-	const [pageSizePref] = useTablePageSizePreference("bifrost.proxyLogs.pageSize");
-	const [pagination, setPagination] = useState<ProxyLogPagination>({
-		limit: pageSizePref || 25,
-		offset: 0,
-		sort_by: "timestamp",
-		order: "desc",
-	});
+	const pagination: ProxyLogPagination = useMemo(
+		() => ({
+			limit: urlState.limit,
+			offset: urlState.offset,
+			sort_by: urlState.sort_by as ProxyLogPagination["sort_by"],
+			order: urlState.order as ProxyLogPagination["order"],
+		}),
+		[urlState.limit, urlState.offset, urlState.sort_by, urlState.order],
+	);
+	const setPagination = useCallback(
+		(next: ProxyLogPagination | ((prev: ProxyLogPagination) => ProxyLogPagination)) => {
+			const value = typeof next === "function" ? next(pagination) : next;
+			void setUrlState({ limit: value.limit, offset: value.offset, sort_by: value.sort_by, order: value.order });
+		},
+		[pagination, setUrlState],
+	);
 
 	const {
 		entries: columnEntries,
@@ -111,7 +127,6 @@ export default function ProxyDashboardPage() {
 	} = useGetProxyLogStatsQuery(queryFilters, queryPollingOpts);
 
 	const { data: volumeHistogram, refetch: refetchVolume } = useGetProxyLogsHistogramQuery(queryFilters, queryPollingOpts);
-	const { data: tokenHistogram, refetch: refetchTokens } = useGetProxyLogsTokenHistogramQuery(queryFilters, queryPollingOpts);
 	const { data: costHistogram, refetch: refetchCost } = useGetProxyLogsCostHistogramQuery(
 		{ filters: queryFilters },
 		queryPollingOpts,
@@ -125,9 +140,8 @@ export default function ProxyDashboardPage() {
 	const [deleteProxyLogs] = useDeleteProxyLogsMutation();
 	const [triggerChainQuery] = useLazyGetProxyLogsQuery();
 
-	const [selectedLog, setSelectedLog] = useState<ProxyLog | null>(null);
-	const [detailOpen, setDetailOpen] = useState(false);
-	const [openLogId, setOpenLogId] = useState<string | null>(null);
+	const detailOpen = selectedLogId !== "";
+	const setSelectedLogId = useCallback((id: string) => void setUrlState({ selected_log: id }), [setUrlState]);
 	const [blockSheetOpen, setBlockSheetOpen] = useState(false);
 	const [blockPreset, setBlockPreset] = useState<BlockPreset | null>(null);
 
@@ -140,10 +154,9 @@ export default function ProxyDashboardPage() {
 		void refetchLogs();
 		void refetchStats();
 		void refetchVolume();
-		void refetchTokens();
 		void refetchCost();
 		void refetchLatency();
-	}, [refetchLogs, refetchStats, refetchVolume, refetchTokens, refetchCost, refetchLatency]);
+	}, [refetchLogs, refetchStats, refetchVolume, refetchCost, refetchLatency]);
 
 	const { subscribe } = useWebSocket();
 	useEffect(() => {
@@ -201,7 +214,7 @@ export default function ProxyDashboardPage() {
 	}, []);
 
 	const handleResetZoom = useCallback(() => {
-		handlePeriodChange("24h");
+		handlePeriodChange(DEFAULT_PROXY_PERIOD);
 	}, [handlePeriodChange]);
 
 	const handleToggleChain = useCallback(
@@ -246,17 +259,14 @@ export default function ProxyDashboardPage() {
 			try {
 				await deleteProxyLogs([id]).unwrap();
 				setSelectedIds((prev) => prev.filter((x) => x !== id));
-				if (selectedLog?.id === id) {
-					setDetailOpen(false);
-					setSelectedLog(null);
-				}
+				if (selectedLogId === id) setSelectedLogId("");
 				toast.success("Proxy log deleted.");
 				refreshAll();
 			} catch (err) {
 				toast.error(getErrorMessage(err));
 			}
 		},
-		[deleteProxyLogs, selectedLog, refreshAll],
+		[deleteProxyLogs, selectedLogId, setSelectedLogId, refreshAll],
 	);
 
 	const handleBulkDelete = useCallback(async () => {
@@ -310,20 +320,25 @@ export default function ProxyDashboardPage() {
 		}
 	}, [caInfo?.ca_cert_path]);
 
-	const effectiveDetailLog = openLogId ? ({ ...(selectedLog ?? logs[0]), id: openLogId } as ProxyLog) : selectedLog;
+	// The sheet fetches the full row by id, so a stub is enough when the row is not on the current page.
+	const effectiveDetailLog = useMemo(() => {
+		if (!selectedLogId) return null;
+		const fromChains = Object.values(chainChildrenMap).flat();
+		return logs.find((l) => l.id === selectedLogId) ?? fromChains.find((l) => l.id === selectedLogId) ?? ({ id: selectedLogId } as ProxyLog);
+	}, [selectedLogId, logs, chainChildrenMap]);
 
 	return (
-		<div className="flex h-full min-h-0 flex-col gap-3 p-4">
+		<div className="flex h-full min-h-0 flex-col gap-3">
 			<Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "logs" | "block-rules")} className="flex min-h-0 flex-1 flex-col gap-3">
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="flex items-center gap-3">
 						<div className="flex items-center gap-1.5">
-							<h1 className="text-base font-semibold tracking-tight">Proxy Dashboard</h1>
+							<h1 className="text-base font-semibold tracking-tight">Proxy Logs</h1>
 							<Tooltip>
 								<TooltipTrigger asChild>
 									<button
 										type="button"
-										aria-label="About Proxy Dashboard"
+										aria-label="About Proxy Logs"
 										className="text-muted-foreground hover:text-foreground inline-flex items-center rounded-sm p-0.5 transition-colors"
 									>
 										<Info className="h-3.5 w-3.5" />
@@ -411,7 +426,6 @@ export default function ProxyDashboardPage() {
 						<ProxyMetricStrip
 							stats={statsData}
 							histogram={volumeHistogram}
-							tokenHistogram={tokenHistogram}
 							costHistogram={costHistogram}
 							latencyHistogram={latencyHistogram}
 							loading={isFetchingStats && !statsData}
@@ -438,11 +452,7 @@ export default function ProxyDashboardPage() {
 							totalCount={totalCount}
 							pagination={pagination}
 							onPaginationChange={setPagination}
-							onSelectLog={(row) => {
-								setOpenLogId(null);
-								setSelectedLog(row);
-								setDetailOpen(true);
-							}}
+							onSelectLog={(row) => setSelectedLogId(row.id)}
 							onDeleteLog={hasLogsDelete ? handleDeleteLog : undefined}
 							loading={isFetchingLogs}
 							grouped={grouped}
@@ -476,19 +486,15 @@ export default function ProxyDashboardPage() {
 				log={effectiveDetailLog}
 				open={detailOpen}
 				onOpenChange={(next) => {
-					setDetailOpen(next);
-					if (!next) setOpenLogId(null);
+					if (!next) setSelectedLogId("");
 				}}
 				onQuickBlock={hasRoutingCreate ? handleQuickBlock : undefined}
 				onDelete={hasLogsDelete ? (item) => void handleDeleteLog(item.id) : undefined}
 				onFilterByParentRequestId={(parentId) => {
 					handleFiltersChange({ ...filters, parent_request_id: parentId });
-					setDetailOpen(false);
+					setSelectedLogId("");
 				}}
-				onOpenLog={(id) => {
-					setOpenLogId(id);
-					setDetailOpen(true);
-				}}
+				onOpenLog={setSelectedLogId}
 			/>
 
 			<ProxyBlockRuleSheet open={blockSheetOpen} onOpenChange={setBlockSheetOpen} preset={blockPreset} />

@@ -1513,16 +1513,29 @@ func (h *LoggingHandler) getLogsStats(ctx *fasthttp.RequestCtx) {
 	}
 	parseMetadataFilters(ctx, filters)
 
-	stats, err := h.logManager.GetStats(ctx, filters)
-	if err != nil {
-		logger.Error("failed to get log stats: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Stats calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
+	serveBySource(h, ctx, source, "Stats",
+		func() (*LogStatsResponse, error) { return h.generalStatsResponse(ctx, filters) },
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*LogStatsResponse, error) {
+			stats, err := store.GetProxyLogStats(safeProxyContext(ctx), proxyFilters)
+			if err != nil {
+				return nil, err
+			}
+			return &LogStatsResponse{SearchStats: *proxyStatsToSearchStats(stats)}, nil
+		})
+}
+
+// generalStatsResponse computes the logs-table stats, plus the previous-period comparison when requested.
+func (h *LoggingHandler) generalStatsResponse(ctx *fasthttp.RequestCtx, filters *logstore.SearchFilters) (*LogStatsResponse, error) {
+	stats, err := h.logManager.GetStats(ctx, filters)
+	if err != nil {
+		return nil, err
+	}
 	if stats == nil {
-		logger.Error("log stats returned no result")
-		SendError(ctx, fasthttp.StatusInternalServerError, "Stats calculation returned no result")
-		return
+		return nil, fmt.Errorf("stats calculation returned no result")
 	}
 
 	response := &LogStatsResponse{SearchStats: *stats}
@@ -1547,7 +1560,7 @@ func (h *LoggingHandler) getLogsStats(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	SendJSON(ctx, response)
+	return response, nil
 }
 
 // LogStatsResponse is the GET /api/logs/stats payload. SearchStats is embedded so
@@ -1600,14 +1613,17 @@ func (h *LoggingHandler) getLogsHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get log histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Histogram",
+		func() (*logstore.HistogramResult, error) {
+			return h.logManager.GetHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.HistogramResult, error) {
+			return store.GetProxyLogsHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // calculateBucketSize determines appropriate bucket size based on time range
@@ -1844,14 +1860,17 @@ func (h *LoggingHandler) getLogsTokenHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetTokenHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get token histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Token histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Token histogram",
+		func() (*logstore.TokenHistogramResult, error) {
+			return h.logManager.GetTokenHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.TokenHistogramResult, error) {
+			return store.GetProxyLogsTokenHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsCostHistogram handles GET /api/logs/histogram/cost - Get time-bucketed cost data with model breakdown
@@ -1870,14 +1889,17 @@ func (h *LoggingHandler) getLogsCostHistogram(ctx *fasthttp.RequestCtx) {
 		bucketSizeSeconds = size
 	}
 
-	result, err := h.logManager.GetCostHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get cost histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Cost histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Cost histogram",
+		func() (*logstore.CostHistogramResult, error) {
+			return h.logManager.GetCostHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.CostHistogramResult, error) {
+			return store.GetProxyLogsCostHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsModelHistogram handles GET /api/logs/histogram/models - Get time-bucketed model usage with success/error breakdown
@@ -1888,14 +1910,17 @@ func (h *LoggingHandler) getLogsModelHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetModelHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get model histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Model histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Model histogram",
+		func() (*logstore.ModelHistogramResult, error) {
+			return h.logManager.GetModelHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ModelHistogramResult, error) {
+			return store.GetProxyLogsModelHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsLatencyHistogram handles GET /api/logs/histogram/latency - Get time-bucketed latency percentiles
@@ -1906,14 +1931,17 @@ func (h *LoggingHandler) getLogsLatencyHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetLatencyHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get latency histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Latency histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Latency histogram",
+		func() (*logstore.LatencyHistogramResult, error) {
+			return h.logManager.GetLatencyHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.LatencyHistogramResult, error) {
+			return store.GetProxyLogsLatencyHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsProviderCostHistogram handles GET /api/logs/histogram/cost/by-provider - Get time-bucketed cost data with provider breakdown
@@ -1924,14 +1952,17 @@ func (h *LoggingHandler) getLogsProviderCostHistogram(ctx *fasthttp.RequestCtx) 
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetProviderCostHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get provider cost histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider cost histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Provider cost histogram",
+		func() (*logstore.ProviderCostHistogramResult, error) {
+			return h.logManager.GetProviderCostHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderCostHistogramResult, error) {
+			return store.GetProxyLogsProviderCostHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsProviderTokenHistogram handles GET /api/logs/histogram/tokens/by-provider - Get time-bucketed token usage with provider breakdown
@@ -1942,14 +1973,17 @@ func (h *LoggingHandler) getLogsProviderTokenHistogram(ctx *fasthttp.RequestCtx)
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetProviderTokenHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get provider token histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider token histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Provider token histogram",
+		func() (*logstore.ProviderTokenHistogramResult, error) {
+			return h.logManager.GetProviderTokenHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderTokenHistogramResult, error) {
+			return store.GetProxyLogsProviderTokenHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsProviderLatencyHistogram handles GET /api/logs/histogram/latency/by-provider - Get time-bucketed latency percentiles with provider breakdown
@@ -1960,14 +1994,17 @@ func (h *LoggingHandler) getLogsProviderLatencyHistogram(ctx *fasthttp.RequestCt
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetProviderLatencyHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get provider latency histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider latency histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Provider latency histogram",
+		func() (*logstore.ProviderLatencyHistogramResult, error) {
+			return h.logManager.GetProviderLatencyHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderLatencyHistogramResult, error) {
+			return store.GetProxyLogsProviderLatencyHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsThroughputHistogram handles GET /api/logs/histogram/throughput - Get time-bucketed token-generation throughput (tokens/sec)
@@ -1978,14 +2015,17 @@ func (h *LoggingHandler) getLogsThroughputHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetThroughputHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get throughput histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Throughput histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Throughput histogram",
+		func() (*logstore.ThroughputHistogramResult, error) {
+			return h.logManager.GetThroughputHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ThroughputHistogramResult, error) {
+			return store.GetProxyLogsThroughputHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // getLogsProviderThroughputHistogram handles GET /api/logs/histogram/throughput/by-provider - Get time-bucketed tokens/sec with provider breakdown
@@ -1996,14 +2036,17 @@ func (h *LoggingHandler) getLogsProviderThroughputHistogram(ctx *fasthttp.Reques
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	result, err := h.logManager.GetProviderThroughputHistogram(ctx, filters, bucketSizeSeconds)
-	if err != nil {
-		logger.Error("failed to get provider throughput histogram: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider throughput histogram calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Provider throughput histogram",
+		func() (*logstore.ProviderThroughputHistogramResult, error) {
+			return h.logManager.GetProviderThroughputHistogram(ctx, filters, bucketSizeSeconds)
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderThroughputHistogramResult, error) {
+			return store.GetProxyLogsProviderThroughputHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
+		})
 }
 
 // parseDimension extracts and validates the "dimension" query parameter.
@@ -2167,15 +2210,15 @@ func (h *LoggingHandler) getModelRankings(ctx *fasthttp.RequestCtx) {
 	if !ParseRankingLimit(ctx, filters) || !ParseModelGroupBy(ctx, filters) {
 		return
 	}
-
-	result, err := h.logManager.GetModelRankings(ctx, filters)
-	if err != nil {
-		logger.Error("failed to get model rankings: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Model rankings calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Model rankings",
+		func() (*logstore.ModelRankingResult, error) { return h.logManager.GetModelRankings(ctx, filters) },
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ModelRankingResult, error) {
+			return store.GetProxyLogsModelRankings(safeProxyContext(ctx), proxyFilters, filters.RankingLimit)
+		})
 }
 
 // getDimensionRankings validates and serves rankings for the requested attribution dimension.
@@ -2198,15 +2241,22 @@ func (h *LoggingHandler) getDimensionRankings(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	result, err := h.logManager.GetDimensionRankings(ctx, filters, dim)
-	if err != nil {
-		logger.Error("failed to get dimension rankings: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Dimension rankings calculation failed: %v", err))
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
 		return
 	}
-	h.applyCurrentRankingNames(ctx, result)
-
-	SendJSON(ctx, result)
+	serveBySource(h, ctx, source, "Dimension rankings",
+		func() (*logstore.DimensionRankingResult, error) {
+			result, err := h.logManager.GetDimensionRankings(ctx, filters, dim)
+			if err != nil {
+				return nil, err
+			}
+			h.applyCurrentRankingNames(ctx, result)
+			return result, nil
+		},
+		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.DimensionRankingResult, error) {
+			return store.GetProxyLogsDimensionRankings(safeProxyContext(ctx), proxyFilters, dim, filters.RankingLimit)
+		})
 }
 
 // RankingNameResolver returns the current display name of each id of one

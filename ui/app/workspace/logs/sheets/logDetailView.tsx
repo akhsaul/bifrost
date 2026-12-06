@@ -656,6 +656,8 @@ interface LogDetailViewProps {
 	variant?: "sheet" | "embedded";
 	/** Preloaded fallback chain (used by proxy detail sheet to avoid querying /api/logs). */
 	fallbackChainOverride?: LogEntry[];
+	/** Extra informational content rendered at the top of the "More details" section. */
+	extraDetails?: ReactNode;
 }
 
 // Explains an empty Raw JSON tab. Raw payloads are only persisted when the
@@ -725,6 +727,7 @@ export function LogDetailView({
 	onOpenLog,
 	variant = "sheet",
 	fallbackChainOverride,
+	extraDetails,
 }: LogDetailViewProps) {
 	const embedded = variant === "embedded";
 	const { t } = useTranslation("observability");
@@ -1382,6 +1385,7 @@ export function LogDetailView({
 						</span>
 					</summary>
 					<div className="space-y-4 border-t px-4 py-4 md:px-6">
+						{extraDetails}
 						<div className="space-y-4">
 							<BlockHeader title={t("logs.detail.timings")} />
 							<div className="grid w-full grid-cols-1 items-center justify-between gap-4 md:grid-cols-3">
@@ -2643,7 +2647,7 @@ export function LogDetailView({
 											<>
 												<DottedSeparator />
 												<div className="space-y-4">
-													<BlockHeader title={isPassthrough ? "PROXY HEADERS (INCOMING)" : "CLIENT HEADERS"} />
+													<BlockHeader title={"Client Headers"} />
 													<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
 														{clientHeaders.map(([key, value]) => (
 															<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />
@@ -2656,7 +2660,7 @@ export function LogDetailView({
 											<>
 												<DottedSeparator />
 												<div className="space-y-4">
-													<BlockHeader title={isPassthrough ? "PROXY HEADERS (OUTGOING)" : "OUTGOING BIFROST"} />
+													<BlockHeader title={"Outgoing Headers"} />
 													<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
 														{Object.entries(outgoingHeaders).map(([key, value]) => (
 															<LogEntryDetailsView key={key} className="w-full" label={key} value={value} />

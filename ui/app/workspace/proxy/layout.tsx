@@ -13,7 +13,7 @@ function RouteComponent() {
 		return hasLogsAccess || hasRoutingRulesAccess || hasSettingsAccess ? <Outlet /> : <NoPermissionView entity="proxy" />;
 	}
 	if (!hasLogsAccess) {
-		return <NoPermissionView entity="proxy dashboard" />;
+		return <NoPermissionView entity="proxy logs" />;
 	}
 	return <ProxyDashboardPage />;
 }

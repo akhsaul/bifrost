@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ComboboxSelect, type ComboboxSelectOption } from "@/components/ui/combobox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AttributionCell } from "@/components/logAttributionCell";
 import { DEFAULT_PAGE_SIZE_OPTIONS, useTablePageSizePreference } from "@/lib/hooks/useTablePageSizePreference";
 import { getLocale } from "@/lib/i18n";
 import type { DisplayProxyLog, ProxyLog, ProxyLogPagination } from "@/lib/types/proxyControl";
@@ -39,6 +40,7 @@ export const PROXY_TABLE_COLUMN_IDS = [
 	"target_domain",
 	"endpoint_path",
 	"model",
+	"key",
 	"tokens",
 	"cost",
 	"latency",
@@ -53,6 +55,7 @@ export const PROXY_TABLE_COLUMN_LABELS: Record<string, string> = {
 	target_domain: "Target Domain",
 	endpoint_path: "Endpoint",
 	model: "Model",
+	key: "Key",
 	tokens: "Tokens",
 	cost: "Cost",
 	latency: "Latency",
@@ -406,6 +409,12 @@ export function ProxyTrafficTable({
 				},
 			},
 			{
+				id: "key",
+				size: 150,
+				header: () => <span className="text-xs font-medium">Key</span>,
+				cell: ({ row }) => <AttributionCell name={row.original.selected_key_name} id={row.original.selected_key_id} />,
+			},
+			{
 				id: "tokens",
 				accessorKey: "total_tokens",
 				size: 110,
@@ -594,7 +603,7 @@ export function ProxyTrafficTable({
 	});
 
 	const pageSizeOptions: ComboboxSelectOption[] = useMemo(() => {
-		const opts = new Set<number>([...DEFAULT_PAGE_SIZE_OPTIONS, pagination.limit || 25]);
+		const opts = new Set<number>([...DEFAULT_PAGE_SIZE_OPTIONS, pagination.limit || 10]);
 		return Array.from(opts)
 			.sort((a, b) => a - b)
 			.map((n) => ({ label: String(n), value: String(n) }));
@@ -725,7 +734,7 @@ export function ProxyTrafficTable({
 						<span className="text-muted-foreground">Rows per page</span>
 						<ComboboxSelect
 							options={pageSizeOptions}
-							value={String(pagination.limit || pageSizePref || 25)}
+							value={String(pagination.limit || pageSizePref || 10)}
 							onValueChange={handlePageSizeChange}
 							disableSearch
 							hideClear
