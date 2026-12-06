@@ -675,6 +675,19 @@ func HandleAntigravityChatCompletionStream(
 				responseID = geminiResponse.ResponseID
 			}
 
+			// Antigravity streams emit a trailing metadata-only frame (e.g.
+			// {"response":{},"metadata":{"safetySignals":...}}) after the
+			// finishReason chunk. It carries no candidates or promptFeedback;
+			// passing it to ToBifrostChatCompletionStream would synthesize a
+			// spurious MALFORMED_FUNCTION_CALL finish chunk and re-trigger
+			// terminal Responses events.
+			if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback == nil {
+				if geminiResponse.UsageMetadata == nil || (isResponsesToChatCompletionsFallback && pendingFinalEvent != nil) {
+					applyGeminiUsageMetadata(streamUsage, geminiResponse.UsageMetadata)
+					continue
+				}
+			}
+
 			responses, bifrostErr, isLastChunk := geminiResponse.ToBifrostChatCompletionStream(streamState)
 			if bifrostErr != nil {
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
@@ -683,15 +696,8 @@ func HandleAntigravityChatCompletionStream(
 			}
 
 			if isResponsesToChatCompletionsFallback {
-				if len(responses) == 0 && geminiResponse.UsageMetadata != nil {
-					streamUsage.PromptTokens = int(geminiResponse.UsageMetadata.PromptTokenCount)
-					streamUsage.CompletionTokens = int(geminiResponse.UsageMetadata.CandidatesTokenCount)
-					streamUsage.TotalTokens = int(geminiResponse.UsageMetadata.TotalTokenCount)
-					if geminiResponse.UsageMetadata.CachedContentTokenCount > 0 {
-						streamUsage.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
-							CachedReadTokens: int(geminiResponse.UsageMetadata.CachedContentTokenCount),
-						}
-					}
+				if len(responses) == 0 {
+					applyGeminiUsageMetadata(streamUsage, geminiResponse.UsageMetadata)
 				}
 				for _, response := range responses {
 					if response == nil {
@@ -927,6 +933,20 @@ func mergeGeminiResponses(target *gemini.GenerateContentResponse, source *gemini
 					targetCandidate.Content.Parts = append(targetCandidate.Content.Parts, sourceCandidate.Content.Parts...)
 				}
 			}
+		}
+	}
+}
+
+func applyGeminiUsageMetadata(dst *schemas.BifrostLLMUsage, src *gemini.GenerateContentResponseUsageMetadata) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.PromptTokens = int(src.PromptTokenCount)
+	dst.CompletionTokens = int(src.CandidatesTokenCount)
+	dst.TotalTokens = int(src.TotalTokenCount)
+	if src.CachedContentTokenCount > 0 {
+		dst.PromptTokensDetails = &schemas.ChatPromptTokensDetails{
+			CachedReadTokens: int(src.CachedContentTokenCount),
 		}
 	}
 }

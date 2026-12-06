@@ -3110,3 +3110,129 @@ func TestToolChoiceAllowedTools_CustomEntryNameSurvivesResponses(t *testing.T) {
 		t.Fatalf("chat entry = %+v", back)
 	}
 }
+
+func TestToBifrostResponsesStreamResponse_DoesNotDuplicateToolCallsOnRepeatedFinishAndPreservesOrder(t *testing.T) {
+	state := AcquireChatToResponsesStreamState()
+	defer ReleaseChatToResponsesStreamState(state)
+
+	role := string(ChatMessageRoleAssistant)
+	toolCallsFinish := string(BifrostFinishReasonToolCalls)
+	stopFinish := string(BifrostFinishReasonStop)
+	fnA := "read_file"
+	fnB := "run_command"
+	idA := "call_first"
+	idB := "call_second"
+
+	var all []*BifrostResponsesStreamResponse
+	all = append(all, (&BifrostChatResponse{
+		ID:    "chatcmpl-dup-test",
+		Model: "test-model",
+		Choices: []BifrostResponseChoice{{
+			ChatStreamResponseChoice: &ChatStreamResponseChoice{
+				Delta: &ChatStreamResponseChoiceDelta{Role: &role},
+			},
+		}},
+	}).ToBifrostResponsesStreamResponse(state)...)
+
+	for _, tc := range []ChatAssistantMessageToolCall{
+		{Index: 0, ID: &idA, Function: ChatAssistantMessageToolCallFunction{Name: &fnA, Arguments: `{"path":"a.go"}`}},
+		{Index: 1, ID: &idB, Function: ChatAssistantMessageToolCallFunction{Name: &fnB, Arguments: `{"cmd":"ls"}`}},
+	} {
+		all = append(all, (&BifrostChatResponse{
+			ID:    "chatcmpl-dup-test",
+			Model: "test-model",
+			Choices: []BifrostResponseChoice{{
+				ChatStreamResponseChoice: &ChatStreamResponseChoice{
+					Delta: &ChatStreamResponseChoiceDelta{
+						ToolCalls: []ChatAssistantMessageToolCall{tc},
+					},
+				},
+			}},
+		}).ToBifrostResponsesStreamResponse(state)...)
+	}
+
+	// Simulate first finish chunk followed by a spurious second finish chunk (e.g. trailing metadata).
+	for _, finish := range []*string{&toolCallsFinish, &stopFinish} {
+		all = append(all, (&BifrostChatResponse{
+			ID:    "chatcmpl-dup-test",
+			Model: "test-model",
+			Choices: []BifrostResponseChoice{{
+				FinishReason: finish,
+				ChatStreamResponseChoice: &ChatStreamResponseChoice{
+					Delta: &ChatStreamResponseChoiceDelta{},
+				},
+			}},
+		}).ToBifrostResponsesStreamResponse(state)...)
+	}
+
+	var doneItemIDs []string
+	var itemDoneIDs []string
+	for _, evt := range all {
+		if evt == nil {
+			continue
+		}
+		if evt.Type == ResponsesStreamResponseTypeFunctionCallArgumentsDone && evt.ItemID != nil {
+			doneItemIDs = append(doneItemIDs, *evt.ItemID)
+		}
+		if evt.Type == ResponsesStreamResponseTypeOutputItemDone && evt.Item != nil && evt.Item.ID != nil {
+			itemDoneIDs = append(itemDoneIDs, *evt.Item.ID)
+		}
+	}
+
+	if len(doneItemIDs) != 2 || doneItemIDs[0] != idA || doneItemIDs[1] != idB {
+		t.Fatalf("FunctionCallArgumentsDone item IDs = %v, want [%s %s]", doneItemIDs, idA, idB)
+	}
+	if len(itemDoneIDs) != 2 || itemDoneIDs[0] != idA || itemDoneIDs[1] != idB {
+		t.Fatalf("OutputItemDone item IDs = %v, want [%s %s]", itemDoneIDs, idA, idB)
+	}
+}
+
+func BenchmarkToBifrostResponsesStreamResponse_ToolCallsFinish(b *testing.B) {
+	role := string(ChatMessageRoleAssistant)
+	toolCallsFinish := string(BifrostFinishReasonToolCalls)
+	fnA := "read_file"
+	idA := "call_first"
+	roleChunk := &BifrostChatResponse{
+		ID:    "chatcmpl-bench",
+		Model: "test-model",
+		Choices: []BifrostResponseChoice{{
+			ChatStreamResponseChoice: &ChatStreamResponseChoice{
+				Delta: &ChatStreamResponseChoiceDelta{Role: &role},
+			},
+		}},
+	}
+	tcChunk := &BifrostChatResponse{
+		ID:    "chatcmpl-bench",
+		Model: "test-model",
+		Choices: []BifrostResponseChoice{{
+			ChatStreamResponseChoice: &ChatStreamResponseChoice{
+				Delta: &ChatStreamResponseChoiceDelta{
+					ToolCalls: []ChatAssistantMessageToolCall{{
+						Index:    0,
+						ID:       &idA,
+						Function: ChatAssistantMessageToolCallFunction{Name: &fnA, Arguments: `{"path":"a.go"}`},
+					}},
+				},
+			},
+		}},
+	}
+	finishChunk := &BifrostChatResponse{
+		ID:    "chatcmpl-bench",
+		Model: "test-model",
+		Choices: []BifrostResponseChoice{{
+			FinishReason: &toolCallsFinish,
+			ChatStreamResponseChoice: &ChatStreamResponseChoice{
+				Delta: &ChatStreamResponseChoiceDelta{},
+			},
+		}},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		state := AcquireChatToResponsesStreamState()
+		_ = roleChunk.ToBifrostResponsesStreamResponse(state)
+		_ = tcChunk.ToBifrostResponsesStreamResponse(state)
+		_ = finishChunk.ToBifrostResponsesStreamResponse(state)
+		ReleaseChatToResponsesStreamState(state)
+	}
+}

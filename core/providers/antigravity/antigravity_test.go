@@ -1710,3 +1710,94 @@ func TestAntigravityProvider_ResponsesStream_RawCaptureAndEOF(t *testing.T) {
 		}
 	})
 }
+
+func TestAntigravityProvider_ResponsesStream_TrailingEmptyMetadataDoesNotDuplicateToolCalls(t *testing.T) {
+	ClearTokenCache()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			// Mirror the real Antigravity SSE stream: thought, parallel functionCalls, STOP+usage,
+			// followed by a trailing empty-response metadata chunk {"response": {}, "metadata": {"safetySignals": ...}}.
+			c0 := `{"response":{"responseId":"resp-ag-dup","candidates":[{"content":{"parts":[{"thought":true,"text":"Planning"}],"role":"model"}}]}}`
+			c1 := `{"response":{"responseId":"resp-ag-dup","candidates":[{"content":{"parts":[{"thoughtSignature":"c2lnMQ==","functionCall":{"id":"call_1","name":"read_file","args":{"Path":"a.go"}}}],"role":"model"}}]}}`
+			c2 := `{"response":{"responseId":"resp-ag-dup","candidates":[{"content":{"parts":[{"functionCall":{"id":"call_2","name":"run_command","args":{"CommandLine":"ls"}}}],"role":"model"}}]}}`
+			c3 := `{"response":{"responseId":"resp-ag-dup","candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}}`
+			c4 := `{"response":{},"traceId":"trace-tail","metadata":{"safetySignals":{"introspectionVerdicts":{"results":[]}}}}`
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: %s\n\ndata: %s\n\ndata: %s\n\n", c0, c1, c2, c3, c4)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	provider, err := NewAntigravityProvider(&schemas.ProviderConfig{
+		NetworkConfig:       schemas.NetworkConfig{BaseURL: server.URL},
+		SendBackRawResponse: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("failed to create provider: %v", err)
+	}
+
+	key := schemas.Key{
+		ID: "test-dup-key",
+		AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+			ProjectID:   schemas.NewSecretVar("test-proj"),
+			AccessToken: schemas.NewSecretVar("mock-access-token"),
+		},
+	}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	req := &schemas.BifrostResponsesRequest{
+		Model: "gemini-4-hydrogen-high",
+		Input: []schemas.ResponsesMessage{{
+			Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+			Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("Check files")},
+		}},
+	}
+
+	postHookRunner := func(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, bErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+		return resp, bErr
+	}
+
+	ch, bErr := provider.ResponsesStream(ctx, postHookRunner, nil, key, req)
+	if bErr != nil {
+		t.Fatalf("ResponsesStream failed: %v", bErr.Error.Message)
+	}
+
+	var argsDoneIDs []string
+	var completedCount int
+	var lastCompleted *schemas.BifrostResponsesStreamResponse
+	for chunk := range ch {
+		if chunk.BifrostError != nil {
+			t.Fatalf("unexpected stream error: %+v", chunk.BifrostError)
+		}
+		sr := chunk.BifrostResponsesStreamResponse
+		if sr == nil {
+			continue
+		}
+		switch sr.Type {
+		case schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDone:
+			if sr.ItemID != nil {
+				argsDoneIDs = append(argsDoneIDs, *sr.ItemID)
+			}
+		case schemas.ResponsesStreamResponseTypeCompleted:
+			completedCount++
+			lastCompleted = sr
+		}
+	}
+
+	if completedCount != 1 {
+		t.Fatalf("expected exactly 1 response.completed event, got %d", completedCount)
+	}
+	if len(argsDoneIDs) != 2 {
+		t.Fatalf("expected 2 function_call_arguments.done events, got %d (%v)", len(argsDoneIDs), argsDoneIDs)
+	}
+	if !strings.HasPrefix(argsDoneIDs[0], "call_1") || argsDoneIDs[1] != "call_2" {
+		t.Fatalf("unexpected function_call_arguments.done order/IDs: %v", argsDoneIDs)
+	}
+	if lastCompleted == nil || lastCompleted.Response == nil || lastCompleted.Response.StopReason == nil || *lastCompleted.Response.StopReason != "tool_calls" {
+		t.Fatalf("expected terminal stop_reason=tool_calls, got %+v", lastCompleted)
+	}
+}

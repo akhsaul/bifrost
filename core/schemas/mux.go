@@ -1983,6 +1983,7 @@ type ChatToResponsesStreamState struct {
 	ReasoningBuffer       strings.Builder     // Accumulated reasoning deltas for reasoning output_item.done
 	CurrentOutputIndex    int                 // Current output index counter
 	ToolCallOutputIndices map[string]int      // Maps tool call ID to output index
+	ToolCallsClosed       bool                // Whether open tool call items have been closed
 	SequenceNumber        int                 // Monotonic sequence number across all chunks
 	ServiceTier           *BifrostServiceTier // Served tier from the latest chunk that carried one
 	Speed                 *string             // Served speed from the latest chunk that carried one
@@ -2057,6 +2058,7 @@ func AcquireChatToResponsesStreamState() *ChatToResponsesStreamState {
 	state.ReasoningItemClosed = false
 	state.ReasoningOutputIndex = 0
 	state.ReasoningBuffer = strings.Builder{}
+	state.ToolCallsClosed = false
 	state.SequenceNumber = 0
 	state.ServiceTier = nil
 	state.Speed = nil
@@ -2099,6 +2101,7 @@ func ReleaseChatToResponsesStreamState(state *ChatToResponsesStreamState) {
 		state.ReasoningItemClosed = false
 		state.ReasoningOutputIndex = 0
 		state.ReasoningBuffer = strings.Builder{}
+		state.ToolCallsClosed = false
 		state.SequenceNumber = 0
 		state.ServiceTier = nil
 		state.Speed = nil
@@ -2370,7 +2373,7 @@ func (cr *BifrostChatResponse) ToBifrostResponsesStreamResponse(state *ChatToRes
 		state.TextItemHasContent = true
 	}
 
-	if len(delta.ToolCalls) > 0 {
+	if len(delta.ToolCalls) > 0 && !state.ToolCallsClosed {
 		// Tool call delta - handle function call arguments
 		toolCall := delta.ToolCalls[0] // Take first tool call
 		contentIndex := 1              // Tool calls use content_index:1
@@ -2632,59 +2635,81 @@ func (cr *BifrostChatResponse) ToBifrostResponsesStreamResponse(state *ChatToRes
 			state.TextItemClosed = true
 		}
 
-		// Close any open tool call items and emit function_call_arguments.done
-		for toolCallID, args := range state.ToolArgumentBuffers {
-			if args != "" {
-				outputIndex := state.ToolCallOutputIndices[toolCallID]
-				itemID := state.ItemIDs[toolCallID]
-				contentIndex := 1 // Tool calls use content_index:1
-				argsCopy := args
-				// Emit function_call_arguments.done with full arguments (no item field, just item_id and arguments)
-				response := &BifrostResponsesStreamResponse{
-					Type:           ResponsesStreamResponseTypeFunctionCallArgumentsDone,
-					SequenceNumber: state.SequenceNumber,
-					OutputIndex:    Ptr(outputIndex),
-					ContentIndex:   Ptr(contentIndex),
-					Arguments:      &argsCopy,
-					ExtraFields:    cr.ExtraFields,
-				}
-				if itemID != "" {
-					response.ItemID = &itemID
-				}
-				responses = append(responses, response)
-				state.SequenceNumber++
-
-				// Emit output_item.done for function call
-				statusFinal := terminalStatus
-				messageType := ResponsesMessageTypeFunctionCall
-				callName, hasName := state.ToolCallNames[toolCallID]
-				var callNamePtr *string
-				if hasName && callName != "" {
-					callNamePtr = &callName
-				}
-				argsValue := args
-				outputItemDone := &ResponsesMessage{
-					Type:   &messageType,
-					Status: &statusFinal,
-					ResponsesToolMessage: &ResponsesToolMessage{
-						CallID:    &toolCallID,
-						Name:      callNamePtr,
-						Arguments: &argsValue,
-					},
-				}
-				if itemID != "" {
-					outputItemDone.ID = &itemID
-				}
-				responses = append(responses, &BifrostResponsesStreamResponse{
-					Type:           ResponsesStreamResponseTypeOutputItemDone,
-					SequenceNumber: state.SequenceNumber,
-					OutputIndex:    Ptr(outputIndex),
-					ContentIndex:   Ptr(contentIndex),
-					Item:           outputItemDone,
-					ExtraFields:    cr.ExtraFields,
-				})
-				state.SequenceNumber++
+		// Collect tool call IDs sorted by outputIndex so both closing events and
+		// completed output preserve deterministic upstream ordering.
+		type toolCallEntry struct {
+			toolCallID  string
+			outputIndex int
+		}
+		var toolCallEntries []toolCallEntry
+		if len(state.ToolCallOutputIndices) > 0 {
+			toolCallEntries = make([]toolCallEntry, 0, len(state.ToolCallOutputIndices))
+			for toolCallID, outputIndex := range state.ToolCallOutputIndices {
+				toolCallEntries = append(toolCallEntries, toolCallEntry{toolCallID: toolCallID, outputIndex: outputIndex})
 			}
+			sort.Slice(toolCallEntries, func(i, j int) bool {
+				return toolCallEntries[i].outputIndex < toolCallEntries[j].outputIndex
+			})
+		}
+
+		// Close any open tool call items and emit function_call_arguments.done once.
+		if !state.ToolCallsClosed {
+			for _, entry := range toolCallEntries {
+				toolCallID := entry.toolCallID
+				args := state.ToolArgumentBuffers[toolCallID]
+				if args != "" {
+					outputIndex := entry.outputIndex
+					itemID := state.ItemIDs[toolCallID]
+					contentIndex := 1 // Tool calls use content_index:1
+					argsCopy := args
+					// Emit function_call_arguments.done with full arguments (no item field, just item_id and arguments)
+					response := &BifrostResponsesStreamResponse{
+						Type:           ResponsesStreamResponseTypeFunctionCallArgumentsDone,
+						SequenceNumber: state.SequenceNumber,
+						OutputIndex:    Ptr(outputIndex),
+						ContentIndex:   Ptr(contentIndex),
+						Arguments:      &argsCopy,
+						ExtraFields:    cr.ExtraFields,
+					}
+					if itemID != "" {
+						response.ItemID = &itemID
+					}
+					responses = append(responses, response)
+					state.SequenceNumber++
+
+					// Emit output_item.done for function call
+					statusFinal := terminalStatus
+					messageType := ResponsesMessageTypeFunctionCall
+					callName, hasName := state.ToolCallNames[toolCallID]
+					var callNamePtr *string
+					if hasName && callName != "" {
+						callNamePtr = &callName
+					}
+					argsValue := args
+					outputItemDone := &ResponsesMessage{
+						Type:   &messageType,
+						Status: &statusFinal,
+						ResponsesToolMessage: &ResponsesToolMessage{
+							CallID:    &toolCallID,
+							Name:      callNamePtr,
+							Arguments: &argsValue,
+						},
+					}
+					if itemID != "" {
+						outputItemDone.ID = &itemID
+					}
+					responses = append(responses, &BifrostResponsesStreamResponse{
+						Type:           ResponsesStreamResponseTypeOutputItemDone,
+						SequenceNumber: state.SequenceNumber,
+						OutputIndex:    Ptr(outputIndex),
+						ContentIndex:   Ptr(contentIndex),
+						Item:           outputItemDone,
+						ExtraFields:    cr.ExtraFields,
+					})
+					state.SequenceNumber++
+				}
+			}
+			state.ToolCallsClosed = true
 		}
 
 		// Emit terminal response event.
@@ -2763,19 +2788,6 @@ func (cr *BifrostChatResponse) ToBifrostResponsesStreamResponse(state *ChatToRes
 			}
 			allOutput = append(allOutput, msg)
 		}
-
-		// Collect tool call IDs sorted by outputIndex for deterministic order
-		type toolCallEntry struct {
-			toolCallID  string
-			outputIndex int
-		}
-		var toolCallEntries []toolCallEntry
-		for toolCallID, outputIndex := range state.ToolCallOutputIndices {
-			toolCallEntries = append(toolCallEntries, toolCallEntry{toolCallID: toolCallID, outputIndex: outputIndex})
-		}
-		sort.Slice(toolCallEntries, func(i, j int) bool {
-			return toolCallEntries[i].outputIndex < toolCallEntries[j].outputIndex
-		})
 
 		for _, entry := range toolCallEntries {
 			toolCallID := entry.toolCallID

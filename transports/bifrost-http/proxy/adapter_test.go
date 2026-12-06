@@ -329,4 +329,5 @@ func TestStreamBifrostResponsesWithFirstChunkToAntigravitySSE_ReasoningToolCalls
 	assert.Contains(t, output, `"name":"read_file"`)
 	assert.Contains(t, output, `"usageMetadata"`)
 	assert.Contains(t, output, `"totalTokenCount":20`)
+	assert.Equal(t, 1, strings.Count(output, `"functionCall"`))
 }
