@@ -31,10 +31,10 @@ import { baseApi } from "./baseApi";
 import { GetLogByIdArg, normalizeGetLogByIdArg } from "./logsApi.utils";
 import { RoutingRule } from "@/lib/types/routingRules";
 
-// Which table the dashboard stats/histogram endpoints read. "general" is the default (param omitted).
-export type DashboardDataSource = "general" | "proxy";
+// Which traffic source the dashboard stats/histogram/filterdata endpoints read.
+export type DashboardDataSource = "all" | "general" | "proxy";
 
-const sourceParams = (source?: DashboardDataSource) => (source === "proxy" ? { source } : {});
+const sourceParams = (source?: DashboardDataSource) => (source && source !== "general" ? { source } : {});
 
 // Helper function to build filter params
 function buildFilterParams(filters: LogFilters): Record<string, string | number> {
@@ -447,6 +447,7 @@ export const logsApi = baseApi.injectEndpoints({
 		// any caller that needs the full bundle).
 		getAvailableFilterData: builder.query<
 			{
+				providers?: string[];
 				models?: string[];
 				aliases?: string[];
 				selected_keys?: RedactedDBKey[];
@@ -465,12 +466,16 @@ export const logsApi = baseApi.injectEndpoints({
 				topics?: { id: string; name: string }[];
 				metadata_keys?: Record<string, string[]>;
 			},
-			{ dimensions?: string[]; q?: string } | void
+			{ dimensions?: string[]; q?: string; source?: DashboardDataSource } | void
 		>({
 			query: (arg) => {
 				const dims = arg && "dimensions" in arg ? arg.dimensions : undefined;
 				const q = arg && "q" in arg ? arg.q : undefined;
+				const source = arg && "source" in arg ? arg.source : undefined;
 				const params = new URLSearchParams();
+				if (source) {
+					params.set("source", source);
+				}
 				if (dims && dims.length > 0) {
 					params.set("dimensions", [...dims].sort().join(","));
 				}

@@ -346,6 +346,17 @@ func jsonArrayFieldFanoutFrom(dialect, column, arrayField, field string) (string
 // the same relationship user/virtual_key already have in the column-backed
 // path despite also going through the "compute both" branch there.
 func (s *RDBLogStore) GetJSONFieldDimensionRankings(ctx context.Context, filters SearchFilters, dimension RankingDimension) (*DimensionRankingResult, error) {
+	if s.useStatRecords(filters) {
+		if src, failedOnly, ok := statJSONFieldDimensionSource(s.db.Dialector.Name(), dimension); ok {
+			return s.getStatJSONFieldDimensionRankings(ctx, filters, dimension, src, failedOnly)
+		}
+		if dimension == RankingDimensionFailReason && filters.Source == DashboardSourceProxy {
+			return &DimensionRankingResult{
+				Rankings:  []DimensionRankingWithTrend{},
+				Dimension: dimension,
+			}, nil
+		}
+	}
 	src, ok := jsonFieldDimensionSource(s.db.Dialector.Name(), dimension)
 	if !ok {
 		return nil, fmt.Errorf("invalid ranking dimension: %s", dimension)
@@ -447,6 +458,148 @@ func (s *RDBLogStore) GetJSONFieldDimensionRankings(ctx context.Context, filters
 		}
 		// Export mode can list every value seen in the current period, so the set
 		// binds as one argument instead of one parameter per value.
+		prevQuery = prevQuery.Where(queryscope.InStrings(prevQuery, groupExpr, ids))
+
+		var prevResults []struct {
+			ID            string          `gorm:"column:id"`
+			TotalRequests int64           `gorm:"column:total_requests"`
+			TotalTokens   sql.NullInt64   `gorm:"column:total_tokens"`
+			TotalCost     sql.NullFloat64 `gorm:"column:total_cost"`
+		}
+		prevSelect := fmt.Sprintf(`
+			%s as id,
+			COUNT(*) as total_requests,
+			SUM(total_tokens) as total_tokens,
+			COALESCE(SUM(cost), 0) as total_cost
+		`, groupExpr)
+		if err := prevQuery.
+			Select(prevSelect).
+			Group(groupExpr).
+			Find(&prevResults).Error; err != nil {
+			return nil, fmt.Errorf("failed to get previous period dimension rankings for %s: %w", dimension, err)
+		}
+		for _, r := range prevResults {
+			prevMap[r.ID] = DimensionRankingEntry{
+				ID:            r.ID,
+				TotalRequests: r.TotalRequests,
+				TotalTokens:   r.TotalTokens.Int64,
+				TotalCost:     r.TotalCost.Float64,
+			}
+		}
+	}
+
+	rankings := make([]DimensionRankingWithTrend, len(currentResults))
+	for i, r := range currentResults {
+		entry := DimensionRankingEntry{
+			ID:            r.ID,
+			Name:          r.Name,
+			TotalRequests: r.TotalRequests,
+			TotalTokens:   r.TotalTokens.Int64,
+			TotalCost:     r.TotalCost.Float64,
+		}
+		var trend DimensionRankingTrend
+		if prev, exists := prevMap[r.ID]; exists && prev.TotalRequests > 0 {
+			trend.HasPreviousPeriod = true
+			trend.RequestsTrend = pctChange(float64(prev.TotalRequests), float64(r.TotalRequests))
+			trend.TokensTrend = metricTrend(float64(prev.TotalTokens), float64(r.TotalTokens.Int64))
+			trend.CostTrend = metricTrend(prev.TotalCost, r.TotalCost.Float64)
+		}
+		rankings[i] = DimensionRankingWithTrend{DimensionRankingEntry: entry, Trend: trend}
+	}
+
+	return &DimensionRankingResult{
+		Rankings:                rankings,
+		Dimension:               dimension,
+		TotalActualRequests:     requestCounts.ActualRequests,
+		TotalAttributedRequests: requestCounts.AttributedRequests,
+	}, nil
+}
+
+func (s *RDBLogStore) getStatJSONFieldDimensionRankings(ctx context.Context, filters SearchFilters, dimension RankingDimension, src dimensionReadSource, failedOnly bool) (*DimensionRankingResult, error) {
+	groupExpr := src.IDExpr
+	notEmpty := fmt.Sprintf("%s IS NOT NULL AND %s != ''", groupExpr, groupExpr)
+	valueStatuses := statTerminalStatuses
+	if failedOnly {
+		if filters.Source == DashboardSourceProxy || filters.Source == DashboardSourceAll {
+			valueStatuses = statFailedStatuses
+		} else {
+			valueStatuses = failedLogStatuses
+		}
+	}
+
+	selectClause := fmt.Sprintf(`
+		%s as id,
+		MAX(%s) as name,
+		COUNT(*) as total_requests,
+		SUM(total_tokens) as total_tokens,
+		COALESCE(SUM(cost), 0) as total_cost
+	`, groupExpr, src.NameCol)
+
+	currentQuery := s.applyStatRecordFilters(src.baseForStats(s.scopedStatsDB(ctx)), filters).
+		Where("status IN ?", valueStatuses).
+		Where(notEmpty)
+
+	var currentResults []struct {
+		ID            string          `gorm:"column:id"`
+		Name          string          `gorm:"column:name"`
+		TotalRequests int64           `gorm:"column:total_requests"`
+		TotalTokens   sql.NullInt64   `gorm:"column:total_tokens"`
+		TotalCost     sql.NullFloat64 `gorm:"column:total_cost"`
+	}
+
+	if err := applyRankingLimit(currentQuery.
+		Select(selectClause).
+		Group(groupExpr).
+		Order("total_requests DESC, "+groupExpr+" ASC"), filters).
+		Find(&currentResults).Error; err != nil {
+		return nil, fmt.Errorf("failed to get dimension rankings for %s: %w", dimension, err)
+	}
+
+	var requestCounts struct {
+		ActualRequests     int64
+		AttributedRequests int64
+	}
+	actualQuery := s.applyStatRecordFilters(s.scopedStatsDB(ctx), filters).
+		Where("status IN ?", statTerminalStatuses)
+	if err := actualQuery.Count(&requestCounts.ActualRequests).Error; err != nil {
+		return nil, fmt.Errorf("failed to get dimension ranking totals for %s: %w", dimension, err)
+	}
+
+	if len(currentResults) == 0 {
+		return &DimensionRankingResult{
+			Rankings:            []DimensionRankingWithTrend{},
+			Dimension:           dimension,
+			TotalActualRequests: requestCounts.ActualRequests,
+		}, nil
+	}
+
+	attributedQuery := s.applyStatRecordFilters(src.baseForStats(s.scopedStatsDB(ctx)), filters).
+		Where("status IN ?", valueStatuses).
+		Where(notEmpty)
+	var attributed int64
+	if err := attributedQuery.Count(&attributed).Error; err != nil {
+		return nil, fmt.Errorf("failed to get attributed dimension ranking totals for %s: %w", dimension, err)
+	}
+	requestCounts.AttributedRequests = attributed
+
+	prevMap := make(map[string]DimensionRankingEntry)
+	if filters.StartTime != nil && filters.EndTime != nil {
+		duration := filters.EndTime.Sub(*filters.StartTime)
+		prevStart := filters.StartTime.Add(-duration)
+		prevEnd := filters.StartTime.Add(-time.Nanosecond)
+
+		prevFilters := filters
+		prevFilters.StartTime = &prevStart
+		prevFilters.EndTime = &prevEnd
+
+		prevQuery := s.applyStatRecordFilters(src.baseForStats(s.scopedStatsDB(ctx)), prevFilters).
+			Where("status IN ?", valueStatuses).
+			Where(notEmpty)
+
+		ids := make([]string, len(currentResults))
+		for i, r := range currentResults {
+			ids[i] = r.ID
+		}
 		prevQuery = prevQuery.Where(queryscope.InStrings(prevQuery, groupExpr, ids))
 
 		var prevResults []struct {

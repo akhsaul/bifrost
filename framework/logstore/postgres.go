@@ -270,6 +270,7 @@ func newPostgresLogStore(ctx context.Context, config *PostgresConfig, logger sch
 	storehooks.PoolOpened(storehooks.RoleLogs, db)
 	refreshInterval := resolveMatViewRefreshInterval(config.MatViewRefreshInterval, logger)
 	d := &RDBLogStore{db: db, logger: logger, matViewMaintenanceDisabled: refreshInterval <= 0}
+	d.statRecordsTableState.Store(2)
 	d.maintenanceCtx, d.maintenanceCancel = context.WithCancel(context.Background())
 	d.matViewLimits = matViewSessionLimits{
 		tempFileLimit:     resolveMatViewTempFileLimit(config.MatViewRefreshTempFileLimit, logger),

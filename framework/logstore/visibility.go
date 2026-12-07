@@ -21,6 +21,31 @@ func HiddenRequestTypesFromContext(ctx context.Context) []string {
 	return types
 }
 
+// DashboardSourceContextKey carries the dashboard source ("all", "general",
+// "proxy") on filter-data read contexts so GetDistinct* queries filter
+// llm_stat_records by source without breaking existing signatures.
+const DashboardSourceContextKey visibilityContextKey = "logstore-dashboard-source"
+
+// WithDashboardSource attaches a dashboard source filter to ctx.
+func WithDashboardSource(ctx context.Context, source string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if source == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, DashboardSourceContextKey, source)
+}
+
+// DashboardSourceFromContext returns the dashboard source attached to ctx, or "".
+func DashboardSourceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	source, _ := ctx.Value(DashboardSourceContextKey).(string)
+	return source
+}
+
 // scopedLogsDB composes dashboard visibility with the caller's access scope.
 // Only LLM log readers use it: MCP tables do not have an object_type column.
 // Filtering here keeps counts, aggregates and pagination on the same row set.
@@ -34,5 +59,5 @@ func (s *RDBLogStore) scopedLogsDB(ctx context.Context) *gorm.DB {
 
 func (s *RDBLogStore) canUseFilterMatView(ctx context.Context) bool {
 	// Filter-only materialized views omit object_type, unlike mv_logs_hourly.
-	return s.db.Dialector.Name() == "postgres" && s.matViewsReady.Load() && len(HiddenRequestTypesFromContext(ctx)) == 0
+	return s.hasLLMStatRecordsTable() && s.db.Dialector.Name() == "postgres" && s.matViewsReady.Load() && len(HiddenRequestTypesFromContext(ctx)) == 0
 }

@@ -35,6 +35,7 @@ const mvLogsHourlyDDL = `
 CREATE MATERIALIZED VIEW IF NOT EXISTS mv_logs_hourly AS
 SELECT
     date_trunc('hour', timestamp) AS hour,
+    source,
     provider,
     model,
     status,
@@ -53,7 +54,7 @@ SELECT
     COALESCE(app, '') AS app,
     COUNT(*) AS count,
     SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count,
-    SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
+    SUM(CASE WHEN status IN ('error', 'blocked') THEN 1 ELSE 0 END) AS error_count,
     SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
     COALESCE(AVG(latency), 0) AS avg_latency,
     COALESCE(percentile_cont(0.90) WITHIN GROUP (ORDER BY latency), 0) AS p90_latency,
@@ -75,32 +76,23 @@ SELECT
     COALESCE(SUM(total_tokens), 0) AS total_tokens,
     COALESCE(SUM(cached_read_tokens), 0) AS total_cached_read_tokens,
     COALESCE(SUM(cost), 0) AS total_cost,
-    -- Per-category cost split, denormalized on the logs rows, so quota/usage can
+    -- Per-category cost split, denormalized on llm_stat_records, so quota/usage can
     -- surface input vs output vs additional (guardrail/MCP) alongside the total.
     COALESCE(SUM(input_cost), 0) AS total_input_cost,
     COALESCE(SUM(output_cost), 0) AS total_output_cost,
     COALESCE(SUM(additional_cost), 0) AS total_additional_cost,
-    -- Cache-hit measures precomputed from cache_debug so /api/logs/stats can
-    -- serve them from the hybrid instead of a full-window raw scan. Safe to
-    -- materialize: cache_debug is written with the terminal status and never
-    -- mutated afterwards. cache_debug_count exists to preserve the raw path's
-    -- nil contract (see getStatsFromMatView): it distinguishes "no rows had
-    -- valid cache_debug at all" (fields omitted) from "cache rows exist but
-    -- none were direct/semantic" (explicit zeros).
-    SUM(CASE WHEN ` + cacheDebugJSONGuard + `
-             AND ` + cacheDebugHitTypeExpr + ` = 'direct' THEN 1 ELSE 0 END) AS direct_cache_hits,
-    SUM(CASE WHEN ` + cacheDebugJSONGuard + `
-             AND ` + cacheDebugHitTypeExpr + ` = 'semantic' THEN 1 ELSE 0 END) AS semantic_cache_hits,
-    COUNT(*) FILTER (WHERE ` + cacheDebugJSONGuard + `) AS cache_debug_count
-FROM logs
-WHERE status IN ('success', 'error', 'cancelled')
-GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
+    -- Cache-hit measures precomputed from cache_hit_type so /api/logs/stats can
+    -- serve them from the hybrid instead of a full-window raw scan.
+    SUM(CASE WHEN cache_hit_type = 'direct' THEN 1 ELSE 0 END) AS direct_cache_hits,
+    SUM(CASE WHEN cache_hit_type = 'semantic' THEN 1 ELSE 0 END) AS semantic_cache_hits,
+    COUNT(*) FILTER (WHERE cache_hit_type IS NOT NULL AND cache_hit_type <> '') AS cache_debug_count
+FROM llm_stat_records
+WHERE status IN ('success', 'error', 'cancelled', 'blocked')
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 `
 
 // cacheDebugJSONGuard matches rows whose cache_debug column holds a loose
-// JSON object. Shared by the matview DDL, the hybrid boundary aggregate, and
-// aggregateCacheHits' postgres branch so every classifier selects the same
-// population.
+// JSON object. Kept for raw logs table fallback paths when llm_stat_records is absent.
 const cacheDebugJSONGuard = `cache_debug IS NOT NULL AND cache_debug <> '' AND cache_debug ~ '^\s*\{.*\}\s*$'`
 
 // cacheDebugHitTypeExpr extracts the hit_type value from the cache_debug
@@ -112,7 +104,7 @@ const cacheDebugHitTypeExpr = `substring(cache_debug from '"hit_type"[[:space:]]
 // during startup ensure / repair paths.
 const mvLogsHourlyUniqueIdx = `
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS mv_logs_hourly_uniq
-ON mv_logs_hourly (hour, provider, model, status, object_type, selected_key_id, virtual_key_id, routing_rule_id, user_id, team_id, customer_id, business_unit_id, project_id, alias, canonical_model_name, user_agent, app)
+ON mv_logs_hourly (hour, source, provider, model, status, object_type, selected_key_id, virtual_key_id, routing_rule_id, user_id, team_id, customer_id, business_unit_id, project_id, alias, canonical_model_name, user_agent, app)
 `
 
 // mvLogsHourlyRequiredColumns is the canonical column set used by
@@ -120,6 +112,7 @@ ON mv_logs_hourly (hour, provider, model, status, object_type, selected_key_id, 
 // schema versions and drop them so they get rebuilt on startup.
 var mvLogsHourlyRequiredColumns = []string{
 	"hour",
+	"source",
 	"provider",
 	"model",
 	"status",
@@ -229,6 +222,7 @@ type filterMatViewDef struct {
 // ("team_id" / "business_unit_id").
 func multiValueFilterMatViewBody(idCol string) string {
 	from, _ := teamOrBUFanoutFrom(idCol)
+	from = statTableFanoutFrom(from)
 	return fmt.Sprintf(
 		"SELECT DISTINCT dim_id AS id, dim_name AS name, "+scopeProjection+
 			" FROM %s WHERE timestamp >= NOW() - INTERVAL '%s' AND dim_id != '' AND dim_name != ''",
@@ -236,32 +230,23 @@ func multiValueFilterMatViewBody(idCol string) string {
 	)
 }
 
-// scopeProjection is the per-row visibility columns appended to every
-// filter matview's SELECT so DAC scope WHERE clauses can be applied at
-// the matview level instead of falling back to the raw `logs` table.
-// COALESCE keeps NULL values from causing the DISTINCT to multiply (and
-// the unique index from rejecting NULLs on REFRESH CONCURRENTLY).
-const scopeProjection = "COALESCE(user_id, '') AS user_id, " +
+// scopeProjection is the per-row source and visibility columns appended to every
+// filter matview's SELECT so source filtering and DAC scope WHERE clauses can
+// be applied at the matview level instead of falling back to raw tables.
+const scopeProjection = "COALESCE(source, 'general') AS source, " +
+	"COALESCE(user_id, '') AS user_id, " +
 	"COALESCE(team_id, '') AS team_id, " +
 	"COALESCE(virtual_key_id, '') AS virtual_key_id, " +
 	"COALESCE(customer_id, '') AS customer_id, " +
 	"COALESCE(business_unit_id, '') AS business_unit_id"
 
 // scopeIdxColumns is the unique-index suffix that pairs with scopeProjection.
-const scopeIdxColumns = "user_id, team_id, virtual_key_id, customer_id, business_unit_id"
+const scopeIdxColumns = "source, user_id, team_id, virtual_key_id, customer_id, business_unit_id"
 
 // scopeRequiredColumns lists the resolved column aliases produced by
 // scopeProjection. Appended to each matview's requiredColumns so
 // repairMatViewShapes can verify them against pg_attribute.
-//
-// customer_id / business_unit_id are part of the set because a team-data
-// DAC principal widens visibility by those org dimensions: the scope
-// predicate ORs them in alongside user_id / team_id / virtual_key_id, and
-// a matview missing the columns would fail the query outright rather than
-// filter it. Adding them here also drives the rebuild — repairMatViewShapes
-// sees the old three-column views as drifted and drops them on boot, so no
-// separate migration is needed.
-var scopeRequiredColumns = []string{"user_id", "team_id", "virtual_key_id", "customer_id", "business_unit_id"}
+var scopeRequiredColumns = []string{"source", "user_id", "team_id", "virtual_key_id", "customer_id", "business_unit_id"}
 
 // filterMatViews enumerates every per-dimension materialized view used to
 // populate filter dropdowns on the logs page. Each view carries the
@@ -408,7 +393,7 @@ func filterMatViewDDL(v filterMatViewDef) string {
 		return fmt.Sprintf("CREATE MATERIALIZED VIEW IF NOT EXISTS %s AS %s", v.name, v.bodyOverride)
 	}
 	return fmt.Sprintf(
-		"CREATE MATERIALIZED VIEW IF NOT EXISTS %s AS SELECT DISTINCT %s FROM logs WHERE timestamp >= NOW() - INTERVAL '%s' AND (%s)",
+		"CREATE MATERIALIZED VIEW IF NOT EXISTS %s AS SELECT DISTINCT %s FROM llm_stat_records WHERE timestamp >= NOW() - INTERVAL '%s' AND (%s)",
 		v.name, v.selectExpr, filterDataMatViewWindow, v.whereExpr,
 	)
 }
@@ -931,7 +916,7 @@ func logsActivityCounter(ctx context.Context, conn *sql.Conn) (int64, bool) {
 	err := conn.QueryRowContext(ctx, `
 		SELECT COALESCE(n_tup_ins, 0) + COALESCE(n_tup_upd, 0) + COALESCE(n_tup_del, 0)
 		FROM pg_stat_user_tables
-		WHERE relname = 'logs' AND schemaname = current_schema()
+		WHERE relname = 'llm_stat_records' AND schemaname = current_schema()
 	`).Scan(&activity)
 	if err != nil || !activity.Valid {
 		return 0, false
@@ -1306,9 +1291,9 @@ func canUseMatViewStatusFilter(statuses []string) bool {
 	return true
 }
 
-// isTerminalLogStatus reports whether status is one of terminalLogStatuses.
+// isTerminalLogStatus reports whether status is one of statTerminalStatuses.
 func isTerminalLogStatus(status string) bool {
-	for _, terminalStatus := range terminalLogStatuses {
+	for _, terminalStatus := range statTerminalStatuses {
 		if status == terminalStatus {
 			return true
 		}
@@ -1316,13 +1301,10 @@ func isTerminalLogStatus(status string) bool {
 	return false
 }
 
-// canUseMatView checks both that materialized views are ready (created and
-// populated) and that the given filters are eligible for the matview path.
-// This prevents queries from hitting non-existent views during the startup
-// window between migration (which drops old views) and ensureMatViews (which
-// recreates them asynchronously).
+// canUseMatView checks that llm_stat_records and materialized views are ready
+// and that the given filters are eligible for the matview path.
 func (s *RDBLogStore) canUseMatView(f SearchFilters) bool {
-	return s.matViewsReady.Load() && canUseMatViewFilters(f)
+	return s.hasLLMStatRecordsTable() && s.matViewsReady.Load() && canUseMatViewFilters(f)
 }
 
 // freshAggregateMatViewMinWindow is the minimum time-range size that justifies
@@ -1373,6 +1355,7 @@ func (s *RDBLogStore) applyMatViewFilters(q *gorm.DB, f SearchFilters) *gorm.DB 
 // pass happens exactly once (at the entry point) and unit tests of the filter
 // translation don't need a context.
 func applyMatViewFiltersOnly(q *gorm.DB, f SearchFilters) *gorm.DB {
+	q = applyStatSourceFilter(q, f.Source)
 	if f.StartTime != nil {
 		q = q.Where("hour >= date_trunc('hour', ?::timestamptz)", *f.StartTime)
 	}
@@ -1486,7 +1469,7 @@ func (s *RDBLogStore) getCountFromMatView(ctx context.Context, filters SearchFil
 	}
 
 	var interior int64
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, dimFilters)
 	q = applyInteriorBucketWindow(q, filters.StartTime, filters.EndTime)
 	if err := q.Select("COALESCE(SUM(count), 0)").Row().Scan(&interior); err != nil {
@@ -1556,11 +1539,10 @@ func isDegenerateHybridWindow(start, end *time.Time) bool {
 // counts sum a consistent population across the matview and raw halves.
 func (s *RDBLogStore) countRawTerminal(ctx context.Context, dimFilters SearchFilters, timePredicate string, timeArgs ...any) (int64, error) {
 	var count int64
-	q := s.scopedLogsDB(ctx).Model(&Log{})
-	q = s.applyFilters(q, dimFilters)
+	q, statuses := s.analyticsQuery(ctx, dimFilters)
 	q = q.Where(timePredicate, timeArgs...)
 	if len(dimFilters.Status) == 0 {
-		q = q.Where("status IN ?", terminalLogStatuses)
+		q = q.Where("status IN ?", statuses)
 	}
 	if err := q.Count(&count).Error; err != nil {
 		return 0, err
@@ -1569,16 +1551,10 @@ func (s *RDBLogStore) countRawTerminal(ctx context.Context, dimFilters SearchFil
 }
 
 // countRawNonTerminal counts in-flight rows matching the full filters (time
-// predicates included, via applyFilters). Equality on the indexed status
-// column keeps the cost proportional to the number of in-flight rows (bounded
-// by request concurrency plus the logging plugin's 30-minute stale-row
-// cleanup), not to the window size. Callers only invoke this when no status
-// filter is set; an explicit status filter is terminal-only by matview
-// eligibility and excludes in-flight rows on every path.
+// predicates included, via applyFilters / applyStatRecordFilters).
 func (s *RDBLogStore) countRawNonTerminal(ctx context.Context, filters SearchFilters) (int64, error) {
 	var count int64
-	q := s.scopedLogsDB(ctx).Model(&Log{})
-	q = s.applyFilters(q, filters)
+	q, _ := s.analyticsQuery(ctx, filters)
 	q = q.Where("status IN ?", nonTerminalLogStatuses)
 	if err := q.Count(&count).Error; err != nil {
 		return 0, err
@@ -1621,7 +1597,7 @@ func (a *matViewStatsAgg) add(b matViewStatsAgg) {
 // fully contained in the window.
 func (s *RDBLogStore) matViewInteriorStatsAgg(ctx context.Context, dimFilters SearchFilters, start, end *time.Time) (matViewStatsAgg, error) {
 	var agg matViewStatsAgg
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, dimFilters)
 	q = applyInteriorBucketWindow(q, start, end)
 	err := q.Select(`
@@ -1645,11 +1621,10 @@ func (s *RDBLogStore) matViewInteriorStatsAgg(ctx context.Context, dimFilters Se
 // halves of the hybrid aggregate the same population.
 func (s *RDBLogStore) rawTerminalStatsAgg(ctx context.Context, dimFilters SearchFilters, timePredicate string, timeArgs ...any) (matViewStatsAgg, error) {
 	var agg matViewStatsAgg
-	q := s.scopedLogsDB(ctx).Model(&Log{})
-	q = s.applyFilters(q, dimFilters)
+	q, statuses := s.analyticsQuery(ctx, dimFilters)
 	q = q.Where(timePredicate, timeArgs...)
 	if len(dimFilters.Status) == 0 {
-		q = q.Where("status IN ?", terminalLogStatuses)
+		q = q.Where("status IN ?", statuses)
 	}
 	err := q.Select(`
 		COUNT(*) AS total_count,
@@ -1659,9 +1634,9 @@ func (s *RDBLogStore) rawTerminalStatsAgg(ctx context.Context, dimFilters Search
 		COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 		COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 		COALESCE(SUM(cost), 0) AS total_cost,
-		COALESCE(SUM(CASE WHEN ` + cacheDebugJSONGuard + ` AND ` + cacheDebugHitTypeExpr + ` = 'direct' THEN 1 ELSE 0 END), 0) AS direct_cache_hits,
-		COALESCE(SUM(CASE WHEN ` + cacheDebugJSONGuard + ` AND ` + cacheDebugHitTypeExpr + ` = 'semantic' THEN 1 ELSE 0 END), 0) AS semantic_cache_hits,
-		COUNT(*) FILTER (WHERE ` + cacheDebugJSONGuard + `) AS cache_debug_count
+		COALESCE(SUM(CASE WHEN cache_hit_type = 'direct' THEN 1 ELSE 0 END), 0) AS direct_cache_hits,
+		COALESCE(SUM(CASE WHEN cache_hit_type = 'semantic' THEN 1 ELSE 0 END), 0) AS semantic_cache_hits,
+		COUNT(*) FILTER (WHERE cache_hit_type IS NOT NULL AND cache_hit_type <> '') AS cache_debug_count
 	`).Scan(&agg).Error
 	return agg, err
 }
@@ -1792,15 +1767,14 @@ func (s *RDBLogStore) getHistogramFromMatView(ctx context.Context, filters Searc
 
 	rawBucketed := func(timePredicate string, timeArgs ...any) ([]histAgg, error) {
 		var rows []histAgg
-		q := s.scopedLogsDB(ctx).Model(&Log{})
-		q = s.applyFilters(q, dimFilters)
+		q, statuses := s.analyticsQuery(ctx, dimFilters)
 		q = q.Where(timePredicate, timeArgs...)
-		q = q.Where("status IN ?", terminalLogStatuses)
+		q = q.Where("status IN ?", statuses)
 		err := q.Select(fmt.Sprintf(`
 			%s AS bucket_timestamp,
 			COUNT(*) AS total,
 			SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success,
-			SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
+			SUM(CASE WHEN status IN ('error', 'blocked') THEN 1 ELSE 0 END) AS error_count,
 			SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count
 		`, unixBucketExpr("postgres", bucketSizeSeconds))).
 			Group("bucket_timestamp").
@@ -1818,7 +1792,7 @@ func (s *RDBLogStore) getHistogramFromMatView(ctx context.Context, filters Searc
 		merge(rows)
 	} else {
 		var results []histAgg
-		q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+		q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 		q = s.applyMatViewFilters(q, dimFilters)
 		q = applyInteriorBucketWindow(q, filters.StartTime, filters.EndTime)
 		if err := q.Select(fmt.Sprintf(`
@@ -1890,7 +1864,7 @@ func (s *RDBLogStore) getTokenHistogramFromMatView(ctx context.Context, filters 
 		TotalTokens      int64 `gorm:"column:total_tkns"`
 		CachedReadTokens int64 `gorm:"column:cached_read_tokens"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -1934,7 +1908,7 @@ func (s *RDBLogStore) getCostHistogramFromMatView(ctx context.Context, filters S
 		Model           string  `gorm:"column:model"`
 		Cost            float64 `gorm:"column:cost"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -1991,7 +1965,7 @@ func (s *RDBLogStore) getModelHistogramFromMatView(ctx context.Context, filters 
 		ErrorCount      int64  `gorm:"column:error_count"`
 		CancelledCount  int64  `gorm:"column:cancelled_count"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	q = q.Where("model IS NOT NULL AND model != ''")
 	groupSelect, groupCols := modelGroupColumns("postgres", filters.ModelGroupBy, false)
@@ -2063,7 +2037,7 @@ func (s *RDBLogStore) getLatencyHistogramFromMatView(ctx context.Context, filter
 		TotalRequests   int64   `gorm:"column:total_requests"`
 	}
 	// Weighted average of percentiles across hourly buckets
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -2121,7 +2095,7 @@ func (s *RDBLogStore) getThroughputHistogramFromMatView(ctx context.Context, fil
 		SumLatency       float64 `gorm:"column:sum_latency"`
 		TotalRequests    int64   `gorm:"column:total_requests"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	// Successful requests only: status is a matview dimension, so this restricts
 	// the summed tokens/latency/count to success rows (see GetThroughputHistogram).
@@ -2169,7 +2143,7 @@ func (s *RDBLogStore) getProviderThroughputHistogramFromMatView(ctx context.Cont
 		SumLatency       float64 `gorm:"column:sum_latency"`
 		TotalRequests    int64   `gorm:"column:total_requests"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	// Successful requests only — see getThroughputHistogramFromMatView.
 	q = q.Where("status = ?", "success")
@@ -2228,7 +2202,7 @@ func (s *RDBLogStore) getProviderCostHistogramFromMatView(ctx context.Context, f
 		Provider        string  `gorm:"column:provider"`
 		Cost            float64 `gorm:"column:cost"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -2283,7 +2257,7 @@ func (s *RDBLogStore) getProviderTokenHistogramFromMatView(ctx context.Context, 
 		CompletionTokens int64  `gorm:"column:completion_tokens"`
 		TotalTokens      int64  `gorm:"column:total_tkns"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -2357,7 +2331,7 @@ func (s *RDBLogStore) getProviderLatencyHistogramFromMatView(ctx context.Context
 		P99Latency      float64 `gorm:"column:p99_lat"`
 		TotalRequests   int64   `gorm:"column:total_requests"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	if err := q.Select(fmt.Sprintf(`
 		CAST(FLOOR(EXTRACT(EPOCH FROM hour) / %d) * %d AS BIGINT) AS bucket_timestamp,
@@ -2425,7 +2399,7 @@ func (s *RDBLogStore) getDimensionCostHistogramFromMatView(ctx context.Context, 
 		DimValue        string  `gorm:"column:dim_value"`
 		Cost            float64 `gorm:"column:cost"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	// Same ceiling as the raw path: bounded dimensions must not name ids the
 	// caller may not be shown, even when the aggregate is served pre-computed.
@@ -2487,7 +2461,7 @@ func (s *RDBLogStore) getDimensionTokenHistogramFromMatView(ctx context.Context,
 		CompletionTokens int64  `gorm:"column:completion_tokens"`
 		TotalTokens      int64  `gorm:"column:total_tkns"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	// Same ceiling as the raw path: bounded dimensions must not name ids the
 	// caller may not be shown, even when the aggregate is served pre-computed.
@@ -2566,7 +2540,7 @@ func (s *RDBLogStore) getDimensionLatencyHistogramFromMatView(ctx context.Contex
 		P99Latency      float64 `gorm:"column:p99_lat"`
 		TotalRequests   int64   `gorm:"column:total_requests"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	// Same ceiling as the raw path: bounded dimensions must not name ids the
 	// caller may not be shown, even when the aggregate is served pre-computed.
@@ -2641,7 +2615,7 @@ func (s *RDBLogStore) getModelRankingsFromMatView(ctx context.Context, filters S
 		TPCompletionTokens int64          `gorm:"column:tp_completion_tokens"`
 		TPLatencyMs        float64        `gorm:"column:tp_latency_ms"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	q = q.Where("model IS NOT NULL AND model != ''")
 	byModel := filters.ModelGroupBy == ModelGroupByModel
@@ -2704,7 +2678,7 @@ func (s *RDBLogStore) getModelRankingsFromMatView(ctx context.Context, filters S
 		prevFilters := filters
 		prevFilters.StartTime = &prevStart
 		prevFilters.EndTime = &prevEnd
-		pq := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+		pq := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 		pq = s.applyMatViewFilters(pq, prevFilters)
 		pq = pq.Where("model IS NOT NULL AND model != ''")
 		prevSelect, _ := modelGroupColumns("postgres", filters.ModelGroupBy, false)
@@ -2784,7 +2758,7 @@ func (s *RDBLogStore) getUserRankingsFromMatView(ctx context.Context, filters Se
 		TotalTokens int64   `gorm:"column:total_tkns"`
 		TotalCost   float64 `gorm:"column:total_cost"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	q = q.Where("user_id != ''")
 	// Same ceiling as the raw path in GetUserRankings: the row scope alone does
@@ -2828,7 +2802,7 @@ func (s *RDBLogStore) getUserRankingsFromMatView(ctx context.Context, filters Se
 		prevFilters := filters
 		prevFilters.StartTime = &prevStart
 		prevFilters.EndTime = &prevEnd
-		pq := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+		pq := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 		pq = s.applyMatViewFilters(pq, prevFilters)
 		pq = pq.Where("user_id != ''")
 		pq = applyDimensionCeiling(ctx, pq, dimensionReadSource{}, "user_id")
@@ -2885,7 +2859,7 @@ func (s *RDBLogStore) getDimensionRankingsFromMatView(ctx context.Context, filte
 	}
 
 	var results []row
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, filters)
 	q = q.Where(fmt.Sprintf("%s != ''", idCol))
 	// Same ceiling as the raw path in GetDimensionRankings. Only non-bucketed
@@ -2907,7 +2881,11 @@ func (s *RDBLogStore) getDimensionRankingsFromMatView(ctx context.Context, filte
 	for i, r := range results {
 		ids[i] = r.ID
 	}
-	nameMap := s.resolveRankingNames(ctx, idCol, nameCol, ids)
+	resolveCtx := ctx
+	if filters.Source != "" && DashboardSourceFromContext(ctx) == "" {
+		resolveCtx = WithDashboardSource(ctx, filters.Source)
+	}
+	nameMap := s.resolveRankingNames(resolveCtx, idCol, nameCol, ids)
 
 	// Previous period
 	var prevResults []row
@@ -2929,7 +2907,7 @@ func (s *RDBLogStore) getDimensionRankingsFromMatView(ctx context.Context, filte
 		prevFilters := filters
 		prevFilters.StartTime = &prevStart
 		prevFilters.EndTime = &prevEnd
-		pq := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+		pq := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 		pq = s.applyMatViewFilters(pq, prevFilters)
 		pq = pq.Where(fmt.Sprintf("%s != ''", idCol))
 		pq = applyDimensionCeiling(ctx, pq, dimensionReadSource{}, idCol)
@@ -3002,6 +2980,7 @@ func (s *RDBLogStore) resolveRankingNames(ctx context.Context, idCol, nameCol st
 	}
 
 	remaining := ids
+	source := DashboardSourceFromContext(ctx)
 	if view, ok := filterMatViewKeyPairColumns[[2]string{idCol, nameCol}]; ok && s.canUseFilterMatView(ctx) {
 		var viewRows []struct {
 			ID        string `gorm:"column:id"`
@@ -3010,8 +2989,8 @@ func (s *RDBLogStore) resolveRankingNames(ctx context.Context, idCol, nameCol st
 		}
 		// In export mode ids holds every current-period id, which can exceed the
 		// 65,535-parameter limit as an "IN ?" list, so it binds as one argument.
-		viewDB := s.scopedLogsDB(ctx)
-		if err := viewDB.Table(view).
+		viewDB := applyStatSourceFilter(s.scopedStatsDB(ctx).Table(view), source)
+		if err := viewDB.
 			Select("id, MIN(name) AS name, COUNT(DISTINCT name) AS name_count").
 			Where(queryscope.InStrings(viewDB, "id", ids)).
 			Where("name IS NOT NULL AND name != ''").
@@ -3040,18 +3019,12 @@ func (s *RDBLogStore) resolveRankingNames(ctx context.Context, idCol, nameCol st
 	}
 	// Latest name across all history, as dev resolved it, for only the ids the
 	// filter view could not name. Each id reads its newest named row through the
-	// (id, timestamp) composite and stops there (LATERAL ... LIMIT 1); a
-	// DISTINCT ON over the whole id list would read and sort every row each id
-	// ever logged. The inner query keeps the caller's log visibility scope.
-	nameDB := s.scopedLogsDB(ctx)
-	latest := nameDB.Model(&Log{}).
+	// (id, timestamp) composite and stops there (LATERAL ... LIMIT 1).
+	nameDB := applyStatSourceFilter(s.scopedStatsDB(ctx), source)
+	latest := nameDB.Model(&LLMStatRecord{}).
 		Select(fmt.Sprintf("%s AS name", nameCol)).
 		Where(fmt.Sprintf("%s = ids.id", idCol)).
 		Where(fmt.Sprintf("%s IS NOT NULL AND %s != ''", nameCol, nameCol)).
-		// The id is fixed by the equality above, so ordering by it changes
-		// nothing, but it matches the composite exactly: without it the planner
-		// can walk the timestamp index instead, which reads the whole table
-		// newest-first for an id that is rare or has no named row.
 		Order(fmt.Sprintf("%s DESC, timestamp DESC", idCol)).
 		Limit(1)
 	// This path is Postgres-only, where InSet binds the id list as one text[].
@@ -3077,7 +3050,7 @@ func (s *RDBLogStore) resolveRankingNames(ctx context.Context, idCol, nameCol st
 // of which path served the request.
 func (s *RDBLogStore) getDistinctModelsFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var models []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_models").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_models"), DashboardSourceFromContext(ctx)).
 		Distinct("model").
 		Where("model != ''")
 	if query != "" {
@@ -3092,7 +3065,7 @@ func (s *RDBLogStore) getDistinctModelsFromMatView(ctx context.Context, limit in
 // getDistinctAliasesFromMatView returns unique alias values from mv_filter_aliases.
 func (s *RDBLogStore) getDistinctAliasesFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var aliases []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_aliases").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_aliases"), DashboardSourceFromContext(ctx)).
 		Distinct("alias").
 		Where("alias != ''")
 	if query != "" {
@@ -3107,7 +3080,7 @@ func (s *RDBLogStore) getDistinctAliasesFromMatView(ctx context.Context, limit i
 // getDistinctStopReasonsFromMatView returns unique stop reasons from mv_filter_stop_reasons.
 func (s *RDBLogStore) getDistinctStopReasonsFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var stopReasons []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_stop_reasons").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_stop_reasons"), DashboardSourceFromContext(ctx)).
 		Distinct("stop_reason").
 		Where("stop_reason != ''")
 	if query != "" {
@@ -3122,7 +3095,7 @@ func (s *RDBLogStore) getDistinctStopReasonsFromMatView(ctx context.Context, lim
 // getDistinctUserAgentsFromMatView returns unique raw User-Agent strings from mv_filter_user_agents.
 func (s *RDBLogStore) getDistinctUserAgentsFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var userAgents []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_user_agents").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_user_agents"), DashboardSourceFromContext(ctx)).
 		Distinct("user_agent").
 		Where("user_agent != ''")
 	if query != "" {
@@ -3137,7 +3110,7 @@ func (s *RDBLogStore) getDistinctUserAgentsFromMatView(ctx context.Context, limi
 // getDistinctAppsFromMatView returns unique backend-detected app labels from mv_filter_apps.
 func (s *RDBLogStore) getDistinctAppsFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var apps []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_apps").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_apps"), DashboardSourceFromContext(ctx)).
 		Distinct("app").
 		Where("app != ''")
 	if query != "" {
@@ -3159,7 +3132,7 @@ func (s *RDBLogStore) getDistinctKeyPairsFromMatView(ctx context.Context, idCol,
 		return nil, false, nil
 	}
 	var results []KeyPairResult
-	q := s.scopedLogsDB(ctx).Table(view).Where("id != ''")
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table(view), DashboardSourceFromContext(ctx)).Where("id != ''")
 	// User matview stores name = id and the view-level WHERE already filters
 	// empty ids; other matviews include name and we additionally guard against
 	// stragglers with empty names.
@@ -3197,7 +3170,7 @@ func (s *RDBLogStore) getDistinctKeyPairsFromMatView(ctx context.Context, idCol,
 // mv_filter_routing_engines.
 func (s *RDBLogStore) getDistinctRoutingEnginesFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var rawValues []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_routing_engines").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_routing_engines"), DashboardSourceFromContext(ctx)).
 		Distinct("routing_engines_used").
 		Where("routing_engines_used != ''")
 	if query != "" {
@@ -3226,7 +3199,7 @@ func (s *RDBLogStore) getDistinctRoutingEnginesFromMatView(ctx context.Context, 
 // mv_filter_tool_call_names, splitting the comma-separated values.
 func (s *RDBLogStore) getDistinctToolCallNamesFromMatView(ctx context.Context, limit int, query string) ([]string, error) {
 	var rawValues []string
-	q := s.scopedLogsDB(ctx).Table("mv_filter_tool_call_names").
+	q := applyStatSourceFilter(s.scopedStatsDB(ctx).Table("mv_filter_tool_call_names"), DashboardSourceFromContext(ctx)).
 		Distinct("tool_call_names").
 		Where("tool_call_names != ''")
 	if query != "" {

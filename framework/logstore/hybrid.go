@@ -71,6 +71,9 @@ const (
 	// worker time, after the insert's own upload, so a reconcile that lands before that upload has
 	// run never replaces the full request body with the row's preview.
 	uploadKindRelayMerge
+	uploadKindProxy
+	// uploadKindProxyMerge overlays late reconcile payload updates onto the proxy row's object.
+	uploadKindProxyMerge
 )
 
 // uploadWork represents an async S3 upload job.
@@ -269,10 +272,19 @@ func (h *HybridLogStore) processUpload(work *uploadWork) {
 			}
 			return
 		}
+	case uploadKindProxy, uploadKindProxyMerge:
+		// A proxy row deleted while its upload waited in the queue uploads nothing.
+		if _, err := h.inner.FindProxyLog(ctx, work.logID); err != nil {
+			if !errors.Is(err, ErrNotFound) {
+				h.logger.Warn("objectstore: failed to check proxy log %s before upload: %v", work.logID, err)
+				h.droppedUploads.Add(1)
+			}
+			return
+		}
 	}
 
 	realtimeCorrection := work.kind == uploadKindLogMerge && gjson.GetBytes(work.payload, realtimeInputCorrectionField).Exists()
-	if work.kind == uploadKindLogMerge {
+	if work.kind == uploadKindLogMerge || work.kind == uploadKindProxyMerge {
 		merged, ok := h.mergeIntoStoredObject(ctx, work)
 		if !ok {
 			return
@@ -340,6 +352,8 @@ func (h *HybridLogStore) processUpload(work *uploadWork) {
 			}
 		case uploadKindRelay, uploadKindRelayMerge:
 			err = h.inner.UpdateRelayLog(dbCtx, work.logID, map[string]any{"has_object": true})
+		case uploadKindProxy, uploadKindProxyMerge:
+			err = h.inner.UpdateProxyLog(dbCtx, work.logID, map[string]any{"has_object": true})
 		default:
 			err = h.inner.Update(dbCtx, work.logID, map[string]interface{}{"has_object": true})
 		}
@@ -347,11 +361,11 @@ func (h *HybridLogStore) processUpload(work *uploadWork) {
 		if err == nil {
 			return
 		}
-		if (work.kind == uploadKindRelay || work.kind == uploadKindRelayMerge) && errors.Is(err, ErrNotFound) {
-			// The row was deleted while its body was uploading, and DeleteRelayLogs found no
+		if (work.kind == uploadKindRelay || work.kind == uploadKindRelayMerge || work.kind == uploadKindProxy || work.kind == uploadKindProxyMerge) && errors.Is(err, ErrNotFound) {
+			// The row was deleted while its body was uploading, and delete found no
 			// object to remove yet, so remove it here instead of leaving it orphaned.
 			if delErr := h.objects.Delete(ctx, work.key); delErr != nil {
-				h.logger.Warn("objectstore: failed to delete object %s of deleted relay log %s: %v", work.key, work.logID, delErr)
+				h.logger.Warn("objectstore: failed to delete object %s of deleted log %s: %v", work.key, work.logID, delErr)
 			}
 			return
 		}
@@ -373,6 +387,8 @@ func markTable(kind uploadKind) string {
 		return "agent_logs"
 	case uploadKindRelay, uploadKindRelayMerge:
 		return "relay_logs"
+	case uploadKindProxy, uploadKindProxyMerge:
+		return "proxy_logs"
 	default:
 		return "logs"
 	}
@@ -480,12 +496,12 @@ func (h *HybridLogStore) flushMarks(batch []hasObjectMark, final bool) []hasObje
 			if _, ok := absent[m.logID]; !ok {
 				continue
 			}
-			if m.kind == uploadKindRelay || m.kind == uploadKindRelayMerge {
-				// The row was deleted while its body was uploading, and DeleteRelayLogs found no
+			if m.kind == uploadKindRelay || m.kind == uploadKindRelayMerge || m.kind == uploadKindProxy || m.kind == uploadKindProxyMerge {
+				// The row was deleted while its body was uploading, and delete found no
 				// object to remove yet, so remove it here instead of leaving it orphaned.
 				delCtx, delCancel := context.WithTimeout(context.Background(), 30*time.Second)
 				if delErr := h.objects.Delete(delCtx, m.key); delErr != nil {
-					h.logger.Warn("objectstore: failed to delete object %s of deleted relay log %s: %v", m.key, m.logID, delErr)
+					h.logger.Warn("objectstore: failed to delete object %s of deleted log %s: %v", m.key, m.logID, delErr)
 				}
 				delCancel()
 				continue
@@ -677,6 +693,10 @@ func (h *HybridLogStore) agentLogRevisionKey(timestamp time.Time, logID string) 
 
 func (h *HybridLogStore) relayLogKey(timestamp time.Time, logID string) string {
 	return objectKey(h.prefix, "relay-logs", timestamp, logID, h.objectExt)
+}
+
+func (h *HybridLogStore) proxyLogKey(timestamp time.Time, logID string) string {
+	return objectKey(h.prefix, "proxy-logs", timestamp, logID, h.objectExt)
 }
 
 // alternateKey returns the same object path in the other format (.parquet
@@ -970,6 +990,7 @@ func (h *HybridLogStore) Create(ctx context.Context, entry *Log) error {
 	tags := BuildTags(entry)
 	// Work on a shallow copy so the caller's entry is preserved on DB failure.
 	dbEntry := *entry
+	dbEntry.preExtractedStatRecord = NewLLMStatRecordFromLog(entry)
 	prepareDBEntry(&dbEntry, h.excludedPayloadFields)
 	h.moveErrorRawBodiesToObject(&dbEntry, payload)
 	if err := h.inner.Create(ctx, &dbEntry); err != nil {
@@ -994,6 +1015,7 @@ func (h *HybridLogStore) CreateIfNotExists(ctx context.Context, entry *Log) erro
 	tags := BuildTags(entry)
 	// Work on a shallow copy so the caller's entry is preserved on DB failure.
 	dbEntry := *entry
+	dbEntry.preExtractedStatRecord = NewLLMStatRecordFromLog(entry)
 	prepareDBEntry(&dbEntry, h.excludedPayloadFields)
 	h.moveErrorRawBodiesToObject(&dbEntry, payload)
 	if err := h.inner.CreateIfNotExists(ctx, &dbEntry); err != nil {
@@ -1037,6 +1059,7 @@ func (h *HybridLogStore) BatchCreateIfNotExists(ctx context.Context, entries []*
 		tags := BuildTags(entry)
 		// Work on a shallow copy so the caller's entries are preserved on DB failure.
 		dbEntry := *entry
+		dbEntry.preExtractedStatRecord = NewLLMStatRecordFromLog(entry)
 		prepareDBEntry(&dbEntry, h.excludedPayloadFields)
 		h.moveErrorRawBodiesToObject(&dbEntry, payload)
 		dbEntries = append(dbEntries, &dbEntry)
@@ -1742,6 +1765,7 @@ func (h *HybridLogStore) BatchUpdate(ctx context.Context, entries []*Log) error 
 		payloadEntry.ContentHidden = hidden
 		dbEntry := *entry
 		dbEntry.ContentHidden = hidden
+		dbEntry.preExtractedStatRecord = NewLLMStatRecordFromLog(&payloadEntry)
 		prepareDBEntry(&dbEntry, h.excludedPayloadFields)
 
 		upload := uploadsByID[entry.ID]
@@ -1846,6 +1870,12 @@ func (h *HybridLogStore) IsLogEntryPresent(ctx context.Context, id string) (bool
 // values matching query, capped at limit.
 func (h *HybridLogStore) GetDistinctAliases(ctx context.Context, limit int, query string) ([]string, error) {
 	return h.inner.GetDistinctAliases(ctx, limit, query)
+}
+
+// GetDistinctProviders delegates to the inner store and returns distinct provider
+// values matching query, capped at limit.
+func (h *HybridLogStore) GetDistinctProviders(ctx context.Context, limit int, query string) ([]string, error) {
+	return h.inner.GetDistinctProviders(ctx, limit, query)
 }
 
 // GetDistinctModels delegates to the inner store and returns distinct model
@@ -3223,14 +3253,141 @@ func (h *HybridLogStore) DeleteRelayLogsBatch(ctx context.Context, cutoff time.T
 	return h.inner.DeleteRelayLogsBatch(ctx, cutoff, batchSize)
 }
 
-// Proxy log methods - delegated directly to the inner store.
+// skipsProxyOffload reports whether entry stays whole in proxy_logs.
+// Content-hidden entries are always offloaded.
+func (h *HybridLogStore) skipsProxyOffload(entry *ProxyLog) bool {
+	if entry == nil || entry.ContentHidden {
+		return false
+	}
+	if _, ok := h.excludedRequestTypes[ProxyLogObjectType]; ok {
+		return true
+	}
+	if entry.ObjectType != "" {
+		if _, ok := h.excludedRequestTypes[entry.ObjectType]; ok {
+			return true
+		}
+	}
+	if entry.IsPassthrough {
+		if _, ok := h.excludedRequestTypes[string(schemas.PassthroughRequest)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *HybridLogStore) moveProxyErrorRawBodiesToObject(dbEntry *ProxyLog, payload map[string]string) {
+	if !h.offloadErrorRawBodies || dbEntry.ContentHidden || dbEntry.ErrorDetails == "" {
+		return
+	}
+	stripped := dbEntry.ErrorDetails
+	for _, path := range errorRawBodyPaths {
+		if !gjson.Get(stripped, path).Exists() {
+			continue
+		}
+		next, err := sjson.Delete(stripped, path)
+		if err != nil {
+			return
+		}
+		stripped = next
+	}
+	if stripped == dbEntry.ErrorDetails {
+		return
+	}
+	payload["error_details"] = dbEntry.ErrorDetails
+	dbEntry.ErrorDetails = stripped
+	dbEntry.ErrorDetailsParsed = nil
+}
+
+func (h *HybridLogStore) hydrateProxyLog(ctx context.Context, entry *ProxyLog) {
+	if entry == nil || !entry.HasObject || entry.ContentHidden {
+		return
+	}
+	data, _, err := h.getPayload(ctx, h.proxyLogKey(entry.Timestamp, entry.ID))
+	if err != nil {
+		h.logger.Warn("objectstore: failed to fetch payload for proxy log %s: %v", entry.ID, err)
+		return
+	}
+	if mergeErr := MergeProxyPayloadFromJSON(entry, data); mergeErr != nil {
+		h.logger.Warn("objectstore: failed to merge payload for proxy log %s: %v", entry.ID, mergeErr)
+	}
+}
 
 func (h *HybridLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context, entries []*ProxyLog) ([]string, error) {
-	return h.inner.BatchCreateProxyLogsIfNotExists(ctx, entries)
+	type pendingUpload struct {
+		id        string
+		timestamp time.Time
+		payload   map[string]string
+		tags      map[string]string
+	}
+	dbEntries := make([]*ProxyLog, 0, len(entries))
+	origEntries := make([]*ProxyLog, 0, len(entries))
+	uploads := make([]pendingUpload, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry == nil || entry.ID == "" {
+			continue
+		}
+		if _, ok := seen[entry.ID]; ok {
+			continue
+		}
+		seen[entry.ID] = struct{}{}
+		if err := entry.SerializeFields(); err != nil {
+			return nil, fmt.Errorf("logstore: serialize proxy log before extract: %w", err)
+		}
+		dbEntry := *entry
+		dbEntry.preExtractedStatRecord = NewLLMStatRecordFromProxyLog(entry)
+		if !h.skipsProxyOffload(entry) {
+			payload := ExtractProxyPayloadFiltered(entry, h.excludedPayloadFields)
+			PrepareProxyDBEntryWithPolicy(&dbEntry, h.excludedPayloadFields)
+			h.moveProxyErrorRawBodiesToObject(&dbEntry, payload)
+			if !isProxyPayloadEmpty(payload) {
+				uploads = append(uploads, pendingUpload{
+					id:        entry.ID,
+					timestamp: entry.Timestamp,
+					payload:   payload,
+					tags:      BuildProxyLogTags(entry),
+				})
+			}
+		}
+		dbEntries = append(dbEntries, &dbEntry)
+		origEntries = append(origEntries, entry)
+	}
+	if len(dbEntries) == 0 {
+		return nil, nil
+	}
+	insertedIDs, err := h.inner.BatchCreateProxyLogsIfNotExists(ctx, dbEntries)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range origEntries {
+		entry.ContentSummary = dbEntries[i].ContentSummary
+	}
+	inserted := make(map[string]struct{}, len(insertedIDs))
+	for _, id := range insertedIDs {
+		inserted[id] = struct{}{}
+	}
+	for _, u := range uploads {
+		if _, ok := inserted[u.id]; !ok {
+			continue
+		}
+		data, err := sonic.Marshal(u.payload)
+		if err != nil {
+			h.logger.Warn("objectstore: failed to marshal proxy payload for %s: %v", u.id, err)
+			h.droppedUploads.Add(1)
+			continue
+		}
+		h.enqueueRawUpload(u.id, u.timestamp, h.proxyLogKey(u.timestamp, u.id), uploadKindProxy, "", data, u.tags)
+	}
+	return insertedIDs, nil
 }
 
 func (h *HybridLogStore) FindProxyLog(ctx context.Context, id string) (*ProxyLog, error) {
-	return h.inner.FindProxyLog(ctx, id)
+	entry, err := h.inner.FindProxyLog(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	h.hydrateProxyLog(ctx, entry)
+	return entry, nil
 }
 
 func (h *HybridLogStore) SearchProxyLogs(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
@@ -3241,16 +3398,139 @@ func (h *HybridLogStore) GetProxyLogStats(ctx context.Context, filters ProxyLogF
 	return h.inner.GetProxyLogStats(ctx, filters)
 }
 
-func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string) (*ProxyLogFilterData, error) {
-	return h.inner.GetProxyLogFilterData(ctx, dimensions)
+func (h *HybridLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string, limit int, query string) (*ProxyLogFilterData, error) {
+	return h.inner.GetProxyLogFilterData(ctx, dimensions, limit, query)
 }
 
 func (h *HybridLogStore) SearchProxyLogsForBilling(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
 	return h.inner.SearchProxyLogsForBilling(ctx, filters, pagination)
 }
 
+func stringUpdateValue(v any) (string, bool) {
+	switch val := v.(type) {
+	case string:
+		return val, true
+	case *string:
+		if val == nil {
+			return "", false
+		}
+		return *val, true
+	default:
+		return "", false
+	}
+}
+
 func (h *HybridLogStore) UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error {
-	return h.inner.UpdateProxyLog(ctx, id, updates)
+	if id == "" || len(updates) == 0 {
+		return nil
+	}
+	hasPayloadUpdate := false
+	for k := range updates {
+		if _, isPayload := proxyPayloadFieldSet[k]; isPayload || k == "content_hidden" {
+			hasPayloadUpdate = true
+			break
+		}
+	}
+	if !hasPayloadUpdate {
+		return h.inner.UpdateProxyLog(ctx, id, updates)
+	}
+	row, err := h.inner.FindProxyLog(ctx, id)
+	if err != nil {
+		return err
+	}
+	hidden := row.ContentHidden
+	if v, ok := updates["content_hidden"].(bool); ok {
+		hidden = v
+	}
+	rowCopy := *row
+	rowCopy.ContentHidden = hidden
+	if h.skipsProxyOffload(&rowCopy) {
+		return h.inner.UpdateProxyLog(ctx, id, updates)
+	}
+
+	statUpdates := mapLogUpdatesToStatUpdates(updates, true)
+	payload := make(map[string]string)
+	dbUpdates := make(map[string]any, len(updates)+1)
+	for k, v := range updates {
+		if _, isPayload := proxyPayloadFieldSet[k]; !isPayload {
+			dbUpdates[k] = v
+			continue
+		}
+		strVal, isStr := stringUpdateValue(v)
+		_, excluded := h.excludedPayloadFields[k]
+		if hidden {
+			if isStr && strVal != "" {
+				payload[k] = strVal
+			}
+			dbUpdates[k] = nil
+			continue
+		}
+		if k == "token_usage" || k == "cache_debug" {
+			// Pricing metadata always remains DB-resident, and still offloads if not excluded.
+			if isStr && strVal != "" && !excluded {
+				payload[k] = strVal
+			}
+			dbUpdates[k] = v
+			continue
+		}
+		if excluded {
+			if k == "error_details" && h.offloadErrorRawBodies && isStr && strVal != "" {
+				stripped := strVal
+				for _, path := range errorRawBodyPaths {
+					if gjson.Get(stripped, path).Exists() {
+						if next, err := sjson.Delete(stripped, path); err == nil {
+							stripped = next
+						}
+					}
+				}
+				if stripped != strVal {
+					payload[k] = strVal
+					dbUpdates[k] = stripped
+					continue
+				}
+			}
+			dbUpdates[k] = v
+			continue
+		}
+		if isStr && strVal != "" {
+			payload[k] = strVal
+		}
+		switch k {
+		case "request_body", "response_body":
+			if isStr {
+				dbUpdates[k] = truncateRunes(strVal, maxProxyBodyPreviewRunes)
+			} else {
+				dbUpdates[k] = v
+			}
+		default:
+			dbUpdates[k] = ""
+		}
+	}
+	if hidden {
+		dbUpdates["content_summary"] = ""
+	} else if summary, ok := updates["content_summary"].(string); ok {
+		dbUpdates["content_summary"] = truncateTag(summary, MaxContentSummaryBytes)
+	}
+	if len(statUpdates) > 0 {
+		dbUpdates[proxyStatRecordUpdatesKey] = statUpdates
+	}
+	if err := h.inner.UpdateProxyLog(ctx, id, dbUpdates); err != nil {
+		return err
+	}
+	if !isProxyPayloadEmpty(payload) {
+		data, err := sonic.Marshal(payload)
+		if err != nil {
+			h.logger.Warn("objectstore: failed to marshal proxy merge payload for %s: %v", id, err)
+			h.droppedUploads.Add(1)
+			return nil
+		}
+		tagRow := rowCopy
+		if st, ok := updates["status"].(string); ok && st != "" {
+			tagRow.Status = st
+		}
+		h.enqueueRawUpload(row.ID, row.Timestamp, h.proxyLogKey(row.Timestamp, row.ID), uploadKindProxyMerge, "", data, BuildProxyLogTags(&tagRow))
+	}
+	return nil
 }
 
 func (h *HybridLogStore) GetProxyLogsHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*HistogramResult, error) {
@@ -3302,15 +3582,77 @@ func (h *HybridLogStore) GetProxyLogsDimensionRankings(ctx context.Context, filt
 }
 
 func (h *HybridLogStore) GetProxyLogTrace(ctx context.Context, id string) (*ProxyLogTraceResult, error) {
-	return h.inner.GetProxyLogTrace(ctx, id)
+	res, err := h.inner.GetProxyLogTrace(ctx, id)
+	if err != nil || res == nil {
+		return res, err
+	}
+	h.hydrateProxyLog(ctx, res.Root)
+	for _, attempt := range res.Attempts {
+		if attempt != nil && attempt != res.Root {
+			h.hydrateProxyLog(ctx, attempt)
+		}
+	}
+	if len(res.Attempts) > 0 && res.Trace != nil {
+		nodes := make([]TraceNode, 0, len(res.Attempts))
+		for _, attempt := range res.Attempts {
+			nodes = append(nodes, TraceFromLog(proxyLogToTraceLog(attempt)))
+		}
+		res.Trace.Nodes = nodes
+	}
+	return res, nil
 }
 
 func (h *HybridLogStore) HasProxyLogs(ctx context.Context) (bool, error) {
 	return h.inner.HasProxyLogs(ctx)
 }
 
+func (h *HybridLogStore) findProxyLogsForDeletion(ctx context.Context, ids []string) ([]*ProxyLog, error) {
+	if scoped, ok := h.inner.(scopedDBLogStore); ok {
+		var rows []*ProxyLog
+		if err := scoped.ScopedDB(ctx).Model(&ProxyLog{}).
+			Select("id, timestamp, has_object").
+			Where("id IN ?", ids).
+			Find(&rows).Error; err == nil {
+			return rows, nil
+		}
+	}
+	rows := make([]*ProxyLog, 0, len(ids))
+	for _, id := range ids {
+		row, err := h.inner.FindProxyLog(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
 func (h *HybridLogStore) DeleteProxyLogs(ctx context.Context, ids []string) error {
-	return h.inner.DeleteProxyLogs(ctx, ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	entries, err := h.findProxyLogsForDeletion(ctx, ids)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry != nil && entry.HasObject {
+			keys = append(keys, h.withAlternateKeys(h.proxyLogKey(entry.Timestamp, entry.ID))...)
+		}
+	}
+	if err := h.inner.DeleteProxyLogs(ctx, ids); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		if delErr := h.objects.DeleteBatch(ctx, keys); delErr != nil {
+			h.logger.Warn("objectstore: failed to batch delete %d proxy log objects: %v", len(keys), delErr)
+		}
+	}
+	return nil
 }
 
 func (h *HybridLogStore) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {

@@ -240,6 +240,7 @@ func newClickHouseLogStore(ctx context.Context, config *ClickHouseConfig, retent
 		RDBLogStore: &RDBLogStore{db: db, logger: logger},
 		cluster:     config.Cluster,
 	}
+	store.statRecordsTableState.Store(2)
 	if ignored, err := chMutableSkipIndexes(ctx, db); err != nil {
 		logger.Warn("logstore: clickhouse id lookups will not use skip indexes: %v", err)
 	} else {

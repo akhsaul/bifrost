@@ -9,13 +9,16 @@ import { ProxyHeaderView } from "./views/proxyHeaderView";
 import { proxyLogToLogEntry } from "./views/proxyLogDetailSheet";
 import { ProxyVolumeChart } from "./views/proxyVolumeChart";
 
-const filterDataCalls = vi.hoisted(() => [] as { args: unknown; options: { skip?: boolean } | undefined }[]);
+const filterDataCalls = vi.hoisted(() => [] as { args: unknown; options: { skip?: boolean; refetchOnMountOrArgChange?: boolean } | undefined }[]);
 
 vi.mock("@/lib/store", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store")>();
 	return {
 		...actual,
-		useGetProxyLogFilterDataQuery: (args: unknown, options?: { skip?: boolean }) => (filterDataCalls.push({ args, options }), {
+		useGetProxyLogFilterDataQuery: (
+			args: unknown,
+			options?: { skip?: boolean; refetchOnMountOrArgChange?: boolean },
+		) => (filterDataCalls.push({ args, options }), {
 			data: {
 				target_domains: ["daily-cloudcode-pa.googleapis.com"],
 				http_methods: ["POST", "CONNECT"],
@@ -37,6 +40,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
 				metadata_keys: { env: ["prod"] },
 			},
 			isLoading: false,
+			isFetching: false,
+			refetch: vi.fn(),
 		}),
 		useRecalculateProxyLogCostsMutation: () => [vi.fn(), { isLoading: false }],
 		useCancelProxyRecalculateCostJobMutation: () => [vi.fn(), { isLoading: false }],
@@ -163,12 +168,26 @@ describe("Antigravity Proxy Logs Dashboard Parity UI", () => {
 		expect(filterDataCalls.every((c) => c.options?.skip === true)).toBe(true);
 	});
 
-	it("fetches only the dimension of a section that has an active filter", () => {
+	it("fetches only the dimension of a section that has an active filter with refetchOnMountOrArgChange", () => {
 		filterDataCalls.length = 0;
 		renderToStaticMarkup(<ProxyFilterSidebar filters={{ models: ["gemini-2.5-flash"] }} onFiltersChange={() => {}} />);
 
 		const active = filterDataCalls.filter((c) => c.options?.skip !== true);
 		expect(active.map((c) => c.args)).toEqual([{ dimensions: ["models"] }]);
+		expect(active[0]?.options?.refetchOnMountOrArgChange).toBe(true);
+	});
+
+	it("renders metadata section with a single metadata_keys query and global search input", () => {
+		filterDataCalls.length = 0;
+		const html = renderToStaticMarkup(
+			<ProxyFilterSidebar filters={{ metadata_filters: { env: ["prod"] } }} onFiltersChange={() => {}} />,
+		);
+
+		const metaCalls = filterDataCalls.filter((c) => (c.args as { dimensions?: string[] })?.dimensions?.includes("metadata_keys"));
+		expect(metaCalls).toHaveLength(1);
+		expect(metaCalls[0]?.options?.skip).toBe(false);
+		expect(html).toContain('data-testid="proxy-metadata-search-input"');
+		expect(html).toContain('data-testid="proxy-meta-env-custom-input"');
 	});
 
 	it("renders ProxyVolumeChart collapsible header and volume/cost/latency controls", () => {

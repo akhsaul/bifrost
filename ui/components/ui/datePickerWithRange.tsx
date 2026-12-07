@@ -74,6 +74,84 @@ interface DateTimePickerWithRangeProps extends DatePickerWithRangeProps {
 	disabled?: boolean;
 }
 
+export interface RangeSelectionOutcome {
+	nextDate?: DateRange;
+	nextTime?: TimeRange;
+	clearPredefinedPeriod: boolean;
+	commitRange?: DateRange;
+}
+
+/**
+ * Pure range-selection transition for DayPicker multi-month range picks:
+ * - First click (partial range with `to === undefined`) stays local without committing.
+ * - Second click on the same day (`!range` while only `from` is selected) commits `[day, day]`.
+ * - Transitioning out of a predefined period resets wall-clock time to `00:00`–`23:59`.
+ */
+export function computeRangeSelection(params: {
+	range: DateRange | undefined;
+	selectedDay: Date | undefined;
+	currentDate: DateRange | undefined;
+	currentTime: TimeRange;
+	predefinedPeriod: string | undefined;
+	committedDateTime: DateRange | undefined;
+	combineDateTime: (date: Date | undefined, time: TimeValue | undefined | null) => Date | undefined;
+}): RangeSelectionOutcome {
+	const { range, selectedDay, currentDate, currentTime, predefinedPeriod, committedDateTime, combineDateTime } = params;
+	const nextTime: TimeRange = predefinedPeriod ? { from: { hour: 0, minute: 0 }, to: { hour: 23, minute: 59 } } : currentTime;
+
+	if (predefinedPeriod !== undefined && selectedDay) {
+		// Transitioning out of a predefined period: treat the first calendar click as
+		// the start of a fresh custom range rather than letting DayPicker merge with the preset.
+		return {
+			nextDate: { from: selectedDay, to: undefined },
+			nextTime,
+			clearPredefinedPeriod: true,
+		};
+	}
+
+	if (!range) {
+		if (currentDate?.from && !currentDate?.to) {
+			const day = selectedDay ?? currentDate.from;
+			const completed: DateRange = { from: day, to: day };
+			return {
+				nextDate: completed,
+				nextTime: predefinedPeriod ? nextTime : undefined,
+				clearPredefinedPeriod: true,
+				commitRange: {
+					from: combineDateTime(completed.from, nextTime.from),
+					to: combineDateTime(completed.to, nextTime.to),
+				},
+			};
+		}
+		return { clearPredefinedPeriod: false };
+	}
+
+	if (!range.to) {
+		return {
+			nextDate: { from: range.from, to: undefined },
+			nextTime: predefinedPeriod ? nextTime : undefined,
+			clearPredefinedPeriod: true,
+		};
+	}
+
+	const shouldCommit =
+		range.from?.toISOString() !== committedDateTime?.from?.toISOString() ||
+		range.to?.toISOString() !== committedDateTime?.to?.toISOString() ||
+		predefinedPeriod !== undefined;
+
+	return {
+		nextDate: range,
+		nextTime: predefinedPeriod ? nextTime : undefined,
+		clearPredefinedPeriod: true,
+		commitRange: shouldCommit
+			? {
+					from: combineDateTime(range.from, nextTime.from),
+					to: combineDateTime(range.to, nextTime.to),
+				}
+			: undefined,
+	};
+}
+
 export function DateTimePickerWithRange(props: DateTimePickerWithRangeProps) {
 	const { t, i18n } = useTranslation("common");
 	const isMobile = useIsMobile();
@@ -180,6 +258,14 @@ export function DateTimePickerWithRange(props: DateTimePickerWithRangeProps) {
 				open={props.open !== undefined ? props.open : isOpen}
 				onOpenChange={(open) => {
 					setIsOpen(open);
+					if (!open && date?.from && !date?.to) {
+						setDate(dateTime);
+						setPredefinedPeriod(props.predefinedPeriod);
+						setTimeValue({
+							from: extractTime(dateTime?.from, { hour: 0, minute: 0 }),
+							to: extractTime(dateTime?.to, { hour: 23, minute: 59 }),
+						});
+					}
 					props.onOpenChange && props.onOpenChange(open);
 				}}
 			>
@@ -238,26 +324,22 @@ export function DateTimePickerWithRange(props: DateTimePickerWithRangeProps) {
 								disabled={disabledDateRange}
 								defaultMonth={date?.from}
 								selected={date}
-								onSelect={(range) => {
-									if (!range) return;
-									if (!range.to) {
-										// here user has selected single date
-										range.to = range.from;
-									}
-									setDate(range);
-									setPredefinedPeriod(undefined);
-									// Checking if range is different than props.dateTime
-									if (
-										range.from?.toISOString() !== props.dateTime?.from?.toISOString() ||
-										range.to?.toISOString() !== props.dateTime?.to?.toISOString()
-									) {
-										props.onPredefinedPeriodChange && props.onPredefinedPeriodChange(undefined);
-										// Checking if range is valid
-										props.onDateTimeUpdate &&
-											props.onDateTimeUpdate({
-												from: getDateTime(range.from, timeValue?.from),
-												to: getDateTime(range.to, timeValue?.to),
-											});
+								onSelect={(range, selectedDay) => {
+									const outcome = computeRangeSelection({
+										range,
+										selectedDay,
+										currentDate: date,
+										currentTime: timeValue,
+										predefinedPeriod,
+										committedDateTime: props.dateTime,
+										combineDateTime: getDateTime,
+									});
+									if (outcome.nextDate !== undefined) setDate(outcome.nextDate);
+									if (outcome.nextTime !== undefined) setTimeValue(outcome.nextTime);
+									if (outcome.clearPredefinedPeriod) setPredefinedPeriod(undefined);
+									if (outcome.commitRange) {
+										props.onPredefinedPeriodChange?.(undefined);
+										props.onDateTimeUpdate?.(outcome.commitRange);
 									}
 								}}
 								numberOfMonths={isMobile ? 1 : 2}

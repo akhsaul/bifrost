@@ -16,16 +16,25 @@ import (
 func seedCanonicalModelLogs(t *testing.T, db *gorm.DB) SearchFilters {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
+	hasStats := db.Migrator().HasTable(&LLMStatRecord{})
 	insert := func(id, provider, model, canonicalName string, offset time.Duration) {
 		var canonical any
 		if canonicalName != "" {
 			canonical = canonicalName
 		}
+		ts := now.Add(offset)
 		err := db.Exec(`
 			INSERT INTO logs (id, timestamp, object_type, provider, model, status, canonical_model_name, latency, total_tokens, cost, created_at)
 			VALUES (?, ?, 'chat.completion', ?, ?, 'success', ?, 100, 10, 0.01, ?)
-		`, id, now.Add(offset), provider, model, canonical, now.Add(offset)).Error
+		`, id, ts, provider, model, canonical, ts).Error
 		require.NoError(t, err, "failed to insert log %q", id)
+		if hasStats {
+			err = db.Exec(`
+				INSERT INTO llm_stat_records (source, id, timestamp, object_type, provider, model, status, canonical_model_name, latency, total_tokens, cost, created_at)
+				VALUES ('general', ?, ?, 'chat.completion', ?, ?, 'success', ?, 100, 10, 0.01, ?)
+			`, id, ts, provider, model, canonical, ts).Error
+			require.NoError(t, err, "failed to insert stat record %q", id)
+		}
 	}
 	insert("cm-1", "bedrock", "4xg7dq2mkz9v", "claude-sonnet-4", -10*time.Second)
 	insert("cm-2", "bedrock", "4xg7dq2mkz9v", "", -20*time.Second)

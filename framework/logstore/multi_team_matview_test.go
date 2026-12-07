@@ -25,6 +25,7 @@ func insertTeamBULog(t *testing.T, db *gorm.DB, ts time.Time,
 		}
 		return s
 	}
+	id := uuid.New().String()
 	err := db.Exec(`
 		INSERT INTO logs (id, timestamp, object_type, provider, model, status,
 			user_id, team_id, team_name, team_ids, team_names,
@@ -32,9 +33,21 @@ func insertTeamBULog(t *testing.T, db *gorm.DB, ts time.Time,
 			created_at, latency, cost, prompt_tokens, completion_tokens, total_tokens)
 		VALUES (?, ?, 'chat_completion', 'openai', 'gpt-4', 'success',
 			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 0.01, 10, 5, 15)
-	`, uuid.New().String(), ts, nz(userID), nz(teamID), nz(teamName), nz(teamIDs), nz(teamNames),
+	`, id, ts, nz(userID), nz(teamID), nz(teamName), nz(teamIDs), nz(teamNames),
 		nz(buID), nz(buName), nz(buIDs), nz(buNames), ts).Error
 	require.NoError(t, err, "failed to insert team/BU test log")
+	if db.Migrator().HasTable(&LLMStatRecord{}) {
+		err = db.Exec(`
+			INSERT INTO llm_stat_records (source, id, timestamp, object_type, provider, model, status,
+				user_id, team_id, team_name, team_ids, team_names,
+				business_unit_id, business_unit_name, business_unit_ids, business_unit_names,
+				created_at, latency, cost, prompt_tokens, completion_tokens, total_tokens)
+			VALUES ('general', ?, ?, 'chat_completion', 'openai', 'gpt-4', 'success',
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 0.01, 10, 5, 15)
+		`, id, ts, nz(userID), nz(teamID), nz(teamName), nz(teamIDs), nz(teamNames),
+			nz(buID), nz(buName), nz(buIDs), nz(buNames), ts).Error
+		require.NoError(t, err, "failed to insert team/BU stat record")
+	}
 }
 
 func keyPairsByID(pairs []KeyPairResult) map[string]string {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/queryscope"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -130,6 +132,10 @@ type ProxyLog struct {
 	ChildCount                  int                                     `gorm:"-" json:"child_count,omitempty"`
 	ChildrenCost                float64                                 `gorm:"-" json:"children_cost,omitempty"`
 	ChildrenTokens              int                                     `gorm:"-" json:"children_tokens,omitempty"`
+
+	// preExtractedStatRecord holds an LLMStatRecord built before HybridLogStore
+	// strips payload columns so transactional stat sync retains full metadata.
+	preExtractedStatRecord *LLMStatRecord
 }
 
 func (ProxyLog) TableName() string { return "proxy_logs" }
@@ -449,12 +455,12 @@ type ProxyLogFilterRuleOption struct {
 
 // ProxyLogFilterData lists distinct values observed in proxy_logs for filter controls.
 type ProxyLogFilterData struct {
-	TargetDomains  []string                   `json:"target_domains"`
-	HTTPMethods    []string                   `json:"http_methods"`
-	EntryChannels  []string                   `json:"entry_channels"`
-	Dispositions   []string                   `json:"dispositions"`
-	BlockRules     []ProxyLogFilterRuleOption `json:"block_rules"`
-	MatchedRules   []ProxyLogFilterRuleOption `json:"matched_rules"`
+	TargetDomains  []string                   `json:"target_domains,omitempty"`
+	HTTPMethods    []string                   `json:"http_methods,omitempty"`
+	EntryChannels  []string                   `json:"entry_channels,omitempty"`
+	Dispositions   []string                   `json:"dispositions,omitempty"`
+	BlockRules     []ProxyLogFilterRuleOption `json:"block_rules,omitempty"`
+	MatchedRules   []ProxyLogFilterRuleOption `json:"matched_rules,omitempty"`
 	Providers      []string                   `json:"providers,omitempty"`
 	Models         []string                   `json:"models,omitempty"`
 	Aliases        []string                   `json:"aliases,omitempty"`
@@ -704,7 +710,13 @@ func (s *RDBLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context, entri
 	if len(missing) == 0 {
 		return nil, nil
 	}
-	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&missing).Error; err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&missing).Error; err != nil {
+			return err
+		}
+		return s.upsertStatRecordsForProxyLogs(tx, missing)
+	})
+	if err != nil {
 		return nil, err
 	}
 	inserted := make([]string, 0, len(missing))
@@ -870,12 +882,21 @@ func (s *RDBLogStore) GetProxyLogStats(ctx context.Context, filters ProxyLogFilt
 
 // GetProxyLogFilterData returns distinct filter values from recent proxy_logs.
 // dimensions limits the work to the named JSON fields (e.g. "models"); empty loads all of them.
-func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string) (*ProxyLogFilterData, error) {
-	distinctStrings := func(col string) ([]string, error) {
+func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []string, limit int, query string) (*ProxyLogFilterData, error) {
+	if limit <= 0 || limit > defaultMaxSearchLimit {
+		limit = defaultMaxSearchLimit
+	}
+	query = strings.TrimSpace(query)
+	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
+
+	distinctStrings := func(dimCtx context.Context, col string) ([]string, error) {
 		var values []string
-		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).Distinct().
-			Where(col+" IS NOT NULL AND "+col+" <> ''").
-			Order(col+" ASC").Limit(200).Pluck(col, &values).Error; err != nil {
+		q := s.ScopedDB(dimCtx).Model(&ProxyLog{}).Distinct().
+			Where(col+" IS NOT NULL AND "+col+" <> '' AND timestamp >= ?", cutoff)
+		if query != "" {
+			q = s.applyLikeFilter(q, col, query)
+		}
+		if err := q.Order(col+" ASC").Limit(limit).Pluck(col, &values).Error; err != nil {
 			return nil, err
 		}
 		if values == nil {
@@ -884,40 +905,33 @@ func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []st
 		return values, nil
 	}
 
-	distinctCSV := func(col string) ([]string, error) {
+	distinctCSV := func(dimCtx context.Context, col string) ([]string, error) {
 		var raw []string
-		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).Distinct().
-			Where(col+" IS NOT NULL AND "+col+" <> ''").
-			Limit(200).Pluck(col, &raw).Error; err != nil {
+		q := s.ScopedDB(dimCtx).Model(&ProxyLog{}).Distinct().
+			Where(col+" IS NOT NULL AND "+col+" <> '' AND timestamp >= ?", cutoff)
+		if query != "" {
+			q = s.applyLikeFilter(q, col, query)
+		}
+		if err := q.Limit(limit).Pluck(col, &raw).Error; err != nil {
 			return nil, err
 		}
-		seen := make(map[string]struct{})
-		for _, item := range raw {
-			for _, part := range strings.Split(item, ",") {
-				trimmed := strings.TrimSpace(part)
-				if trimmed != "" {
-					seen[trimmed] = struct{}{}
-				}
-			}
-		}
-		out := make([]string, 0, len(seen))
-		for v := range seen {
-			out = append(out, v)
-		}
-		sort.Strings(out)
-		return out, nil
+		return splitCommaListValues(raw, query, limit), nil
 	}
 
-	distinctRuleOptions := func(idCol, nameCol string) ([]ProxyLogFilterRuleOption, error) {
+	distinctRuleOptions := func(dimCtx context.Context, idCol, nameCol string) ([]ProxyLogFilterRuleOption, error) {
 		var rows []struct {
 			ID   string `gorm:"column:id"`
 			Name string `gorm:"column:name"`
 		}
-		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).
-			Select(fmt.Sprintf("DISTINCT %s AS id, COALESCE(NULLIF(%s, ''), %s) AS name", idCol, nameCol, idCol)).
-			Where(idCol+" IS NOT NULL AND "+idCol+" <> ''").
-			Order("name ASC").
-			Limit(200).
+		nameExpr := fmt.Sprintf("COALESCE(NULLIF(%s, ''), %s)", nameCol, idCol)
+		q := s.ScopedDB(dimCtx).Model(&ProxyLog{}).
+			Select(fmt.Sprintf("DISTINCT %s AS id, %s AS name", idCol, nameExpr)).
+			Where(idCol+" IS NOT NULL AND "+idCol+" <> '' AND timestamp >= ?", cutoff)
+		if query != "" {
+			q = s.applyLikeFilter(q, nameExpr, query)
+		}
+		if err := q.Order("name ASC").
+			Limit(limit).
 			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
@@ -929,19 +943,22 @@ func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []st
 	}
 
 	out := &ProxyLogFilterData{}
-	strings1 := func(dst *[]string, col string) func() error {
-		return func() (err error) { *dst, err = distinctStrings(col); return err }
+	strings1 := func(dst *[]string, col string) func(context.Context) error {
+		return func(dimCtx context.Context) (err error) { *dst, err = distinctStrings(dimCtx, col); return err }
 	}
-	csv1 := func(dst *[]string, col string) func() error {
-		return func() (err error) { *dst, err = distinctCSV(col); return err }
+	csv1 := func(dst *[]string, col string) func(context.Context) error {
+		return func(dimCtx context.Context) (err error) { *dst, err = distinctCSV(dimCtx, col); return err }
 	}
-	options1 := func(dst *[]ProxyLogFilterRuleOption, idCol, nameCol string) func() error {
-		return func() (err error) { *dst, err = distinctRuleOptions(idCol, nameCol); return err }
+	options1 := func(dst *[]ProxyLogFilterRuleOption, idCol, nameCol string) func(context.Context) error {
+		return func(dimCtx context.Context) (err error) {
+			*dst, err = distinctRuleOptions(dimCtx, idCol, nameCol)
+			return err
+		}
 	}
 	// Keyed by the JSON field name so the UI can request a single dimension.
 	loaders := []struct {
 		dimension string
-		load      func() error
+		load      func(context.Context) error
 	}{
 		{"target_domains", strings1(&out.TargetDomains, "target_domain")},
 		{"http_methods", strings1(&out.HTTPMethods, "http_method")},
@@ -960,42 +977,14 @@ func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []st
 		{"tool_call_names", csv1(&out.ToolCallNames, "tool_call_names")},
 		{"apps", strings1(&out.Apps, "app")},
 		{"user_agents", strings1(&out.UserAgents, "user_agent")},
-		{"metadata_keys", func() error {
-		// Collect distinct metadata key->values across recent rows.
-		out.MetadataKeys = make(map[string][]string)
-		var metaJSONRows []string
-		if err := s.ScopedDB(ctx).Model(&ProxyLog{}).
-			Where("metadata IS NOT NULL AND metadata <> '' AND metadata <> '{}'").
-			Order("timestamp DESC").Limit(500).Pluck("metadata", &metaJSONRows).Error; err == nil {
-			seenMeta := make(map[string]map[string]struct{})
-			for _, raw := range metaJSONRows {
-				var decoded map[string]any
-				if sonic.Unmarshal([]byte(raw), &decoded) != nil {
-					continue
-				}
-				for k, v := range decoded {
-					if !isValidMetadataKey(k) || v == nil {
-						continue
-					}
-					strVal := strings.TrimSpace(fmt.Sprint(v))
-					if strVal == "" {
-						continue
-					}
-					if seenMeta[k] == nil {
-						seenMeta[k] = make(map[string]struct{})
-					}
-					seenMeta[k][strVal] = struct{}{}
-				}
+		{"metadata_keys", func(dimCtx context.Context) error {
+			var metaJSONRows []string
+			if err := s.ScopedDB(dimCtx).Model(&ProxyLog{}).
+				Where("metadata IS NOT NULL AND metadata <> '' AND metadata <> '{}' AND timestamp >= ?", cutoff).
+				Order("timestamp DESC").Limit(maxMetadataRows).Pluck("metadata", &metaJSONRows).Error; err != nil {
+				return err
 			}
-			for k, vals := range seenMeta {
-				list := make([]string, 0, len(vals))
-				for v := range vals {
-					list = append(list, v)
-				}
-				sort.Strings(list)
-				out.MetadataKeys[k] = list
-			}
-		}
+			out.MetadataKeys = extractMetadataKeysFromJSONRows(metaJSONRows, query, maxMetadataValuesPerKey)
 			return nil
 		}},
 	}
@@ -1004,14 +993,20 @@ func (s *RDBLogStore) GetProxyLogFilterData(ctx context.Context, dimensions []st
 	for _, d := range dimensions {
 		requested[d] = struct{}{}
 	}
+	g, dimCtx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
 	for _, l := range loaders {
 		// No dimensions requested means "all", which keeps the original behaviour.
 		if _, ok := requested[l.dimension]; len(requested) > 0 && !ok {
 			continue
 		}
-		if err := l.load(); err != nil {
-			return nil, err
-		}
+		loader := l.load
+		g.Go(func() error {
+			return loader(dimCtx)
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1369,19 +1364,28 @@ func (s *RDBLogStore) SearchProxyLogsForBilling(ctx context.Context, filters Pro
 	return s.SearchProxyLogs(ctx, filters, pagination)
 }
 
-// UpdateProxyLog updates scalar/cost columns on a proxy_logs row.
+// UpdateProxyLog updates scalar/cost columns on a proxy_logs row and synchronizes llm_stat_records.
 func (s *RDBLogStore) UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error {
 	if id == "" || len(updates) == 0 {
 		return nil
 	}
-	res := s.ScopedDB(ctx).Model(&ProxyLog{}).Where("id = ?", id).Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	cleanUpdates, statUpdates := popProxyStatUpdates(updates)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&ProxyLog{}).Where("id = ?", id)
+		if scope := queryscope.FromContext(ctx); scope != nil {
+			q = scope(q)
+		}
+		if len(cleanUpdates) > 0 {
+			res := q.Updates(cleanUpdates)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return ErrNotFound
+			}
+		}
+		return s.syncStatRecordUpdatesTx(tx, DashboardSourceProxy, id, statUpdates)
+	})
 }
 
 // HasProxyLogs reports whether any proxy_logs row exists.
@@ -1446,10 +1450,13 @@ func (s *RDBLogStore) DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cu
 	)
 }
 
-// FlushProxyLogs removes stale in-progress proxy_logs rows older than since.
+// FlushProxyLogs removes stale in-progress proxy_logs rows older than since
+// and clears matching in-progress rows from llm_stat_records.
 func (s *RDBLogStore) FlushProxyLogs(ctx context.Context, since time.Time) error {
-	if err := s.db.WithContext(ctx).Where("status = ? AND created_at < ?", "processing", since).Delete(&ProxyLog{}).Error; err != nil {
-		return err
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("status = ? AND created_at < ?", "processing", since).Delete(&ProxyLog{}).Error; err != nil {
+			return err
+		}
+		return s.flushLLMStatRecordsTx(tx, DashboardSourceProxy, since)
+	})
 }

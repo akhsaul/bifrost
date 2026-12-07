@@ -142,7 +142,7 @@ func TestProxyLogs_MigrationInsertSearchStatsAndRetention(t *testing.T) {
 	assert.Equal(t, int64(670), stats.TotalBytes)
 
 	// Filter data
-	fd, err := store.GetProxyLogFilterData(ctx, nil)
+	fd, err := store.GetProxyLogFilterData(ctx, nil, 0, "")
 	require.NoError(t, err)
 	assert.Contains(t, fd.TargetDomains, "play.googleapis.com:443")
 	assert.Contains(t, fd.HTTPMethods, "CONNECT")
@@ -327,7 +327,7 @@ func TestProxyLogsParityAndDualRetention(t *testing.T) {
 	assert.Greater(t, stats.TotalCost, 0.0)
 	assert.Greater(t, stats.TotalTokens, int64(0))
 
-	fd, err := store.GetProxyLogFilterData(ctx, nil)
+	fd, err := store.GetProxyLogFilterData(ctx, nil, 0, "")
 	require.NoError(t, err)
 	assert.Contains(t, fd.Providers, "anthropic")
 	assert.Contains(t, fd.Models, "claude-sonnet-4-5")
@@ -386,4 +386,47 @@ func TestProxyLogsParityAndDualRetention(t *testing.T) {
 	assert.Equal(t, int64(1), deletedNonStream)
 	_, err = store.FindProxyLog(ctx, nonStreamOldID)
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestProxyLogFilterData_QueryCutoffAndOmitempty(t *testing.T) {
+	ctx := context.Background()
+	store := newTestProxyLogStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	recent := now.Add(-2 * time.Hour)
+	stale := now.AddDate(0, 0, -(defaultFilterDataCutoffDays + 5))
+
+	metaRecent := `{"env":"staging","bifrost_alb_attempt":"1","isAsyncRequest":"true","region":"eu-west"}`
+	metaStale := `{"env":"ancient-only"}`
+
+	_, err := store.BatchCreateProxyLogsIfNotExists(ctx, []*ProxyLog{
+		{
+			ID: "fd-recent-1", Timestamp: recent, ProxyScope: "antigravity", EntryChannel: "inference",
+			HTTPMethod: "POST", TargetDomain: "api.recent-alpha.com", Disposition: "routed", Status: "success", StatusCode: 200,
+			Provider: "anthropic", Model: "claude-sonnet-4-5", ToolCallNames: []string{"lookup_weather", "search_docs"}, Metadata: metaRecent,
+		},
+		{
+			ID: "fd-stale-1", Timestamp: stale, ProxyScope: "antigravity", EntryChannel: "inference",
+			HTTPMethod: "POST", TargetDomain: "api.stale-omega.com", Disposition: "routed", Status: "success", StatusCode: 200,
+			Provider: "stale-prov", Model: "stale-model", Metadata: metaStale,
+		},
+	})
+	require.NoError(t, err)
+
+	fd, err := store.GetProxyLogFilterData(ctx, []string{"target_domains", "tool_call_names", "metadata_keys"}, 1000, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"api.recent-alpha.com"}, fd.TargetDomains, "30-day cutoff must exclude stale domains")
+	assert.Equal(t, []string{"lookup_weather", "search_docs"}, fd.ToolCallNames)
+	assert.Contains(t, fd.MetadataKeys, "env")
+	assert.NotContains(t, fd.MetadataKeys, "bifrost_alb_attempt", "system metadata keys must be excluded")
+	assert.NotContains(t, fd.MetadataKeys, "isAsyncRequest", "system metadata keys must be excluded")
+	assert.Nil(t, fd.HTTPMethods, "unrequested dimensions must remain nil so omitempty drops them")
+
+	qTool, err := store.GetProxyLogFilterData(ctx, []string{"tool_call_names"}, 1000, "weather")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lookup_weather"}, qTool.ToolCallNames)
+
+	qMeta, err := store.GetProxyLogFilterData(ctx, []string{"metadata_keys"}, 1000, "eu-w")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"eu-west"}, qMeta.MetadataKeys["region"])
+	assert.NotContains(t, qMeta.MetadataKeys, "env")
 }

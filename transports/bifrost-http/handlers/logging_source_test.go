@@ -2,8 +2,9 @@ package handlers
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -48,82 +49,123 @@ func TestParseDashboardSource(t *testing.T) {
 	}
 }
 
-func TestProxyStatsToSearchStats(t *testing.T) {
-	got := proxyStatsToSearchStats(&logstore.ProxyLogStats{
-		TotalRequests: 4, SuccessCount: 3, AverageLatency: 12.5,
-		TotalTokens: 30, PromptTokens: 20, CompletionTokens: 10, TotalCost: 0.5,
-	})
-	if got.TotalRequests != 4 || got.SuccessRate != 75 || got.UserFacingSuccessRate != 75 || got.UserFacingTotalRequests != 4 {
-		t.Errorf("unexpected request figures: %+v", got)
-	}
-	if got.TotalTokens != 30 || got.PromptTokens != 20 || got.CompletionTokens != 10 || got.TotalCost != 0.5 || got.AverageLatency != 12.5 {
-		t.Errorf("unexpected usage figures: %+v", got)
-	}
-	if empty := proxyStatsToSearchStats(&logstore.ProxyLogStats{}); empty.SuccessRate != 0 {
-		t.Errorf("empty stats success rate = %v, want 0", empty.SuccessRate)
-	}
-	if nilStats := proxyStatsToSearchStats(nil); nilStats == nil || nilStats.TotalRequests != 0 {
-		t.Errorf("nil stats must map to a zero value, got %+v", nilStats)
-	}
+func TestParseFlexibleTimestamp(t *testing.T) {
+	ts, err := parseFlexibleTimestamp("2026-06-01T12:34:56.789Z")
+	require.NoError(t, err)
+	require.NotNil(t, ts)
+	assert.Equal(t, int64(1780317296), ts.Unix())
+
+	secTS, err := parseFlexibleTimestamp("1700000000")
+	require.NoError(t, err)
+	assert.Equal(t, time.Unix(1700000000, 0).UTC(), *secTS)
+
+	msTS, err := parseFlexibleTimestamp("1700000000123")
+	require.NoError(t, err)
+	assert.Equal(t, time.UnixMilli(1700000000123).UTC(), *msTS)
+
+	nilTS, err := parseFlexibleTimestamp("   ")
+	require.NoError(t, err)
+	assert.Nil(t, nilTS)
+
+	_, err = parseFlexibleTimestamp("not-a-timestamp")
+	require.Error(t, err)
 }
 
-func TestServeBySourceGeneralSkipsProxyStore(t *testing.T) {
-	h := &LoggingHandler{} // no config: the proxy branch would answer 503 if it ran
-	ctx := newSourceCtx("")
-	serveBySource(h, ctx, dashboardSourceGeneral, "Histogram",
-		func() (*int, error) { v := 7; return &v, nil },
-		func(logstore.LogStore, logstore.ProxyLogFilters) (*int, error) {
-			t.Fatal("proxy query must not run for source=general")
-			return nil, nil
-		})
-	if code := ctx.Response.StatusCode(); code != fasthttp.StatusOK {
-		t.Fatalf("status = %d, want 200", code)
-	}
-	var got int
-	if err := sonic.Unmarshal(ctx.Response.Body(), &got); err != nil || got != 7 {
-		t.Fatalf("body = %q (err %v), want 7", ctx.Response.Body(), err)
-	}
-}
-
-func TestServeBySourceProxyWithoutStoreIs503(t *testing.T) {
-	for _, source := range []dashboardSource{dashboardSourceProxy, dashboardSourceAll} {
-		ctx := newSourceCtx("")
-		serveBySource(&LoggingHandler{}, ctx, source, "Histogram",
-			func() (*int, error) { v := 1; return &v, nil },
-			func(logstore.LogStore, logstore.ProxyLogFilters) (*int, error) { return nil, nil })
-		if code := ctx.Response.StatusCode(); code != fasthttp.StatusServiceUnavailable {
-			t.Errorf("source %q: status = %d, want 503", source, code)
-		}
-	}
-}
-
-func TestServeBySourceGeneralErrorIs500(t *testing.T) {
-	ctx := newSourceCtx("")
-	serveBySource(&LoggingHandler{}, ctx, dashboardSourceGeneral, "Histogram",
-		func() (*int, error) { return nil, errors.New("boom") },
-		func(logstore.LogStore, logstore.ProxyLogFilters) (*int, error) { return nil, nil })
-	if code := ctx.Response.StatusCode(); code != fasthttp.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", code)
-	}
-}
-
-// generalOnlyManager answers only the general-table calls the source handlers make.
-// Embedding the interface keeps every other method nil, so an unexpected call panics.
-type generalOnlyManager struct {
+// storeBackedSourceManager bridges LoggingHandler's LogManager surface directly
+// to a real logstore.LogStore for end-to-end unified source HTTP handler tests.
+type storeBackedSourceManager struct {
 	logging.LogManager
-	stats     *logstore.SearchStats
-	histogram *logstore.HistogramResult
+	store logstore.LogStore
 }
 
-func (m generalOnlyManager) GetStats(context.Context, *logstore.SearchFilters) (*logstore.SearchStats, error) {
-	return m.stats, nil
+func safeSourceCtx(ctx context.Context) context.Context {
+	source := logstore.DashboardSourceFromContext(ctx)
+	if rc, ok := ctx.(*fasthttp.RequestCtx); ok && rc.Conn() == nil {
+		return context.Background()
+	}
+	if source != "" {
+		return logstore.WithDashboardSource(context.Background(), source)
+	}
+	return ctx
 }
 
-func (m generalOnlyManager) GetHistogram(context.Context, *logstore.SearchFilters, int64) (*logstore.HistogramResult, error) {
-	return m.histogram, nil
+func (m storeBackedSourceManager) Search(ctx context.Context, filters *logstore.SearchFilters, pagination *logstore.PaginationOptions) (*logstore.SearchResult, error) {
+	return m.store.SearchLogs(safeSourceCtx(ctx), *filters, *pagination)
 }
 
-func newSourceHandler(t *testing.T) *LoggingHandler {
+func (m storeBackedSourceManager) GetStats(ctx context.Context, filters *logstore.SearchFilters) (*logstore.SearchStats, error) {
+	return m.store.GetStats(safeSourceCtx(ctx), *filters)
+}
+
+func (m storeBackedSourceManager) GetHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.HistogramResult, error) {
+	return m.store.GetHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetTokenHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.TokenHistogramResult, error) {
+	return m.store.GetTokenHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetCostHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.CostHistogramResult, error) {
+	return m.store.GetCostHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetModelHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ModelHistogramResult, error) {
+	return m.store.GetModelHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetLatencyHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.LatencyHistogramResult, error) {
+	return m.store.GetLatencyHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetThroughputHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ThroughputHistogramResult, error) {
+	return m.store.GetThroughputHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetProviderCostHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ProviderCostHistogramResult, error) {
+	return m.store.GetProviderCostHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetProviderTokenHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ProviderTokenHistogramResult, error) {
+	return m.store.GetProviderTokenHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetProviderLatencyHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ProviderLatencyHistogramResult, error) {
+	return m.store.GetProviderLatencyHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetProviderThroughputHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64) (*logstore.ProviderThroughputHistogramResult, error) {
+	return m.store.GetProviderThroughputHistogram(safeSourceCtx(ctx), *filters, bucket)
+}
+
+func (m storeBackedSourceManager) GetDimensionCostHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64, dim logstore.HistogramDimension) (*logstore.DimensionCostHistogramResult, error) {
+	return m.store.GetDimensionCostHistogram(safeSourceCtx(ctx), *filters, bucket, dim)
+}
+
+func (m storeBackedSourceManager) GetDimensionTokenHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64, dim logstore.HistogramDimension) (*logstore.DimensionTokenHistogramResult, error) {
+	return m.store.GetDimensionTokenHistogram(safeSourceCtx(ctx), *filters, bucket, dim)
+}
+
+func (m storeBackedSourceManager) GetDimensionLatencyHistogram(ctx context.Context, filters *logstore.SearchFilters, bucket int64, dim logstore.HistogramDimension) (*logstore.DimensionLatencyHistogramResult, error) {
+	return m.store.GetDimensionLatencyHistogram(safeSourceCtx(ctx), *filters, bucket, dim)
+}
+
+func (m storeBackedSourceManager) GetModelRankings(ctx context.Context, filters *logstore.SearchFilters) (*logstore.ModelRankingResult, error) {
+	return m.store.GetModelRankings(safeSourceCtx(ctx), *filters)
+}
+
+func (m storeBackedSourceManager) GetDimensionRankings(ctx context.Context, filters *logstore.SearchFilters, dim logstore.RankingDimension) (*logstore.DimensionRankingResult, error) {
+	return m.store.GetDimensionRankings(safeSourceCtx(ctx), *filters, dim)
+}
+
+func (m storeBackedSourceManager) GetAvailableProviders(ctx context.Context, limit int, query string) ([]string, error) {
+	return m.store.GetDistinctProviders(safeSourceCtx(ctx), limit, query)
+}
+
+func (m storeBackedSourceManager) GetAvailableModels(ctx context.Context, limit int, query string) ([]string, error) {
+	return m.store.GetDistinctModels(safeSourceCtx(ctx), limit, query)
+}
+
+func newSourceHandler(t *testing.T) (*LoggingHandler, time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	store, err := logstore.NewLogStore(ctx, &logstore.Config{
@@ -134,31 +176,66 @@ func newSourceHandler(t *testing.T) *LoggingHandler {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close(ctx) })
 
-	now := time.Now().UTC()
-	latency := 10.0
-	cost := 0.25
+	now := time.Now().UTC().Truncate(time.Second)
+	genLat := 20.0
+	genCost := 1.5
+	require.NoError(t, store.BatchCreateIfNotExists(ctx, []*logstore.Log{
+		{
+			ID:               "gen-1",
+			Timestamp:        now.Add(-10 * time.Minute),
+			Object:           string(schemas.ChatCompletionRequest),
+			Provider:         "openai",
+			Model:            "gpt-4o",
+			Status:           "success",
+			Latency:          &genLat,
+			PromptTokens:     40,
+			CompletionTokens: 60,
+			TotalTokens:      100,
+			Cost:             &genCost,
+		},
+	}))
+
+	proxyLat := 10.0
+	proxyCost := 0.25
+	ignoredCost := 99.0
+	vkID := "vk-proxy"
+	vkName := "Proxy VK"
 	_, err = store.BatchCreateProxyLogsIfNotExists(ctx, []*logstore.ProxyLog{
 		{
-			ID: "p1", Timestamp: now.Add(-5 * time.Minute), ProxyScope: "antigravity", EntryChannel: "inference",
+			ID: "p-stream-1", Timestamp: now.Add(-5 * time.Minute), ProxyScope: "antigravity", EntryChannel: "inference",
+			EndpointPath: "/v1internal:streamGenerateContent", ObjectType: string(schemas.ChatCompletionStreamRequest),
 			HTTPMethod: "POST", TargetDomain: "daily-cloudcode-pa.googleapis.com", Disposition: "routed",
-			Status: "success", StatusCode: 200, Latency: &latency, Provider: "zed", Model: "gpt-5-nano",
-			PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30, Cost: &cost,
+			Status: "success", StatusCode: 200, Latency: &proxyLat, Provider: "zed", Model: "gpt-5-nano",
+			PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30, Cost: &proxyCost,
+			VirtualKeyID: &vkID, VirtualKeyName: &vkName,
 		},
 		{
-			ID: "p2", Timestamp: now.Add(-4 * time.Minute), ProxyScope: "antigravity", EntryChannel: "inference",
+			ID: "p-stream-2", Timestamp: now.Add(-4 * time.Minute), ProxyScope: "antigravity", EntryChannel: "inference",
+			EndpointPath: "/v1internal:streamGenerateContent", ObjectType: string(schemas.ChatCompletionStreamRequest),
 			HTTPMethod: "POST", TargetDomain: "daily-cloudcode-pa.googleapis.com", Disposition: "routed",
-			Status: "error", StatusCode: 500, Latency: &latency, Provider: "zed", Model: "gpt-5-nano",
+			Status: "error", StatusCode: 500, Latency: &proxyLat, Provider: "zed", Model: "gpt-5-nano",
+			VirtualKeyID: &vkID, VirtualKeyName: &vkName,
+		},
+		{
+			// Must be excluded from proxy dashboard stats: forward_proxy / non-streamGenerateContent.
+			ID: "p-forward-ignored", Timestamp: now.Add(-3 * time.Minute), ProxyScope: "antigravity", EntryChannel: "forward_proxy",
+			EndpointPath: "/v1/telemetry", HTTPMethod: "CONNECT", TargetDomain: "play.googleapis.com:443", Disposition: "tunneled",
+			Status: "success", StatusCode: 200, Provider: "ignored-provider", Model: "ignored-model", Cost: &ignoredCost,
+		},
+		{
+			// Must be excluded from proxy dashboard stats: IsPassthrough=true.
+			ID: "p-passthrough-ignored", Timestamp: now.Add(-2 * time.Minute), ProxyScope: "antigravity", EntryChannel: "inference",
+			EndpointPath: "/v1internal:streamGenerateContent", IsPassthrough: true, HTTPMethod: "POST",
+			TargetDomain: "daily-cloudcode-pa.googleapis.com", Disposition: "passthrough",
+			Status: "success", StatusCode: 200, Provider: "ignored-passthrough", Model: "ignored-pt-model", Cost: &ignoredCost,
 		},
 	})
 	require.NoError(t, err)
 
 	return &LoggingHandler{
-		config: &lib.Config{LogsStore: store},
-		logManager: generalOnlyManager{
-			stats:     &logstore.SearchStats{TotalRequests: 100, TotalCost: 9},
-			histogram: &logstore.HistogramResult{BucketSizeSeconds: 300},
-		},
-	}
+		config:     &lib.Config{LogsStore: store},
+		logManager: storeBackedSourceManager{store: store},
+	}, now
 }
 
 func getSource(t *testing.T, handle func(*fasthttp.RequestCtx), uri string, into any) {
@@ -171,20 +248,21 @@ func getSource(t *testing.T, handle func(*fasthttp.RequestCtx), uri string, into
 	require.NoError(t, sonic.Unmarshal(rc.Response.Body(), into))
 }
 
-func TestLogsStatsBySource(t *testing.T) {
-	h := newSourceHandler(t)
+func TestLogsStatsBySourceUnified(t *testing.T) {
+	h, _ := newSourceHandler(t)
 	const window = "period=1h"
 
-	t.Run("default and general read the logs table only", func(t *testing.T) {
+	t.Run("default and general read general rows only", func(t *testing.T) {
 		for _, uri := range []string{"/api/logs/stats?" + window, "/api/logs/stats?source=general&" + window} {
 			var got LogStatsResponse
 			getSource(t, h.getLogsStats, uri, &got)
-			assert.Equal(t, int64(100), got.TotalRequests, uri)
-			assert.InDelta(t, 9, got.TotalCost, 1e-9, uri)
+			assert.Equal(t, int64(1), got.TotalRequests, uri)
+			assert.Equal(t, int64(100), got.TotalTokens, uri)
+			assert.InDelta(t, 1.5, got.TotalCost, 1e-9, uri)
 		}
 	})
 
-	t.Run("proxy reads proxy_logs and maps it to the stats shape", func(t *testing.T) {
+	t.Run("proxy reads antigravity streamGenerate inference rows only", func(t *testing.T) {
 		var got LogStatsResponse
 		getSource(t, h.getLogsStats, "/api/logs/stats?source=proxy&"+window, &got)
 		assert.Equal(t, int64(2), got.TotalRequests)
@@ -193,47 +271,83 @@ func TestLogsStatsBySource(t *testing.T) {
 		assert.InDelta(t, 0.25, got.TotalCost, 1e-9)
 	})
 
-	t.Run("all returns both results under their own keys, never merged", func(t *testing.T) {
-		var got struct {
-			General LogStatsResponse `json:"general"`
-			Proxy   LogStatsResponse `json:"proxy"`
-		}
-		getSource(t, h.getLogsStats, "/api/logs/stats?source=all&"+window, &got)
-		assert.Equal(t, int64(100), got.General.TotalRequests)
-		assert.Equal(t, int64(2), got.Proxy.TotalRequests)
+	t.Run("all returns unified single payload combining general and proxy inference", func(t *testing.T) {
+		var raw map[string]any
+		getSource(t, h.getLogsStats, "/api/logs/stats?source=all&compare_to_previous=true&"+window, &raw)
+		assert.NotContains(t, raw, "general", "source=all must return flat unified payload, never {general, proxy}")
+		assert.NotContains(t, raw, "proxy", "source=all must return flat unified payload, never {general, proxy}")
+
+		var got LogStatsResponse
+		getSource(t, h.getLogsStats, "/api/logs/stats?source=all&compare_to_previous=true&"+window, &got)
+		assert.Equal(t, int64(3), got.TotalRequests)
+		assert.Equal(t, int64(130), got.TotalTokens)
+		assert.InDelta(t, 1.75, got.TotalCost, 1e-9)
+		assert.True(t, got.HasPreviousPeriod)
+		require.NotNil(t, got.Previous)
 	})
 }
 
-func TestHistogramBySourceAll(t *testing.T) {
-	h := newSourceHandler(t)
-	var got struct {
-		General *logstore.HistogramResult `json:"general"`
-		Proxy   *logstore.HistogramResult `json:"proxy"`
+func TestHistogramAndRankingsUnifiedBySource(t *testing.T) {
+	h, _ := newSourceHandler(t)
+
+	var hist logstore.HistogramResult
+	getSource(t, h.getLogsHistogram, "/api/logs/histogram?source=all&period=1h", &hist)
+	var total int64
+	for _, b := range hist.Buckets {
+		total += b.Count
 	}
-	getSource(t, h.getLogsHistogram, "/api/logs/histogram?source=all&period=1h", &got)
-	require.NotNil(t, got.General)
-	require.NotNil(t, got.Proxy)
-	assert.Equal(t, int64(300), got.General.BucketSizeSeconds)
-	var proxyTotal int64
-	for _, b := range got.Proxy.Buckets {
-		proxyTotal += b.Count
-	}
-	assert.Equal(t, int64(2), proxyTotal)
+	assert.Equal(t, int64(3), total)
+
+	var rankings logstore.ModelRankingResult
+	getSource(t, h.getModelRankings, "/api/logs/rankings?source=proxy&period=1h", &rankings)
+	require.Len(t, rankings.Rankings, 1)
+	assert.Equal(t, "gpt-5-nano", rankings.Rankings[0].Model)
+	assert.Equal(t, int64(2), rankings.Rankings[0].TotalRequests)
+
+	var vkRankings logstore.DimensionRankingResult
+	getSource(t, h.getDimensionRankings, "/api/logs/rankings/by-dimension?source=proxy&dimension=virtual_key&period=1h", &vkRankings)
+	require.Len(t, vkRankings.Rankings, 1)
+	assert.Equal(t, "vk-proxy", vkRankings.Rankings[0].ID)
+	assert.Equal(t, int64(2), vkRankings.Rankings[0].TotalRequests)
 }
 
-func TestModelRankingsBySourceProxy(t *testing.T) {
-	h := newSourceHandler(t)
-	var got logstore.ModelRankingResult
-	getSource(t, h.getModelRankings, "/api/logs/rankings?source=proxy&period=1h", &got)
-	require.Len(t, got.Rankings, 1)
-	assert.Equal(t, "gpt-5-nano", got.Rankings[0].Model)
-	assert.Equal(t, int64(2), got.Rankings[0].TotalRequests)
+func TestFilterDataProvidersBySource(t *testing.T) {
+	h, _ := newSourceHandler(t)
+
+	var proxyFD struct {
+		Providers []string `json:"providers"`
+	}
+	getSource(t, h.getAvailableFilterData, "/api/logs/filterdata?source=proxy&dimensions=providers", &proxyFD)
+	assert.Equal(t, []string{"zed"}, proxyFD.Providers)
+
+	var allFD struct {
+		Providers []string `json:"providers"`
+	}
+	getSource(t, h.getAvailableFilterData, "/api/logs/filterdata?source=all&dimensions=providers", &allFD)
+	assert.Equal(t, []string{"openai", "zed"}, allFD.Providers)
 }
 
-func TestDimensionRankingsBySourceProxyUnsupportedDimensionIsEmpty(t *testing.T) {
-	h := newSourceHandler(t)
-	var got logstore.DimensionRankingResult
-	getSource(t, h.getDimensionRankings, "/api/logs/rankings/by-dimension?source=proxy&dimension=team&period=1h", &got)
-	assert.Empty(t, got.Rankings)
-	assert.Equal(t, logstore.RankingDimensionTeam, got.Dimension)
+func TestTimestampParsingUnifiedAndStrict(t *testing.T) {
+	h, now := newSourceHandler(t)
+	startUnix := strconv.FormatInt(now.Add(-20*time.Minute).Unix(), 10)
+	endMillis := strconv.FormatInt(now.Add(1*time.Minute).UnixMilli(), 10)
+
+	var stats LogStatsResponse
+	getSource(t, h.getLogsStats, fmt.Sprintf("/api/logs/stats?source=all&start_time=%s&end_time=%s", startUnix, endMillis), &stats)
+	assert.Equal(t, int64(3), stats.TotalRequests)
+
+	for _, endpoint := range []struct {
+		uri     string
+		handler func(*fasthttp.RequestCtx)
+	}{
+		{"/api/logs/stats?start_time=not-a-date", h.getLogsStats},
+		{"/api/logs/histogram?end_time=not-a-date", h.getLogsHistogram},
+		{"/api/logs?start_time=not-a-date", h.getLogs},
+	} {
+		var rc fasthttp.RequestCtx
+		rc.Request.Header.SetMethod(fasthttp.MethodGet)
+		rc.Request.SetRequestURI(endpoint.uri)
+		endpoint.handler(&rc)
+		assert.Equal(t, fasthttp.StatusBadRequest, rc.Response.StatusCode(), endpoint.uri)
+	}
 }

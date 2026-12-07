@@ -338,7 +338,10 @@ func (s *ClickHouseLogStore) CreateIfNotExists(ctx context.Context, entry *Log) 
 		return nil
 	}
 	// Omit inc_number so ClickHouse's DEFAULT generateSnowflakeID() fires.
-	return s.db.WithContext(ctx).Omit("inc_number").Create(entry).Error
+	if err := s.db.WithContext(ctx).Omit("inc_number").Create(entry).Error; err != nil {
+		return err
+	}
+	return s.upsertStatRecordsForLogs(s.db.WithContext(ctx), []*Log{entry})
 }
 
 // BatchCreateIfNotExists inserts the log entries whose ids are not already
@@ -379,7 +382,10 @@ func (s *ClickHouseLogStore) BatchCreateIfNotExists(ctx context.Context, entries
 			return nil
 		}
 		// Omit inc_number so ClickHouse's DEFAULT generateSnowflakeID() fires.
-		return s.db.WithContext(ctx).Omit("inc_number").Create(&missing).Error
+		if err := s.db.WithContext(ctx).Omit("inc_number").Create(&missing).Error; err != nil {
+			return err
+		}
+		return s.upsertStatRecordsForLogs(s.db.WithContext(ctx), missing)
 	})
 }
 
@@ -825,7 +831,18 @@ func (s *ClickHouseLogStore) Update(ctx context.Context, id string, entry any) e
 	default:
 		return fmt.Errorf("clickhouse: unsupported Update entry type %T", entry)
 	}
-	return s.chReinsert(ctx, &existing)
+	if err := s.chReinsert(ctx, &existing); err != nil {
+		return err
+	}
+	if s.hasLLMStatRecordsTable() {
+		if rec := NewLLMStatRecordFromLog(&existing); rec != nil {
+			if v, ok := entry.(*Log); ok && v != nil && v.preExtractedStatRecord != nil {
+				mergePreExtractedStatFields(rec, v.preExtractedStatRecord)
+			}
+			return s.chReinsert(ctx, rec)
+		}
+	}
+	return nil
 }
 
 // HasObjectMark names a row whose payload object has been written.
@@ -862,6 +879,8 @@ func (s *ClickHouseLogStore) MarkHasObject(ctx context.Context, table string, ma
 		return chMarkHasObject(ctx, s, table, marks, func(r *AgentLog) (string, *bool, *string) { return r.ID, &r.HasObject, r.PayloadReference })
 	case "relay_logs":
 		return chMarkHasObject(ctx, s, table, marks, func(r *RelayLog) (string, *bool, *string) { return r.ID, &r.HasObject, nil })
+	case "proxy_logs":
+		return chMarkHasObject(ctx, s, table, marks, func(r *ProxyLog) (string, *bool, *string) { return r.ID, &r.HasObject, nil })
 	default:
 		return HasObjectMarkResult{}, fmt.Errorf("clickhouse: MarkHasObject: unsupported table %q", table)
 	}
@@ -995,7 +1014,15 @@ func (s *ClickHouseLogStore) BulkUpdateCost(ctx context.Context, updates map[str
 				r.OutputCost = u.Output
 				r.AdditionalCost = u.Additional
 			}
-			return s.chReinsert(ctx, &rows)
+			if err := s.chReinsert(ctx, &rows); err != nil {
+				return err
+			}
+			if s.hasLLMStatRecordsTable() {
+				if recs := buildStatRecordsFromLogs(rows); len(recs) > 0 {
+					return s.chReinsert(ctx, &recs)
+				}
+			}
+			return nil
 		}(); err != nil {
 			return err
 		}
@@ -1054,7 +1081,28 @@ func (s *ClickHouseLogStore) BatchUpdate(ctx context.Context, entries []*Log) er
 				}
 			}
 		}
-		return s.chReinsert(ctx, &rows)
+		if err := s.chReinsert(ctx, &rows); err != nil {
+			return err
+		}
+		if s.hasLLMStatRecordsTable() {
+			recs := make([]*LLMStatRecord, 0, len(rows))
+			for _, r := range rows {
+				rec := NewLLMStatRecordFromLog(r)
+				if rec == nil {
+					continue
+				}
+				for _, src := range byID[r.ID] {
+					if src.preExtractedStatRecord != nil {
+						mergePreExtractedStatFields(rec, src.preExtractedStatRecord)
+					}
+				}
+				recs = append(recs, rec)
+			}
+			if len(recs) > 0 {
+				return s.chReinsert(ctx, &recs)
+			}
+		}
+		return nil
 	})
 }
 
@@ -1405,6 +1453,9 @@ func (s *ClickHouseLogStore) Flush(ctx context.Context, since time.Time) error {
 	if err := s.chFlushProcessing(ctx, "logs", since); err != nil {
 		return fmt.Errorf("failed to cleanup old processing logs: %w", err)
 	}
+	if s.hasLLMStatRecordsTable() {
+		_, _ = s.chDeleteWhere(ctx, "llm_stat_records", "source = ? AND status = 'processing' AND created_at < fromUnixTimestamp64Milli(?)", DashboardSourceGeneral, since.UnixMilli())
+	}
 	return nil
 }
 
@@ -1436,6 +1487,9 @@ func (s *ClickHouseLogStore) FlushRelayLogs(ctx context.Context, since time.Time
 func (s *ClickHouseLogStore) FlushProxyLogs(ctx context.Context, since time.Time) error {
 	if err := s.chFlushProcessing(ctx, "proxy_logs", since); err != nil {
 		return fmt.Errorf("failed to cleanup old processing proxy logs: %w", err)
+	}
+	if s.hasLLMStatRecordsTable() {
+		_, _ = s.chDeleteWhere(ctx, "llm_stat_records", "source = ? AND status = 'processing' AND created_at < fromUnixTimestamp64Milli(?)", DashboardSourceProxy, since.UnixMilli())
 	}
 	return nil
 }
@@ -2102,6 +2156,9 @@ func (s *ClickHouseLogStore) BatchCreateProxyLogsIfNotExists(ctx context.Context
 		if err := s.db.WithContext(ctx).Create(&missing).Error; err != nil {
 			return err
 		}
+		if err := s.upsertStatRecordsForProxyLogs(s.db.WithContext(ctx), missing); err != nil {
+			return err
+		}
 		for _, entry := range missing {
 			inserted = append(inserted, entry.ID)
 		}
@@ -2118,6 +2175,7 @@ func (s *ClickHouseLogStore) UpdateProxyLog(ctx context.Context, id string, upda
 	if id == "" || len(updates) == 0 {
 		return nil
 	}
+	cleanUpdates, statUpdates := popProxyStatUpdates(updates)
 	st, err := chParseSchema(s.db, &ProxyLog{})
 	if err != nil {
 		return err
@@ -2127,10 +2185,21 @@ func (s *ClickHouseLogStore) UpdateProxyLog(ctx context.Context, id string, upda
 	if err := s.chFindForUpdate(ctx, &existing, id); err != nil {
 		return err
 	}
-	if err := chApplyUpdateMap(ctx, st, reflect.ValueOf(&existing).Elem(), updates); err != nil {
-		return err
+	if len(cleanUpdates) > 0 {
+		if err := chApplyUpdateMap(ctx, st, reflect.ValueOf(&existing).Elem(), cleanUpdates); err != nil {
+			return err
+		}
+		if err := s.chReinsert(ctx, &existing); err != nil {
+			return err
+		}
 	}
-	return s.chReinsert(ctx, &existing)
+	if s.hasLLMStatRecordsTable() && IsProxyDashboardInference(&existing) {
+		if rec := NewLLMStatRecordFromProxyLog(&existing); rec != nil {
+			applyStatMapToRecord(rec, statUpdates)
+			return s.chReinsert(ctx, rec)
+		}
+	}
+	return nil
 }
 
 // DeleteProxyLogsBatch removes proxy_logs rows older than cutoff.

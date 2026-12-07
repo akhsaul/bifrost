@@ -361,6 +361,7 @@ var logstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"relay_logs_add_job_debug_widen_job_status"}, run: migrationRelayLogJobColumns},
 	{IDs: []string{"add_proxy_logs_table"}, run: migrationAddProxyLogsTable},
 	{IDs: []string{"proxy_logs_add_llm_parity_columns"}, run: migrationAddProxyLogsLLMParityColumns},
+	{IDs: []string{"add_llm_stat_records_table"}, run: migrationAddLLMStatRecordsTable},
 }
 
 // areThereAnyPendingMigrations returns true if there are any pending migrations to be applied.
@@ -6737,6 +6738,50 @@ func migrationAddProxyLogsTable(ctx context.Context, db *gorm.DB, logger schemas
 		},
 		Rollback: func(*gorm.DB) error {
 			return fmt.Errorf("%s is non-rollbackable: proxy_logs holds recorded proxy traffic history", migrationName)
+		},
+	}})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running %s migration: %s", migrationName, err.Error())
+	}
+	return nil
+}
+
+// migrationAddLLMStatRecordsTable creates the permanent statistical metadata
+// table llm_stat_records (composite PK (source, id) and analytical/DAC indexes)
+// plus llm_stats_backfill_state for resumable historical backfill.
+func migrationAddLLMStatRecordsTable(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_llm_stat_records_table"
+	logger.Info("[logstore] starting migration %s", migrationName)
+	defer logger.Info("[logstore] finished migration %s", migrationName)
+	opts := *migrator.DefaultOptions
+	opts.UseTransaction = true
+	m := migrator.New(db, &opts, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := boundDDLLockWait(tx); err != nil {
+				return err
+			}
+			if err := tx.AutoMigrate(&LLMStatRecord{}, &LLMStatsBackfillState{}); err != nil {
+				return err
+			}
+			if tx.Dialector.Name() == "postgres" {
+				pgIndexes := []string{
+					`CREATE INDEX IF NOT EXISTS idx_llm_stat_records_metadata_gin ON llm_stat_records USING GIN ((metadata::jsonb)) WHERE metadata IS NOT NULL AND metadata IS JSON OBJECT`,
+					`CREATE INDEX IF NOT EXISTS idx_llm_stat_records_team_ids_gin ON llm_stat_records USING GIN ((team_ids::jsonb)) WHERE team_ids IS NOT NULL AND team_ids IS JSON ARRAY`,
+					`CREATE INDEX IF NOT EXISTS idx_llm_stat_records_customer_ids_gin ON llm_stat_records USING GIN ((customer_ids::jsonb)) WHERE customer_ids IS NOT NULL AND customer_ids IS JSON ARRAY`,
+					`CREATE INDEX IF NOT EXISTS idx_llm_stat_records_bu_ids_gin ON llm_stat_records USING GIN ((business_unit_ids::jsonb)) WHERE business_unit_ids IS NOT NULL AND business_unit_ids IS JSON ARRAY`,
+				}
+				for _, stmt := range pgIndexes {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("%s is non-rollbackable: llm_stat_records holds permanent statistical metadata", migrationName)
 		},
 	}})
 	if err := m.Migrate(); err != nil {

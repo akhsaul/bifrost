@@ -138,6 +138,8 @@ type RDBLogStore struct {
 	maintenanceCancel context.CancelFunc
 	maintenanceClosed bool
 	maintenanceWG     sync.WaitGroup
+	// Cached presence of llm_stat_records (0=unknown, 1=absent, 2=present).
+	statRecordsTableState atomic.Int32
 }
 
 // generateBucketTimestamps generates all bucket timestamps for a time range.
@@ -884,16 +886,21 @@ func (s *RDBLogStore) chainRootCondition(ctx context.Context, filters SearchFilt
 	return fmt.Sprintf("(%[1]s.parent_request_id IS NULL OR %[1]s.parent_request_id = %[1]s.id OR NOT EXISTS (?))", alias), parents
 }
 
-// Create inserts a new log entry into the database.
+// Create inserts a new log entry into the database and records its statistical metadata.
 func (s *RDBLogStore) Create(ctx context.Context, entry *Log) error {
 	if entry == nil {
 		return fmt.Errorf("log entry is nil")
 	}
-	db := s.db.WithContext(ctx)
-	if s.db.Dialector.Name() == "postgres" {
-		db = db.Omit("inc_number")
-	}
-	return db.Create(entry).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx
+		if s.db.Dialector.Name() == "postgres" {
+			q = q.Omit("inc_number")
+		}
+		if err := q.Create(entry).Error; err != nil {
+			return err
+		}
+		return s.upsertStatRecordsForLogs(tx, []*Log{entry})
+	})
 }
 
 // CreateIfNotExists inserts a new log entry only if it doesn't already exist.
@@ -902,14 +909,19 @@ func (s *RDBLogStore) CreateIfNotExists(ctx context.Context, entry *Log) error {
 	if entry == nil {
 		return fmt.Errorf("log entry is nil")
 	}
-	db := s.db.WithContext(ctx)
-	if s.db.Dialector.Name() == "postgres" {
-		db = db.Omit("inc_number")
-	}
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoNothing: true,
-	}).Create(entry).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx
+		if s.db.Dialector.Name() == "postgres" {
+			q = q.Omit("inc_number")
+		}
+		if err := q.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "id"}},
+			DoNothing: true,
+		}).Create(entry).Error; err != nil {
+			return err
+		}
+		return s.upsertStatRecordsForLogs(tx, []*Log{entry})
+	})
 }
 
 // maxInsertBindParams caps the bind parameters of one multi-row INSERT. SQLite
@@ -937,15 +949,20 @@ func (s *RDBLogStore) BatchCreateIfNotExists(ctx context.Context, entries []*Log
 	if len(entries) == 0 {
 		return nil
 	}
-	db := s.db.WithContext(ctx)
-	if s.db.Dialector.Name() == "postgres" {
-		db = db.Omit("inc_number")
-	}
 	batchSize, _ := insertBatchSize(s.db, &Log{})
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoNothing: true,
-	}).CreateInBatches(&entries, batchSize).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx
+		if s.db.Dialector.Name() == "postgres" {
+			q = q.Omit("inc_number")
+		}
+		if err := q.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "id"}},
+			DoNothing: true,
+		}).CreateInBatches(&entries, batchSize).Error; err != nil {
+			return err
+		}
+		return s.upsertStatRecordsForLogs(tx, entries)
+	})
 }
 
 // Ping checks if the database is reachable.
@@ -953,21 +970,23 @@ func (s *RDBLogStore) Ping(ctx context.Context) error {
 	return s.db.WithContext(ctx).Exec("SELECT 1").Error
 }
 
-// Update updates a log entry in the database.
+// Update updates a log entry in the database and synchronizes its stat record.
 func (s *RDBLogStore) Update(ctx context.Context, id string, entry any) error {
 	serializedEntry, err := serializeLogUpdateEntry(entry)
 	if err != nil {
 		return err
 	}
 
-	tx := s.db.WithContext(ctx).Model(&Log{}).Where("id = ?", id).Updates(serializedEntry)
-	if tx.Error != nil {
-		return tx.Error
-	}
-	if tx.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&Log{}).Where("id = ?", id).Updates(serializedEntry)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return s.syncStatRecordFromLogUpdateTx(tx, id, entry, serializedEntry)
+	})
 }
 
 // BatchUpdate applies partial updates to multiple existing log rows in a single
@@ -1010,6 +1029,9 @@ func (s *RDBLogStore) BatchUpdate(ctx context.Context, entries []*Log) error {
 			if err := tx.Model(&Log{}).Where("id = ?", entry.ID).UpdateColumn("content_hidden", entry.ContentHidden).Error; err != nil {
 				return err
 			}
+			if err := s.syncStatRecordFromLogUpdateTx(tx, entry.ID, entry, serialized); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -1037,7 +1059,7 @@ func (s *RDBLogStore) BulkUpdateCost(ctx context.Context, updates map[string]Cos
 				return err
 			}
 		}
-		return nil
+		return s.syncStatRecordCostBulkTx(tx, updates)
 	})
 }
 
@@ -1228,7 +1250,7 @@ func (s *RDBLogStore) bulkUpdateCostPostgres(ctx context.Context, updates map[st
 				return err
 			}
 		}
-		return nil
+		return s.syncStatRecordCostBulkTx(tx, updates)
 	})
 }
 
@@ -1378,18 +1400,8 @@ func (s *RDBLogStore) searchLogs(ctx context.Context, filters SearchFilters, pag
 
 	if !pagination.SkipCount {
 		g.Go(func() error {
-			// Pagination total count uses the same time-window hybrid as
-			// /api/logs/stats: short windows go raw so the count stays consistent
-			// with the (always-raw) row list rendered alongside it. Long windows
-			// keep the matview win because raw COUNT over multi-day ranges is the
-			// expensive path.
-			if s.db.Dialector.Name() == "postgres" && s.canUseMatViewForFreshAggregate(filters) {
-				c, err := s.getCountFromMatView(gCtx, filters)
-				if !s.fallBackToRaw(err) {
-					totalCount = c
-					return err
-				}
-			}
+			// Count directly against logs (not mv_logs_hourly, which is backed by
+			// permanent llm_stat_records and retains rows past log deletion/retention).
 			countQuery := s.scopedLogsDB(gCtx).Model(&Log{})
 			countQuery = s.applyFilters(countQuery, filters)
 			return countQuery.Count(&totalCount).Error
@@ -2024,6 +2036,9 @@ func (s *RDBLogStore) GetStats(ctx context.Context, filters SearchFilters) (*Sea
 			return stats, err
 		}
 	}
+	if s.useStatRecords(filters) {
+		return s.getStatStats(ctx, filters)
+	}
 	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
 	baseQuery = s.applyFilters(baseQuery, filters)
 
@@ -2214,9 +2229,8 @@ func (s *RDBLogStore) GetHistogram(ctx context.Context, filters SearchFilters, b
 	dialect := s.db.Dialector.Name()
 
 	// Build query with filters
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 
 	// Query for histogram buckets - use int64 for bucket timestamp to avoid parsing issues
 	var results []struct {
@@ -2232,7 +2246,7 @@ func (s *RDBLogStore) GetHistogram(ctx context.Context, filters SearchFilters, b
 			%s as bucket_timestamp,
 			COUNT(*) as total,
 			SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success,
-			SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as error_count,
+			SUM(CASE WHEN status IN ('error', 'blocked') THEN 1 ELSE 0 END) as error_count,
       		SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count
 		`, unixBucketExpr(dialect, bucketSizeSeconds))
 
@@ -2326,10 +2340,9 @@ func (s *RDBLogStore) GetTokenHistogram(ctx context.Context, filters SearchFilte
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
 	// Only count terminal requests for token stats
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 
 	var results []struct {
 		BucketTimestamp  int64 `gorm:"column:bucket_timestamp"`
@@ -2461,8 +2474,7 @@ func (s *RDBLogStore) GetThroughputHistogram(ctx context.Context, filters Search
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
+	baseQuery, _ := s.analyticsQuery(ctx, filters)
 	// Only successful requests contribute to throughput: failed/cancelled rows
 	// spend latency but produce no (or partial) completion tokens, which would
 	// inflate the denominator and understate the true generation rate. This
@@ -2551,8 +2563,7 @@ func (s *RDBLogStore) GetProviderThroughputHistogram(ctx context.Context, filter
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
+	baseQuery, _ := s.analyticsQuery(ctx, filters)
 	// Successful requests only — see GetThroughputHistogram.
 	baseQuery = baseQuery.Where("status = ?", "success")
 	baseQuery = baseQuery.Where("latency > 0")
@@ -2647,10 +2658,9 @@ func (s *RDBLogStore) GetCostHistogram(ctx context.Context, filters SearchFilter
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
 	// Only count terminal requests with cost
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = baseQuery.Where("cost IS NOT NULL AND cost > 0")
 
 	// Query grouped by bucket and model
@@ -2755,9 +2765,8 @@ func (s *RDBLogStore) GetModelHistogram(ctx context.Context, filters SearchFilte
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = baseQuery.Where("model IS NOT NULL AND model != ''")
 
 	// Query grouped by bucket and model with status counts
@@ -2777,7 +2786,7 @@ func (s *RDBLogStore) GetModelHistogram(ctx context.Context, filters SearchFilte
 			%s,
 			COUNT(*) as total,
 			SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success,
-			SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as error_count,
+			SUM(CASE WHEN status IN ('error', 'blocked') THEN 1 ELSE 0 END) as error_count,
       		SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count
 		`, unixBucketExpr(dialect, bucketSizeSeconds), groupSelect)
 
@@ -2902,9 +2911,8 @@ func (s *RDBLogStore) GetLatencyHistogram(ctx context.Context, filters SearchFil
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = baseQuery.Where("latency IS NOT NULL")
 
 	switch dialect {
@@ -3233,9 +3241,8 @@ func (s *RDBLogStore) GetModelRankings(ctx context.Context, filters SearchFilter
 		COALESCE(SUM(additional_cost), 0) as total_additional_cost`
 
 	// Query current period
-	currentQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	currentQuery = s.applyFilters(currentQuery, filters)
-	currentQuery = currentQuery.Where("status IN ?", terminalLogStatuses)
+	currentQuery, terminalStatuses := s.analyticsQuery(ctx, filters)
+	currentQuery = currentQuery.Where("status IN ?", terminalStatuses)
 	currentQuery = currentQuery.Where("model IS NOT NULL AND model != ''")
 
 	var currentResults []struct {
@@ -3284,9 +3291,8 @@ func (s *RDBLogStore) GetModelRankings(ctx context.Context, filters SearchFilter
 		prevFilters.StartTime = &prevStart
 		prevFilters.EndTime = &prevEnd
 
-		prevQuery := s.scopedLogsDB(ctx).Model(&Log{})
-		prevQuery = s.applyFilters(prevQuery, prevFilters)
-		prevQuery = prevQuery.Where("status IN ?", terminalLogStatuses)
+		prevQuery, prevStatuses := s.analyticsQuery(ctx, prevFilters)
+		prevQuery = prevQuery.Where("status IN ?", prevStatuses)
 		prevQuery = prevQuery.Where("model IS NOT NULL AND model != ''")
 
 		// Only fetch previous-period data for (model, provider) pairs that
@@ -3412,9 +3418,8 @@ func (s *RDBLogStore) GetUserRankings(ctx context.Context, filters SearchFilters
 	`
 
 	// Query current period
-	currentQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	currentQuery = s.applyFilters(currentQuery, filters)
-	currentQuery = currentQuery.Where("status IN ?", terminalLogStatuses)
+	currentQuery, terminalStatuses := s.analyticsQuery(ctx, filters)
+	currentQuery = currentQuery.Where("status IN ?", terminalStatuses)
 	currentQuery = currentQuery.Where("user_id IS NOT NULL AND user_id != ''")
 	// The People tab groups by user_id, so it needs the same ceiling as the
 	// user ranking dimension: a caller may hold a row without being allowed to
@@ -3447,9 +3452,8 @@ func (s *RDBLogStore) GetUserRankings(ctx context.Context, filters SearchFilters
 		prevFilters.StartTime = &prevStart
 		prevFilters.EndTime = &prevEnd
 
-		prevQuery := s.scopedLogsDB(ctx).Model(&Log{})
-		prevQuery = s.applyFilters(prevQuery, prevFilters)
-		prevQuery = prevQuery.Where("status IN ?", terminalLogStatuses)
+		prevQuery, prevStatuses := s.analyticsQuery(ctx, prevFilters)
+		prevQuery = prevQuery.Where("status IN ?", prevStatuses)
 		prevQuery = prevQuery.Where("user_id IS NOT NULL AND user_id != ''")
 
 		if len(currentResults) > 0 {
@@ -3545,7 +3549,7 @@ func (s *RDBLogStore) getUserSpendHybrid(ctx context.Context, filters SearchFilt
 		UserID    string          `gorm:"column:user_id"`
 		TotalCost sql.NullFloat64 `gorm:"column:total_cost"`
 	}
-	q := s.scopedLogsDB(ctx).Table("mv_logs_hourly")
+	q := s.scopedStatsDB(ctx).Table("mv_logs_hourly")
 	q = s.applyMatViewFilters(q, dimFilters)
 	q = applyInteriorBucketWindow(q, filters.StartTime, filters.EndTime)
 	q = q.Where("user_id != ''")
@@ -3573,12 +3577,11 @@ func (s *RDBLogStore) addRawUserSpend(ctx context.Context, filters SearchFilters
 		UserID    string          `gorm:"column:user_id"`
 		TotalCost sql.NullFloat64 `gorm:"column:total_cost"`
 	}
-	q := s.scopedLogsDB(ctx).Model(&Log{})
-	q = s.applyFilters(q, filters)
+	q, terminalStatuses := s.analyticsQuery(ctx, filters)
 	if extraWhere != "" {
 		q = q.Where(extraWhere, extraArgs...)
 	}
-	q = q.Where("status IN ?", terminalLogStatuses)
+	q = q.Where("status IN ?", terminalStatuses)
 	q = q.Where("user_id IS NOT NULL AND user_id != ''")
 	q = applyDimensionCeiling(ctx, q, dimensionReadSource{}, "user_id")
 	if err := q.Select("user_id, COALESCE(SUM(cost), 0) AS total_cost").Group("user_id").Find(&rows).Error; err != nil {
@@ -3652,9 +3655,8 @@ func (s *RDBLogStore) GetDimensionRankings(ctx context.Context, filters SearchFi
 		COALESCE(SUM(cost), 0) as total_cost
 	`, groupExpr, nameExpr)
 
-	currentQuery := src.base(s.scopedLogsDB(ctx))
-	currentQuery = s.applyFilters(currentQuery, filters)
-	currentQuery = currentQuery.Where("status IN ?", terminalLogStatuses)
+	currentQuery, terminalStatuses := s.analyticsDimensionQuery(ctx, src, filters)
+	currentQuery = currentQuery.Where("status IN ?", terminalStatuses)
 	currentQuery = applyDimensionCeiling(ctx, currentQuery, src, idCol)
 	if !src.Bucketed {
 		currentQuery = currentQuery.Where(fmt.Sprintf("%s IS NOT NULL AND %s != ''", idCol, idCol))
@@ -3698,9 +3700,8 @@ func (s *RDBLogStore) GetDimensionRankings(ctx context.Context, filters SearchFi
 		AttributedRequests int64 `gorm:"column:attributed_requests"`
 	}
 	if src.Bucketed {
-		countQuery := s.scopedLogsDB(ctx).Model(&Log{})
-		countQuery = s.applyFilters(countQuery, filters)
-		countQuery = countQuery.Where("status IN ?", terminalLogStatuses)
+		countQuery, countStatuses := s.analyticsQuery(ctx, filters)
+		countQuery = countQuery.Where("status IN ?", countStatuses)
 		var total int64
 		if err := countQuery.Count(&total).Error; err != nil {
 			return nil, fmt.Errorf("failed to get dimension ranking totals for %s: %w", dimension, err)
@@ -3711,9 +3712,8 @@ func (s *RDBLogStore) GetDimensionRankings(ctx context.Context, filters SearchFi
 		if src.FannedOut {
 			// No ceiling: the attributions the caller may not be shown are in the
 			// Other row, so this still equals the sum of every ranking row.
-			attributedQuery := src.base(s.scopedLogsDB(ctx))
-			attributedQuery = s.applyFilters(attributedQuery, filters)
-			attributedQuery = attributedQuery.Where("status IN ?", terminalLogStatuses)
+			attributedQuery, attrStatuses := s.analyticsDimensionQuery(ctx, src, filters)
+			attributedQuery = attributedQuery.Where("status IN ?", attrStatuses)
 			var attributed int64
 			if err := attributedQuery.Count(&attributed).Error; err != nil {
 				return nil, fmt.Errorf("failed to get attributed dimension ranking totals for %s: %w", dimension, err)
@@ -3735,9 +3735,8 @@ func (s *RDBLogStore) GetDimensionRankings(ctx context.Context, filters SearchFi
 		// Same relation as the current period: comparing a fanned-out current
 		// period against a scalar previous period would show a fake spike on
 		// every entity that only appears in the array columns.
-		prevQuery := src.base(s.scopedLogsDB(ctx))
-		prevQuery = s.applyFilters(prevQuery, prevFilters)
-		prevQuery = prevQuery.Where("status IN ?", terminalLogStatuses)
+		prevQuery, prevStatuses := s.analyticsDimensionQuery(ctx, src, prevFilters)
+		prevQuery = prevQuery.Where("status IN ?", prevStatuses)
 		if !src.Bucketed {
 			prevQuery = prevQuery.Where(fmt.Sprintf("%s IS NOT NULL AND %s != ''", idCol, idCol))
 		}
@@ -3892,9 +3891,8 @@ func (s *RDBLogStore) GetProviderCostHistogram(ctx context.Context, filters Sear
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = baseQuery.Where("cost IS NOT NULL AND cost > 0")
 
 	var results []struct {
@@ -3989,9 +3987,8 @@ func (s *RDBLogStore) GetProviderTokenHistogram(ctx context.Context, filters Sea
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 
 	var results []struct {
 		BucketTimestamp  int64  `gorm:"column:bucket_timestamp"`
@@ -4098,9 +4095,8 @@ func (s *RDBLogStore) GetProviderLatencyHistogram(ctx context.Context, filters S
 
 	dialect := s.db.Dialector.Name()
 
-	baseQuery := s.scopedLogsDB(ctx).Model(&Log{})
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsQuery(ctx, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = baseQuery.Where("latency IS NOT NULL")
 
 	switch dialect {
@@ -4460,9 +4456,8 @@ func (s *RDBLogStore) GetDimensionCostHistogram(ctx context.Context, filters Sea
 			return res, err
 		}
 	}
-	baseQuery := src.base(s.scopedLogsDB(ctx))
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsDimensionQuery(ctx, src, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = applyDimensionCeiling(ctx, baseQuery, src, dimCol)
 	baseQuery = baseQuery.Where("cost IS NOT NULL AND cost > 0")
 
@@ -4563,9 +4558,8 @@ func (s *RDBLogStore) GetDimensionTokenHistogram(ctx context.Context, filters Se
 			return res, err
 		}
 	}
-	baseQuery := src.base(s.scopedLogsDB(ctx))
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsDimensionQuery(ctx, src, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = applyDimensionCeiling(ctx, baseQuery, src, dimCol)
 
 	bucketExpr := unixBucketExpr(dialect, bucketSizeSeconds)
@@ -4687,9 +4681,8 @@ func (s *RDBLogStore) GetDimensionLatencyHistogram(ctx context.Context, filters 
 		}
 	}
 	dialect := s.db.Dialector.Name()
-	baseQuery := src.base(s.scopedLogsDB(ctx))
-	baseQuery = s.applyFilters(baseQuery, filters)
-	baseQuery = baseQuery.Where("status IN ?", terminalLogStatuses)
+	baseQuery, statuses := s.analyticsDimensionQuery(ctx, src, filters)
+	baseQuery = baseQuery.Where("status IN ?", statuses)
 	baseQuery = applyDimensionCeiling(ctx, baseQuery, src, dimCol)
 	baseQuery = baseQuery.Where("latency IS NOT NULL")
 
@@ -4832,13 +4825,14 @@ func (s *RDBLogStore) FindFirst(ctx context.Context, query any, fields ...string
 	return &log, nil
 }
 
-// Flush deletes old log entries from the database.
+// Flush deletes old log entries from the database and removes stale processing stat rows.
 func (s *RDBLogStore) Flush(ctx context.Context, since time.Time) error {
-	result := s.db.WithContext(ctx).Where("status = ? AND created_at < ?", "processing", since).Delete(&Log{})
-	if result.Error != nil {
-		return fmt.Errorf("failed to cleanup old processing logs: %w", result.Error)
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("status = ? AND created_at < ?", "processing", since).Delete(&Log{}).Error; err != nil {
+			return fmt.Errorf("failed to cleanup old processing logs: %w", err)
+		}
+		return s.flushLLMStatRecordsTx(tx, DashboardSourceGeneral, since)
+	})
 }
 
 // applyLikeFilter adds a case-insensitive substring match on column. Postgres
@@ -4865,6 +4859,9 @@ func (s *RDBLogStore) GetDistinctModels(ctx context.Context, limit int, query st
 			return res, err
 		}
 	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatStrings(ctx, "model", limit, query, true)
+	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var models []string
 	q := s.scopedLogsDB(ctx).Model(&Log{}).
@@ -4888,6 +4885,9 @@ func (s *RDBLogStore) GetDistinctAliases(ctx context.Context, limit int, query s
 		if res, err := s.getDistinctAliasesFromMatView(ctx, limit, query); !s.fallBackToRaw(err) {
 			return res, err
 		}
+	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatStrings(ctx, "alias", limit, query, false)
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var aliases []string
@@ -4938,6 +4938,9 @@ func (s *RDBLogStore) GetDistinctKeyPairs(ctx context.Context, idCol, nameCol st
 			return results, err
 		}
 	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatKeyPairs(ctx, idCol, nameCol, limit, query)
+	}
 	if _, ok := allowedKeyPairColumns[idCol]; !ok {
 		return nil, fmt.Errorf("invalid id column: %s", idCol)
 	}
@@ -4971,6 +4974,9 @@ func (s *RDBLogStore) GetDistinctRoutingEngines(ctx context.Context, limit int, 
 		if res, err := s.getDistinctRoutingEnginesFromMatView(ctx, limit, query); !s.fallBackToRaw(err) {
 			return res, err
 		}
+	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatCommaList(ctx, "routing_engines_used", limit, query)
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var rawValues []string
@@ -5013,6 +5019,9 @@ func (s *RDBLogStore) GetDistinctToolCallNames(ctx context.Context, limit int, q
 		if res, err := s.getDistinctToolCallNamesFromMatView(ctx, limit, query); !s.fallBackToRaw(err) {
 			return res, err
 		}
+	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatCommaList(ctx, "tool_call_names", limit, query)
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var rawValues []string
@@ -5064,6 +5073,9 @@ func (s *RDBLogStore) GetDistinctStopReasons(ctx context.Context, limit int, que
 			return res, err
 		}
 	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatStrings(ctx, "stop_reason", limit, query, true)
+	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var stopReasons []string
 	q := s.scopedLogsDB(ctx).Model(&Log{}).
@@ -5085,6 +5097,9 @@ func (s *RDBLogStore) GetDistinctUserAgents(ctx context.Context, limit int, quer
 	if s.canUseFilterMatView(ctx) {
 		return s.getDistinctUserAgentsFromMatView(ctx, limit, query)
 	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatStrings(ctx, "user_agent", limit, query, true)
+	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var userAgents []string
 	q := s.scopedLogsDB(ctx).Model(&Log{}).
@@ -5103,6 +5118,9 @@ func (s *RDBLogStore) GetDistinctUserAgents(ctx context.Context, limit int, quer
 func (s *RDBLogStore) GetDistinctApps(ctx context.Context, limit int, query string) ([]string, error) {
 	if s.canUseFilterMatView(ctx) {
 		return s.getDistinctAppsFromMatView(ctx, limit, query)
+	}
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatStrings(ctx, "app", limit, query, true)
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var apps []string
@@ -5193,6 +5211,9 @@ const (
 // GetDistinctMetadataKeys returns unique metadata keys and their distinct values from recent logs.
 // It scans a bounded number of recent rows to avoid memory bloat on large tables.
 func (s *RDBLogStore) GetDistinctMetadataKeys(ctx context.Context, limit int, query string) (map[string][]string, error) {
+	if s.useStatRecordsForDistinct(ctx) {
+		return s.distinctStatMetadataKeys(ctx, query)
+	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -defaultFilterDataCutoffDays)
 	var metadataStrings []string
 	// Guard must match the partial-index predicate so the planner uses the GIN index.
@@ -7259,9 +7280,8 @@ func (s *RDBLogStore) hiddenDimensionTotals(ctx context.Context, src dimensionRe
 	if !src.Bucketed {
 		return totals, false, nil
 	}
-	q := src.base(s.scopedLogsDB(ctx))
-	q = s.applyFilters(q, filters)
-	q = q.Where("status IN ?", terminalLogStatuses)
+	q, statuses := s.analyticsDimensionQuery(ctx, src, filters)
+	q = q.Where("status IN ?", statuses)
 	q, bounded := applyDimensionCeilingComplement(ctx, q, src, idCol)
 	if !bounded {
 		return totals, false, nil

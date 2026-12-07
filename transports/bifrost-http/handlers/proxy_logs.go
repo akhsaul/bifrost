@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -82,23 +83,7 @@ func (h *ProxyLogsHandler) store(ctx *fasthttp.RequestCtx) logstore.LogStore {
 }
 
 func parseProxyLogTimeParam(raw string) (*time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		u := t.UTC()
-		return &u, nil
-	}
-	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		if sec > 1e12 {
-			u := time.UnixMilli(sec).UTC()
-			return &u, nil
-		}
-		u := time.Unix(sec, 0).UTC()
-		return &u, nil
-	}
-	return nil, fmt.Errorf("invalid timestamp %q", raw)
+	return parseFlexibleTimestamp(raw)
 }
 
 func parseProxyLogFilters(ctx *fasthttp.RequestCtx) (logstore.ProxyLogFilters, error) {
@@ -253,14 +238,62 @@ func (h *ProxyLogsHandler) getStats(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, stats)
 }
 
-// parseProxyFilterDimensions splits a comma-separated "dimensions" query value; empty input means all dimensions.
+var allProxyFilterDimensions = []string{
+	"target_domains",
+	"http_methods",
+	"entry_channels",
+	"dispositions",
+	"block_rules",
+	"matched_rules",
+	"providers",
+	"models",
+	"aliases",
+	"selected_keys",
+	"virtual_keys",
+	"routing_rules",
+	"routing_engines",
+	"stop_reasons",
+	"tool_call_names",
+	"apps",
+	"user_agents",
+	"metadata_keys",
+}
+
+var allProxyFilterDimensionSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(allProxyFilterDimensions))
+	for _, d := range allProxyFilterDimensions {
+		m[d] = struct{}{}
+	}
+	return m
+}()
+
+// parseProxyFilterDimensions splits, allowlists, deduplicates, and canonically sorts
+// a comma-separated "dimensions" query value. Empty or all-unknown input returns nil
+// so GetProxyLogFilterData loads all dimensions.
 func parseProxyFilterDimensions(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
 	var dims []string
 	for _, part := range strings.Split(raw, ",") {
-		if d := strings.TrimSpace(part); d != "" {
-			dims = append(dims, d)
+		d := strings.TrimSpace(part)
+		if d == "" {
+			continue
 		}
+		if _, ok := allProxyFilterDimensionSet[d]; !ok {
+			continue
+		}
+		if _, dup := seen[d]; dup {
+			continue
+		}
+		seen[d] = struct{}{}
+		dims = append(dims, d)
 	}
+	if len(dims) == 0 {
+		return nil
+	}
+	sort.Strings(dims)
 	return dims
 }
 
@@ -269,7 +302,9 @@ func (h *ProxyLogsHandler) getFilterData(ctx *fasthttp.RequestCtx) {
 	if store == nil {
 		return
 	}
-	data, err := store.GetProxyLogFilterData(safeProxyContext(ctx), parseProxyFilterDimensions(string(ctx.QueryArgs().Peek("dimensions"))))
+	dims := parseProxyFilterDimensions(string(ctx.QueryArgs().Peek("dimensions")))
+	query := strings.TrimSpace(string(ctx.QueryArgs().Peek("q")))
+	data, err := store.GetProxyLogFilterData(safeProxyContext(ctx), dims, defaultFilterDataLimit, query)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log filter data")
 		return

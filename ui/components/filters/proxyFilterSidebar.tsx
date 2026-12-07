@@ -7,7 +7,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useGetProxyLogFilterDataQuery } from "@/lib/store";
 import type { ProxyDisposition, ProxyEntryChannel, ProxyLogFilterData, ProxyLogFilters, ProxyLogStatus } from "@/lib/types/proxyControl";
 import { metadataFilterValueCount, toggleMetadataFilterValue } from "@/lib/utils/metadataFilters";
-import { PanelLeftClose, RotateCcw } from "lucide-react";
+import { PanelLeftClose, RotateCcw, Search, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 const COLLAPSE_STORAGE_KEY = "proxy-filter-sidebar-collapsed";
@@ -103,9 +103,26 @@ function SearchableFacetSection({
 	normalizeTestIdKey?: boolean;
 	allowCustom?: boolean;
 }) {
-	const [isOpen, setIsOpen] = useState(defaultOpen || selected.length > 0);
+	const hasActive = selected.length > 0;
+	const [isOpen, setIsOpen] = useState(defaultOpen || hasActive);
+	const [searchQuery, setSearchQuery] = useState("");
 	const inputRef = useAutoFocusOnOpen(isOpen);
-	const { data, isFetching } = useGetProxyLogFilterDataQuery({ dimensions: [dimension] }, { skip: !isOpen });
+	const { data, isFetching, refetch } = useGetProxyLogFilterDataQuery(
+		{ dimensions: [dimension], ...(searchQuery ? { q: searchQuery } : {}) },
+		{ skip: !isOpen && !hasActive, refetchOnMountOrArgChange: true },
+	);
+
+	const handleOpenChange = useCallback(
+		(nextOpen: boolean) => {
+			setIsOpen(nextOpen);
+			if (nextOpen) {
+				void refetch();
+			} else {
+				setSearchQuery("");
+			}
+		},
+		[refetch],
+	);
 
 	const mergedItems = useMemo(() => {
 		const map = new Map<string, string>();
@@ -117,15 +134,17 @@ function SearchableFacetSection({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [data, selected]);
 
+	const showEmptyState = !isFetching && mergedItems.length === 0 && !allowCustom && searchQuery === "";
+
 	return (
 		<FilterSection
 			title={title}
 			defaultOpen={isOpen}
-			onOpenChange={setIsOpen}
-			loading={isFetching && !data}
+			onOpenChange={handleOpenChange}
+			loading={isFetching && !data && searchQuery === ""}
 			testId={`${testIdPrefix}-toggle`}
 		>
-			{mergedItems.length === 0 && !allowCustom ? (
+			{showEmptyState ? (
 				<div className="text-muted-foreground px-3 py-2 text-xs">No values observed</div>
 			) : (
 				<SearchableCheckboxList
@@ -137,38 +156,128 @@ function SearchableFacetSection({
 					testIdPrefix={testIdPrefix}
 					normalizeTestIdKey={normalizeTestIdKey}
 					allowCustom={allowCustom}
+					onSearch={setSearchQuery}
+					fetching={isFetching}
 				/>
 			)}
 		</FilterSection>
 	);
 }
 
-/** Metadata facets are discovered from recent rows, so they load only when this group is opened. */
+/** Metadata facets use a single query with global ?q= search and per-key custom value input. */
 function MetadataFilterSection({ filters, onFiltersChange }: ProxyFilterSidebarProps) {
 	const hasActive = Object.keys(filters.metadata_filters ?? {}).length > 0;
 	const [isOpen, setIsOpen] = useState(hasActive);
-	const { data, isFetching } = useGetProxyLogFilterDataQuery({ dimensions: ["metadata_keys"] }, { skip: !isOpen });
+	const [searchQuery, setSearchQuery] = useState("");
+	const [debouncedQuery, setDebouncedQuery] = useState("");
+	const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
+
+	useEffect(() => {
+		const timer = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 300);
+		return () => clearTimeout(timer);
+	}, [searchQuery]);
+
+	const { data, isFetching, refetch } = useGetProxyLogFilterDataQuery(
+		{ dimensions: ["metadata_keys"], ...(debouncedQuery ? { q: debouncedQuery } : {}) },
+		{ skip: !isOpen && !hasActive, refetchOnMountOrArgChange: true },
+	);
+
+	const handleOpenChange = useCallback(
+		(nextOpen: boolean) => {
+			setIsOpen(nextOpen);
+			if (nextOpen) {
+				void refetch();
+			} else {
+				setSearchQuery("");
+				setDebouncedQuery("");
+			}
+		},
+		[refetch],
+	);
+
+	const handleToggle = useCallback(
+		(metaKey: string, value: string) =>
+			onFiltersChange({ ...filters, metadata_filters: toggleMetadataFilterValue(filters.metadata_filters, metaKey, value) }),
+		[filters, onFiltersChange],
+	);
+
+	const handleAddCustom = useCallback(
+		(metaKey: string) => {
+			const val = customInputs[metaKey]?.trim();
+			if (!val) return;
+			const current = filters.metadata_filters?.[metaKey] ?? [];
+			if (!current.includes(val)) handleToggle(metaKey, val);
+			setCustomInputs((prev) => ({ ...prev, [metaKey]: "" }));
+		},
+		[customInputs, filters.metadata_filters, handleToggle],
+	);
+
 	const entries = Object.entries(data?.metadata_keys ?? {}).sort(([a], [b]) => a.localeCompare(b));
+	const showEmptyState = !isFetching && entries.length === 0 && !hasActive && searchQuery === "";
 
 	return (
-		<FilterSection title="Metadata" defaultOpen={isOpen} onOpenChange={setIsOpen} loading={isFetching && !data} testId="proxy-metadata-filter-toggle">
-			{entries.length === 0 ? (
-				<div className="text-muted-foreground px-3 py-2 text-xs">No values observed</div>
+		<FilterSection
+			title="Metadata"
+			defaultOpen={isOpen}
+			onOpenChange={handleOpenChange}
+			loading={isFetching && !data && searchQuery === ""}
+			testId="proxy-metadata-filter-toggle"
+		>
+			{showEmptyState ? (
+				<div className="text-muted-foreground px-3 py-2 text-xs">No metadata keys</div>
 			) : (
-				entries.map(([metaKey, values]) => (
-					<SearchableFacetSection
-						key={metaKey}
-						title={metaKey}
-						dimension="metadata_keys"
-						mapItems={() => values.map((v) => ({ key: v, label: v }))}
-						selected={filters.metadata_filters?.[metaKey] ?? []}
-						onToggle={(value) =>
-							onFiltersChange({ ...filters, metadata_filters: toggleMetadataFilterValue(filters.metadata_filters, metaKey, value) })
-						}
-						placeholder={`Search ${metaKey}...`}
-						testIdPrefix={`proxy-meta-${metaKey}`}
-					/>
-				))
+				<>
+					<div className="relative border-b">
+						{isFetching ? (
+							<LoaderCircle className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 animate-spin" />
+						) : (
+							<Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+						)}
+						<Input
+							value={searchQuery}
+							onChange={(e) => setSearchQuery(e.target.value)}
+							placeholder="Search metadata..."
+							className="h-8 border-0 pl-8 text-xs"
+							data-testid="proxy-metadata-search-input"
+						/>
+					</div>
+					{entries.length === 0 && !isFetching && (
+						<div className="text-muted-foreground flex h-9 items-center px-3 text-xs">No results</div>
+					)}
+					{entries.map(([metaKey, values]) => {
+						const selected = filters.metadata_filters?.[metaKey] ?? [];
+						const listed = [...values, ...selected.filter((v) => !values.includes(v))];
+						return (
+							<div key={metaKey} data-testid={`proxy-meta-${metaKey}-group`}>
+								<div className="text-muted-foreground px-3 pt-2 pb-1 text-xs font-medium">{metaKey}</div>
+								{listed.map((value) => (
+									<CheckboxFilterItem
+										key={value}
+										label={value}
+										checked={selected.includes(value)}
+										onCheckedChange={() => handleToggle(metaKey, value)}
+										testId={`proxy-meta-${metaKey}-checkbox-${value}`}
+									/>
+								))}
+								<div className="px-3 py-2.5">
+									<Input
+										className="placeholder:text-muted-foreground h-7 w-full rounded border bg-transparent px-2 text-sm"
+										placeholder="Custom value"
+										value={customInputs[metaKey] ?? ""}
+										onChange={(e) => {
+											const nextVal = e.target.value;
+											setCustomInputs((prev) => ({ ...prev, [metaKey]: nextVal }));
+										}}
+										onKeyDown={(e) => {
+											if (e.key === "Enter") handleAddCustom(metaKey);
+										}}
+										data-testid={`proxy-meta-${metaKey}-custom-input`}
+									/>
+								</div>
+							</div>
+						);
+					})}
+				</>
 			)}
 		</FilterSection>
 	);

@@ -141,10 +141,17 @@ export const proxyControlApi = baseApi.injectEndpoints({
 			},
 			providesTags: ["ProxyLogs"],
 		}),
-		getProxyLogFilterData: builder.query<ProxyLogFilterData, { dimensions?: string[] } | void>({
+		getProxyLogFilterData: builder.query<ProxyLogFilterData, { dimensions?: string[]; q?: string } | void>({
 			query: (args) => {
-				const dimensions = args?.dimensions?.join(",");
-				return { url: dimensions ? `/proxy/logs/filterdata?dimensions=${encodeURIComponent(dimensions)}` : "/proxy/logs/filterdata" };
+				const params = new URLSearchParams();
+				if (args?.dimensions && args.dimensions.length > 0) {
+					params.set("dimensions", [...args.dimensions].sort().join(","));
+				}
+				if (args?.q) {
+					params.set("q", args.q);
+				}
+				const qs = params.toString();
+				return { url: qs ? `/proxy/logs/filterdata?${qs}` : "/proxy/logs/filterdata" };
 			},
 			providesTags: ["ProxyLogs"],
 		}),

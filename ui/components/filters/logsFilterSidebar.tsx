@@ -16,6 +16,7 @@ import {
 	type RecordedMetadataValues,
 } from "@/lib/registries/logs";
 import { useGetAgentsQuery, useGetAvailableFilterDataQuery, useGetProvidersQuery } from "@/lib/store";
+import type { DashboardDataSource } from "@/lib/store/apis/logsApi";
 import {
 	COMPLEXITY_MECHANISM_LABELS,
 	COMPLEXITY_MECHANISM_VALUES,
@@ -41,9 +42,10 @@ const COLLAPSE_STORAGE_KEY = "logs-filter-sidebar-collapsed";
 interface LogsSidebarProps {
 	filters: LogFilters;
 	onFiltersChange: (filters: LogFilters) => void;
+	source?: DashboardDataSource;
 }
 
-export function LogsFilterSidebar({ filters, onFiltersChange }: LogsSidebarProps) {
+export function LogsFilterSidebar({ filters, onFiltersChange, source }: LogsSidebarProps) {
 	const { t } = useTranslation("observability");
 	const isMobile = useIsMobile();
 	const [collapsed, setCollapsed] = useState(false);
@@ -121,37 +123,46 @@ export function LogsFilterSidebar({ filters, onFiltersChange }: LogsSidebarProps
 				<div className="flex grow flex-col gap-1">
 					{/* First 2 open by default */}
 					<StatusFilter filters={filters} onFiltersChange={onFiltersChange} defaultOpen />
-					<ModelsFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<ModelsFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
 					{/* Rest closed unless they have active filters */}
-					<SelectedKeysFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<VirtualKeysFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<ProvidersFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<AppFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<TypeFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<AliasesFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<RoutingEnginesFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<RoutingRulesFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<SelectedKeysFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<VirtualKeysFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<ProvidersFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<AppFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					{source !== "proxy" && <TypeFilter filters={filters} onFiltersChange={onFiltersChange} />}
+					<AliasesFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<RoutingEnginesFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<RoutingRulesFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
 					<ModelRouterFilter filters={filters} onFiltersChange={onFiltersChange} />
-					{getMetadataFilterGroups().map((group) => (
-						<LabelledMetadataFilter key={group.title} group={group} filters={filters} onFiltersChange={onFiltersChange} />
-					))}
+					{source !== "proxy" &&
+						getMetadataFilterGroups().map((group) => (
+							<LabelledMetadataFilter key={group.title} group={group} filters={filters} onFiltersChange={onFiltersChange} />
+						))}
 					<ComplexityTierFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<ComplexityMechanismFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<AgentFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<RequestSessionFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<AgentCorrelationFilter filters={filters} onFiltersChange={onFiltersChange} />
+					{source !== "proxy" && (
+						<>
+							<AgentFilter filters={filters} onFiltersChange={onFiltersChange} />
+							<RequestSessionFilter filters={filters} onFiltersChange={onFiltersChange} />
+							<AgentCorrelationFilter filters={filters} onFiltersChange={onFiltersChange} />
+						</>
+					)}
 					<LocalCachingFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<UserFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<TeamFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<CustomerFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<BusinessUnitFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<ProjectFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<TopicFilter filters={filters} onFiltersChange={onFiltersChange} />
+					{source !== "proxy" && (
+						<>
+							<UserFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+							<TeamFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+							<CustomerFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+							<BusinessUnitFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+							<ProjectFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+							<TopicFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+						</>
+					)}
 					<SessionFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<CostFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<StopReasonFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<ToolCallsFilter filters={filters} onFiltersChange={onFiltersChange} />
-					<MetadataFilters filters={filters} onFiltersChange={onFiltersChange} />
+					<StopReasonFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<ToolCallsFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
+					<MetadataFilters filters={filters} onFiltersChange={onFiltersChange} source={source} />
 				</div>
 			</ScrollArea>
 		</div>
@@ -181,6 +192,7 @@ interface FilterComponentProps {
 	filters: LogFilters;
 	onFiltersChange: (filters: LogFilters) => void;
 	defaultOpen?: boolean;
+	source?: DashboardDataSource;
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +432,7 @@ function StatusFilter({ filters, onFiltersChange, defaultOpen }: FilterComponent
 // StopReasonFilter – fetches available stop reasons internally
 // ---------------------------------------------------------------------------
 
-function StopReasonFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function StopReasonFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.stop_reasons || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -431,7 +443,10 @@ function StopReasonFilter({ filters, onFiltersChange, defaultOpen }: FilterCompo
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["stop_reasons"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["stop_reasons"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableStopReasons = filterData?.stop_reasons || [];
 	const items = useMemo(() => {
 		const seen = new Set(availableStopReasons);
@@ -472,7 +487,7 @@ function StopReasonFilter({ filters, onFiltersChange, defaultOpen }: FilterCompo
 // ToolCallsFilter
 // ---------------------------------------------------------------------------
 
-function ToolCallsFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function ToolCallsFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.tool_call_names || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -483,7 +498,10 @@ function ToolCallsFilter({ filters, onFiltersChange, defaultOpen }: FilterCompon
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["tool_call_names"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["tool_call_names"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableToolCallNames = filterData?.tool_call_names || [];
 	const items = useMemo(() => {
 		const seen = new Set(availableToolCallNames);
@@ -524,7 +542,7 @@ function ToolCallsFilter({ filters, onFiltersChange, defaultOpen }: FilterCompon
 // AppFilter
 // ---------------------------------------------------------------------------
 
-function AppFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function AppFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.apps || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -533,7 +551,10 @@ function AppFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPro
 		data: filterData,
 		isUninitialized,
 		isLoading,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["apps"] }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["apps"], ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableApps = useMemo(() => (filterData?.apps as string[] | undefined) || [], [filterData]);
 	const items = useMemo(
 		() => [...new Set([...availableApps, ...(filters.apps || [])])].sort().map((name) => ({ key: name, label: name })),
@@ -572,13 +593,35 @@ function AppFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPro
 // ProvidersFilter – fetches providers internally
 // ---------------------------------------------------------------------------
 
-function ProvidersFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function ProvidersFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.providers || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
 	const searchInputRef = useAutoFocusOnOpen(opened);
-	const { data: providersData, isUninitialized, isLoading } = useGetProvidersQuery(undefined, { skip: !opened && !hasActive });
-	const availableProviders = providersData || [];
+	const useObservedProviders = source === "proxy" || source === "all";
+	const {
+		data: providersData,
+		isUninitialized: providersUninit,
+		isLoading: providersLoading,
+	} = useGetProvidersQuery(undefined, { skip: useObservedProviders || (!opened && !hasActive) });
+	const {
+		data: filterData,
+		isUninitialized: filterUninit,
+		isLoading: filterLoading,
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["providers"], ...(source ? { source } : {}) },
+		{ skip: !useObservedProviders || (!opened && !hasActive) },
+	);
+	const isUninitialized = useObservedProviders ? filterUninit : providersUninit;
+	const isLoading = useObservedProviders ? filterLoading : providersLoading;
+	const availableProviders = useMemo(() => {
+		if (useObservedProviders) {
+			const observed = filterData?.providers || [];
+			const extras = (filters.providers || []).filter((p) => !observed.includes(p));
+			return [...observed, ...extras].map((name) => ({ name }));
+		}
+		return (providersData || []).map((p) => ({ name: p.name }));
+	}, [useObservedProviders, filterData?.providers, providersData, filters.providers]);
 
 	// Hide only if data was fetched (not loading) and came back empty, and the user hasn't opened the section
 	if (!isUninitialized && !isLoading && availableProviders.length === 0 && !hasActive && !opened) return null;
@@ -640,7 +683,7 @@ function TypeFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 // ModelsFilter – fetches available models internally
 // ---------------------------------------------------------------------------
 
-function ModelsFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function ModelsFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.models || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -651,7 +694,10 @@ function ModelsFilter({ filters, onFiltersChange, defaultOpen }: FilterComponent
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["models"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["models"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableModels = filterData?.models || [];
 	const items = useMemo(() => {
 		const seen = new Set(availableModels);
@@ -692,7 +738,7 @@ function ModelsFilter({ filters, onFiltersChange, defaultOpen }: FilterComponent
 // AliasesFilter – fetches available aliases internally
 // ---------------------------------------------------------------------------
 
-function AliasesFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function AliasesFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.aliases || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -703,7 +749,10 @@ function AliasesFilter({ filters, onFiltersChange, defaultOpen }: FilterComponen
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["aliases"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["aliases"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableAliases = filterData?.aliases || [];
 	const items = useMemo(() => {
 		const seen = new Set(availableAliases);
@@ -744,7 +793,7 @@ function AliasesFilter({ filters, onFiltersChange, defaultOpen }: FilterComponen
 // SelectedKeysFilter – fetches keys, resolves name→IDs for deduplication
 // ---------------------------------------------------------------------------
 
-function SelectedKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function SelectedKeysFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.selected_key_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -755,7 +804,10 @@ function SelectedKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterCom
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["selected_keys"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["selected_keys"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableSelectedKeys = filterData?.selected_keys || [];
 	const nameToIds = useMemo(() => groupByName(availableSelectedKeys), [availableSelectedKeys]);
 
@@ -803,7 +855,7 @@ function SelectedKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterCom
 // VirtualKeysFilter
 // ---------------------------------------------------------------------------
 
-function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.virtual_key_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -814,7 +866,10 @@ function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterComp
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["virtual_keys"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["virtual_keys"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableVirtualKeys = filterData?.virtual_keys || [];
 	const nameToIds = useMemo(() => groupByName(availableVirtualKeys), [availableVirtualKeys]);
 
@@ -862,7 +917,7 @@ function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen }: FilterComp
 // RoutingEnginesFilter
 // ---------------------------------------------------------------------------
 
-function RoutingEnginesFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function RoutingEnginesFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.routing_engine_used || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -873,7 +928,10 @@ function RoutingEnginesFilter({ filters, onFiltersChange, defaultOpen }: FilterC
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["routing_engines"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["routing_engines"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableRoutingEngines = filterData?.routing_engines || [];
 
 	if (!isUninitialized && !isLoading && availableRoutingEngines.length === 0 && !hasActive && !opened) return null;
@@ -911,7 +969,7 @@ function RoutingEnginesFilter({ filters, onFiltersChange, defaultOpen }: FilterC
 // RoutingRulesFilter
 // ---------------------------------------------------------------------------
 
-function RoutingRulesFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function RoutingRulesFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.routing_rule_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -922,7 +980,10 @@ function RoutingRulesFilter({ filters, onFiltersChange, defaultOpen }: FilterCom
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["routing_rules"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["routing_rules"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableRoutingRules = filterData?.routing_rules || [];
 	const nameToIds = useMemo(() => groupByName(availableRoutingRules), [availableRoutingRules]);
 
@@ -1191,7 +1252,7 @@ function SessionFilter({ filters, onFiltersChange, defaultOpen }: FilterComponen
 // UserFilter
 // ---------------------------------------------------------------------------
 
-function UserFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function UserFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.user_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1202,7 +1263,10 @@ function UserFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["users"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["users"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableUsers = filterData?.users || [];
 	const items = useMemo(() => {
 		const seen = new Set(availableUsers.map((u) => u.id));
@@ -1243,7 +1307,7 @@ function UserFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 // TeamFilter
 // ---------------------------------------------------------------------------
 
-function TeamFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function TeamFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.team_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1254,7 +1318,10 @@ function TeamFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["teams"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["teams"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableTeams = filterData?.teams || [];
 	const nameToIds = useMemo(() => groupByName(availableTeams), [availableTeams]);
 
@@ -1302,7 +1369,7 @@ function TeamFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 // CustomerFilter
 // ---------------------------------------------------------------------------
 
-function CustomerFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function CustomerFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.customer_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1313,7 +1380,10 @@ function CustomerFilter({ filters, onFiltersChange, defaultOpen }: FilterCompone
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["customers"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["customers"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableCustomers = filterData?.customers || [];
 	const nameToIds = useMemo(() => groupByName(availableCustomers), [availableCustomers]);
 
@@ -1362,7 +1432,7 @@ function CustomerFilter({ filters, onFiltersChange, defaultOpen }: FilterCompone
 // BusinessUnitFilter
 // ---------------------------------------------------------------------------
 
-function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.business_unit_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1373,7 +1443,10 @@ function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen }: FilterCom
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["business_units"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["business_units"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableBusinessUnits = filterData?.business_units || [];
 	const nameToIds = useMemo(() => groupByName(availableBusinessUnits), [availableBusinessUnits]);
 
@@ -1422,7 +1495,7 @@ function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen }: FilterCom
 // ProjectFilter
 // ---------------------------------------------------------------------------
 
-function ProjectFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function ProjectFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.project_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1433,7 +1506,10 @@ function ProjectFilter({ filters, onFiltersChange, defaultOpen }: FilterComponen
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["projects"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["projects"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableProjects = filterData?.projects || [];
 	const nameToIds = useMemo(() => groupByName(availableProjects), [availableProjects]);
 
@@ -1486,7 +1562,7 @@ function ProjectFilter({ filters, onFiltersChange, defaultOpen }: FilterComponen
 // one or more of them. Unlike the org dimensions a topic's id is opaque and
 // its name is the only thing a person recognises, so rows are keyed by id and
 // shown by name, and nothing can be typed in that the server did not offer.
-function TopicFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function TopicFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const hasActive = (filters.topic_ids || []).length > 0;
 	const [opened, setOpened] = useState(defaultOpen || hasActive);
@@ -1497,7 +1573,10 @@ function TopicFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentP
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["topics"], q: searchQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["topics"], q: searchQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableTopics = filterData?.topics || [];
 	const nameById = useMemo(() => new Map(availableTopics.map((topic) => [topic.id, topic.name])), [availableTopics]);
 
@@ -1671,7 +1750,7 @@ function LabelledMetadataFilter({
 // MetadataFilters – fetches metadata keys internally
 // ---------------------------------------------------------------------------
 
-function MetadataFilters({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+function MetadataFilters({ filters, onFiltersChange, defaultOpen, source }: FilterComponentProps) {
 	const { t } = useTranslation("observability");
 	const labelled = labelledMetadataKeys();
 	const hasActive = Object.keys(normalizeMetadataFilters(filters.metadata_filters) ?? {}).some((key) => !labelled.has(key));
@@ -1689,7 +1768,10 @@ function MetadataFilters({ filters, onFiltersChange, defaultOpen }: FilterCompon
 		isUninitialized,
 		isLoading,
 		isFetching,
-	} = useGetAvailableFilterDataQuery({ dimensions: ["metadata_keys"], q: debouncedQuery || undefined }, { skip: !opened && !hasActive });
+	} = useGetAvailableFilterDataQuery(
+		{ dimensions: ["metadata_keys"], q: debouncedQuery || undefined, ...(source ? { source } : {}) },
+		{ skip: !opened && !hasActive },
+	);
 	const availableMetadataKeys = filterData?.metadata_keys || {};
 	const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
 

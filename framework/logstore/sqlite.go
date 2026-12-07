@@ -44,6 +44,7 @@ func newSqliteLogStore(ctx context.Context, config *SQLiteConfig, logger schemas
 	if err := triggerMigrations(ctx, db, logger); err != nil {
 		return nil, err
 	}
+	s.statRecordsTableState.Store(2)
 
 	return s, nil
 }

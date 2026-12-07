@@ -199,6 +199,7 @@ type LogStore interface {
 	ListUserAgentMappings(ctx context.Context, activeOnly bool) ([]UserAgentMapping, error)
 
 	// Distinct value methods for filter data
+	GetDistinctProviders(ctx context.Context, limit int, query string) ([]string, error)
 	GetDistinctModels(ctx context.Context, limit int, query string) ([]string, error)
 	GetDistinctAliases(ctx context.Context, limit int, query string) ([]string, error)
 	GetDistinctKeyPairs(ctx context.Context, idCol, nameCol string, limit int, query string) ([]KeyPairResult, error)
@@ -289,7 +290,7 @@ type LogStore interface {
 	SearchProxyLogsForBilling(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error)
 	UpdateProxyLog(ctx context.Context, id string, updates map[string]any) error
 	GetProxyLogStats(ctx context.Context, filters ProxyLogFilters) (*ProxyLogStats, error)
-	GetProxyLogFilterData(ctx context.Context, dimensions []string) (*ProxyLogFilterData, error)
+	GetProxyLogFilterData(ctx context.Context, dimensions []string, limit int, query string) (*ProxyLogFilterData, error)
 	GetProxyLogsHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*HistogramResult, error)
 	GetProxyLogsTokenHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*TokenHistogramResult, error)
 	GetProxyLogsCostHistogram(ctx context.Context, filters ProxyLogFilters, bucketSizeSeconds int64) (*CostHistogramResult, error)

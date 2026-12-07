@@ -122,6 +122,21 @@ func TestProxyLogsHandler_SearchFilterDataDetailAndDelete(t *testing.T) {
 		assert.Contains(t, fd.EntryChannels, "inference")
 	})
 
+	t.Run("GET /api/proxy/logs/filterdata enforces allowlist, ?q=, and omitempty JSON", func(t *testing.T) {
+		var rc fasthttp.RequestCtx
+		rc.Request.Header.SetMethod(fasthttp.MethodGet)
+		rc.Request.SetRequestURI("/api/proxy/logs/filterdata?dimensions=target_domains,bogus_dim,target_domains&q=daily")
+		handler.getFilterData(&rc)
+		require.Equal(t, fasthttp.StatusOK, rc.Response.StatusCode())
+
+		var raw map[string]any
+		require.NoError(t, sonic.Unmarshal(rc.Response.Body(), &raw))
+		assert.Equal(t, []any{"daily-cloudcode-pa.googleapis.com"}, raw["target_domains"])
+		assert.NotContains(t, raw, "http_methods")
+		assert.NotContains(t, raw, "entry_channels")
+		assert.NotContains(t, raw, "bogus_dim")
+	})
+
 	t.Run("GET /api/proxy/logs/{id} deserializes headers and honors content_hidden", func(t *testing.T) {
 		var rc1 fasthttp.RequestCtx
 		rc1.SetUserValue("log_id", "plog-1")

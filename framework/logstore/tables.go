@@ -181,7 +181,18 @@ type SearchFilters struct {
 	RankingLimit *int `json:"ranking_limit,omitempty"`
 	// ModelGroupBy picks how GetModelRankings and GetModelHistogram group rows.
 	ModelGroupBy ModelGroupBy `json:"model_group_by,omitempty"`
+	// Source selects which traffic source dashboard analytics read from:
+	// "" or "general" reads general LLM rows, "proxy" reads proxy inference rows,
+	// and "all" reads both combined.
+	Source string `json:"source,omitempty"`
 }
+
+// DashboardSource constants select the traffic source for dashboard analytics.
+const (
+	DashboardSourceAll     = "all"
+	DashboardSourceGeneral = "general"
+	DashboardSourceProxy   = "proxy"
+)
 
 // ModelGroupBy is the grouping for model rankings and the model histogram.
 type ModelGroupBy string
@@ -365,6 +376,103 @@ type OverheadBucket struct {
 	// 27% of the persisted column. In-memory only, for MetricComponent.
 	Kind       string  `json:"-"`
 	DurationUs float64 `json:"duration_us"`
+}
+
+// LLMStatRecord is a lightweight, permanently retained per-request analytical
+// record shared across General LLM ("general") and Proxy inference ("proxy")
+// traffic. It stores only quantitative metrics and filter/attribution dimensions
+// with no request/response payloads, so dashboard analytics survive log deletion
+// and retention sweeps.
+type LLMStatRecord struct {
+	Source                string     `gorm:"primaryKey;type:varchar(16);not null;index:idx_llm_stat_source_ts,priority:1" json:"source"`
+	ID                    string     `gorm:"primaryKey;type:varchar(255);not null" json:"id"`
+	Timestamp             time.Time  `gorm:"not null;index:idx_llm_stat_timestamp;index:idx_llm_stat_source_ts,priority:2;index:idx_llm_stat_provider_ts,priority:2;index:idx_llm_stat_model_ts,priority:2;index:idx_llm_stat_status_ts,priority:2;index:idx_llm_stat_vk_ts,priority:2;index:idx_llm_stat_user_ts,priority:2;index:idx_llm_stat_team_ts,priority:2;index:idx_llm_stat_customer_ts,priority:2;index:idx_llm_stat_bu_ts,priority:2;index:idx_llm_stat_project_ts,priority:2;index:idx_llm_stat_selected_key_ts,priority:2;index:idx_llm_stat_routing_rule_ts,priority:2" json:"timestamp"`
+	CreatedAt             time.Time  `gorm:"not null;index:idx_llm_stat_created_at" json:"created_at"`
+	ParentRequestID       *string    `gorm:"type:varchar(255);index:idx_llm_stat_parent_request_id" json:"parent_request_id,omitempty"`
+	FallbackIndex         int        `gorm:"default:0" json:"fallback_index"`
+	SessionID             *string    `gorm:"type:varchar(255);index:idx_llm_stat_session_id" json:"session_id,omitempty"`
+	AgentCorrelationID    *string    `gorm:"type:varchar(255)" json:"agent_correlation_id,omitempty"`
+	ObjectType            string     `gorm:"type:varchar(255);not null;index:idx_llm_stat_object_type" json:"object_type"`
+	IsPassthrough         bool       `gorm:"not null;default:false" json:"is_passthrough"`
+	Status                string     `gorm:"type:varchar(50);not null;index:idx_llm_stat_status_ts,priority:1" json:"status"`
+	StopReason            *string    `gorm:"type:varchar(64);index:idx_llm_stat_stop_reason" json:"stop_reason,omitempty"`
+	Provider              string     `gorm:"type:varchar(255);not null;index:idx_llm_stat_provider_ts,priority:1" json:"provider"`
+	Model                 string     `gorm:"type:varchar(255);not null;index:idx_llm_stat_model_ts,priority:1" json:"model"`
+	CanonicalModelName    *string    `gorm:"type:varchar(255)" json:"canonical_model_name,omitempty"`
+	Alias                 *string    `gorm:"type:varchar(255);index:idx_llm_stat_alias" json:"alias,omitempty"`
+	Stream                bool       `gorm:"default:false" json:"stream"`
+	Latency               *float64   `json:"latency,omitempty"`
+	UpstreamLatency       *float64   `json:"upstream_latency,omitempty"`
+	OverheadLatency       *float64   `json:"overhead_latency,omitempty"`
+	PromptTokens          int        `gorm:"default:0" json:"prompt_tokens"`
+	CompletionTokens      int        `gorm:"default:0" json:"completion_tokens"`
+	TotalTokens           int        `gorm:"default:0" json:"total_tokens"`
+	CachedReadTokens      int        `gorm:"default:0" json:"cached_read_tokens"`
+	CachedWriteTokens     int        `gorm:"default:0" json:"cached_write_tokens"`
+	Cost                  *float64   `json:"cost,omitempty"`
+	InputCost             float64    `gorm:"default:0" json:"input_cost"`
+	OutputCost            float64    `gorm:"default:0" json:"output_cost"`
+	AdditionalCost        float64    `gorm:"default:0" json:"additional_cost"`
+	IsBatchEcho           bool       `gorm:"not null;default:false" json:"is_batch_echo"`
+	SelectedKeyID         *string    `gorm:"type:varchar(255);index:idx_llm_stat_selected_key_ts,priority:1" json:"selected_key_id,omitempty"`
+	SelectedKeyName       *string    `gorm:"type:varchar(255)" json:"selected_key_name,omitempty"`
+	VirtualKeyID          *string    `gorm:"type:varchar(255);index:idx_llm_stat_vk_ts,priority:1" json:"virtual_key_id,omitempty"`
+	VirtualKeyName        *string    `gorm:"type:varchar(255)" json:"virtual_key_name,omitempty"`
+	RoutingRuleID         *string    `gorm:"type:varchar(255);index:idx_llm_stat_routing_rule_ts,priority:1" json:"routing_rule_id,omitempty"`
+	RoutingRuleName       *string    `gorm:"type:varchar(255)" json:"routing_rule_name,omitempty"`
+	ModelRouterID         *string    `gorm:"type:varchar(255)" json:"model_router_id,omitempty"`
+	ModelRouterName       *string    `gorm:"type:varchar(255)" json:"model_router_name,omitempty"`
+	RoutingEnginesUsedStr *string    `gorm:"type:varchar(255);column:routing_engines_used" json:"routing_engines_used,omitempty"`
+	ToolCallNamesStr      *string    `gorm:"type:text;column:tool_call_names" json:"tool_call_names,omitempty"`
+	ComplexityTier        *string    `gorm:"type:varchar(64)" json:"complexity_tier,omitempty"`
+	ComplexityMechanism   *string    `gorm:"type:varchar(64)" json:"complexity_mechanism,omitempty"`
+	UserID                *string    `gorm:"type:varchar(255);index:idx_llm_stat_user_ts,priority:1" json:"user_id,omitempty"`
+	UserName              *string    `gorm:"type:varchar(255)" json:"user_name,omitempty"`
+	TeamID                *string    `gorm:"type:varchar(255);index:idx_llm_stat_team_ts,priority:1" json:"team_id,omitempty"`
+	TeamName              *string    `gorm:"type:varchar(255)" json:"team_name,omitempty"`
+	TeamIDs               *string    `gorm:"type:text" json:"team_ids,omitempty"`
+	TeamNames             *string    `gorm:"type:text" json:"team_names,omitempty"`
+	CustomerID            *string    `gorm:"type:varchar(255);index:idx_llm_stat_customer_ts,priority:1" json:"customer_id,omitempty"`
+	CustomerName          *string    `gorm:"type:varchar(255)" json:"customer_name,omitempty"`
+	CustomerIDs           *string    `gorm:"type:text" json:"customer_ids,omitempty"`
+	CustomerNames         *string    `gorm:"type:text" json:"customer_names,omitempty"`
+	BusinessUnitID        *string    `gorm:"type:varchar(255);index:idx_llm_stat_bu_ts,priority:1" json:"business_unit_id,omitempty"`
+	BusinessUnitName      *string    `gorm:"type:varchar(255)" json:"business_unit_name,omitempty"`
+	BusinessUnitIDs       *string    `gorm:"type:text" json:"business_unit_ids,omitempty"`
+	BusinessUnitNames     *string    `gorm:"type:text" json:"business_unit_names,omitempty"`
+	ProjectID             *string    `gorm:"type:varchar(255);index:idx_llm_stat_project_ts,priority:1" json:"project_id,omitempty"`
+	ProjectName           *string    `gorm:"type:varchar(255)" json:"project_name,omitempty"`
+	App                   *string    `gorm:"type:varchar(255);index:idx_llm_stat_app" json:"app,omitempty"`
+	UserAgent             *string    `gorm:"type:varchar(512)" json:"user_agent,omitempty"`
+	CacheHitType          *string    `gorm:"type:varchar(32)" json:"cache_hit_type,omitempty"`
+	ErrorType             *string    `gorm:"type:varchar(128)" json:"error_type,omitempty"`
+	ErrorCode             *string    `gorm:"type:varchar(128)" json:"error_code,omitempty"`
+	HTTPStatusCode        *int       `json:"http_status_code,omitempty"`
+	GuardrailOutcome      *string    `gorm:"type:varchar(32)" json:"guardrail_outcome,omitempty"`
+	GuardrailRules        *string    `gorm:"type:text" json:"guardrail_rules,omitempty"`
+	GuardrailActions      *string    `gorm:"type:text" json:"guardrail_actions,omitempty"`
+	Metadata              *string    `gorm:"type:text" json:"metadata,omitempty"`
+}
+
+// TableName sets the table name for LLMStatRecord.
+func (LLMStatRecord) TableName() string {
+	return "llm_stat_records"
+}
+
+// LLMStatsBackfillState tracks resumable idempotent backfill progress from
+// existing logs and inference proxy_logs into llm_stat_records.
+type LLMStatsBackfillState struct {
+	Source        string     `gorm:"primaryKey;type:varchar(16);not null" json:"source"`
+	LastTimestamp *time.Time `json:"last_timestamp,omitempty"`
+	LastID        string     `gorm:"type:varchar(255)" json:"last_id"`
+	Completed     bool       `gorm:"not null;default:false" json:"completed"`
+	RowsMigrated  int64      `gorm:"not null;default:0" json:"rows_migrated"`
+	UpdatedAt     time.Time  `gorm:"not null" json:"updated_at"`
+}
+
+// TableName sets the table name for LLMStatsBackfillState.
+func (LLMStatsBackfillState) TableName() string {
+	return "llm_stats_backfill_state"
 }
 
 // Log represents a complete log entry for a request/response cycle
@@ -630,6 +738,11 @@ type Log struct {
 	// after a successful fetch, and without this flag the gate would fetch it again
 	// every time. Same provenance-not-state reasoning as above.
 	billingPayloadsHydrated bool
+
+	// preExtractedStatRecord holds an LLMStatRecord built before HybridLogStore's
+	// prepareDBEntry strips payload columns (cache_debug, error_details, guardrail_debug,
+	// token_usage, batch_debug) so transactional stat sync retains full metadata.
+	preExtractedStatRecord *LLMStatRecord
 }
 
 // IsUsageDegraded reports whether TokenUsageParsed is the lossy stub rebuilt

@@ -244,6 +244,7 @@ func filterDataCacheIdentity(ctx *fasthttp.RequestCtx) string {
 // Filter dimension names accepted by the ?dimensions= query param on
 // /api/logs/filterdata. Each maps to one DB call and one response field.
 const (
+	filterDimProviders      = "providers"
 	filterDimModels         = "models"
 	filterDimAliases        = "aliases"
 	filterDimSelectedKeys   = "selected_keys"
@@ -278,7 +279,7 @@ const (
 )
 
 var allFilterDimensions = []string{
-	filterDimModels, filterDimAliases, filterDimSelectedKeys, filterDimVirtualKeys,
+	filterDimProviders, filterDimModels, filterDimAliases, filterDimSelectedKeys, filterDimVirtualKeys,
 	filterDimRoutingRules, filterDimRoutingEngines, filterDimStopReasons, filterDimToolCallNames, filterDimApps,
 	filterDimUserAgents, filterDimTeams, filterDimCustomers, filterDimUsers,
 	filterDimBusinessUnits, filterDimProjects, filterDimTopics, filterDimMetadataKeys,
@@ -482,10 +483,26 @@ func (h *LoggingHandler) SetMCPLogRedactionMappingResolver(resolver MCPLogRedact
 
 // shouldHideDeletedVirtualKeysInFilters reads the configured deleted-key visibility policy.
 func (h *LoggingHandler) shouldHideDeletedVirtualKeysInFilters() bool {
-	if h == nil || h.config == nil {
+	if h == nil || h.config == nil || h.config.ClientConfig == nil {
 		return false
 	}
 	return h.config.ClientConfig.HideDeletedVirtualKeysInFilters
+}
+
+// safeFastHTTPContext returns ctx when backed by an active connection, or a
+// detached background context (preserving hidden request types) when Conn is nil
+// (e.g., synthetic RequestCtx instances in unit tests where ctx.Done() would panic).
+func safeFastHTTPContext(ctx *fasthttp.RequestCtx) context.Context {
+	if ctx == nil || ctx.Conn() == nil {
+		base := context.Background()
+		if ctx != nil {
+			if hidden := logstore.HiddenRequestTypesFromContext(ctx); len(hidden) > 0 {
+				base = context.WithValue(base, logstore.HiddenRequestTypesContextKey, hidden)
+			}
+		}
+		return base
+	}
+	return ctx
 }
 
 // RegisterRoutes registers all logging-related routes
@@ -889,14 +906,20 @@ func (h *LoggingHandler) getLogs(ctx *fasthttp.RequestCtx) {
 	parseAgentCorrelationIDFilter(ctx, filters)
 	parseComplexityFilters(ctx, filters)
 	if startTime := string(ctx.QueryArgs().Peek("start_time")); startTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, startTime); err == nil {
-			filters.StartTime = &t
+		t, err := parseFlexibleTimestamp(startTime)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid start_time: %v", err))
+			return
 		}
+		filters.StartTime = t
 	}
 	if endTime := string(ctx.QueryArgs().Peek("end_time")); endTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, endTime); err == nil {
-			filters.EndTime = &t
+		t, err := parseFlexibleTimestamp(endTime)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid end_time: %v", err))
+			return
 		}
+		filters.EndTime = t
 	}
 	if period := string(ctx.QueryArgs().Peek("period")); period != "" {
 		if start, end := ResolvePeriod(period, string(ctx.QueryArgs().Peek("timezone"))); start != nil {
@@ -1138,8 +1161,8 @@ var logSearchStrictParams = []struct {
 	name  string
 	parse func(string) error
 }{
-	{"start_time", func(v string) error { _, err := time.Parse(time.RFC3339Nano, v); return err }},
-	{"end_time", func(v string) error { _, err := time.Parse(time.RFC3339Nano, v); return err }},
+	{"start_time", func(v string) error { _, err := parseFlexibleTimestamp(v); return err }},
+	{"end_time", func(v string) error { _, err := parseFlexibleTimestamp(v); return err }},
 	{"min_latency", parseLogSearchBound},
 	{"max_latency", parseLogSearchBound},
 	{"min_cost", parseLogSearchBound},
@@ -1382,150 +1405,17 @@ func (h *LoggingHandler) getLogRevealMapping(ctx *fasthttp.RequestCtx) {
 
 // getLogsStats handles GET /api/logs/stats - Get statistics for logs with filtering
 func (h *LoggingHandler) getLogsStats(ctx *fasthttp.RequestCtx) {
-	// Parse query parameters into filters (same as getLogs)
-	filters := &logstore.SearchFilters{}
-
-	// Extract filters from query parameters
-	if providers := string(ctx.QueryArgs().Peek("providers")); providers != "" {
-		filters.Providers = parseCommaSeparated(providers)
-	}
-	if models := string(ctx.QueryArgs().Peek("models")); models != "" {
-		filters.Models = parseCommaSeparated(models)
-	}
-	if aliases := string(ctx.QueryArgs().Peek("aliases")); aliases != "" {
-		filters.Aliases = parseCommaSeparated(aliases)
-	}
-	if statuses := string(ctx.QueryArgs().Peek("status")); statuses != "" {
-		filters.Status = parseCommaSeparated(statuses)
-	}
-	if objects := string(ctx.QueryArgs().Peek("objects")); objects != "" {
-		filters.Objects = parseCommaSeparated(objects)
-	}
-	if parentRequestID := parseParentRequestIDFilter(ctx); parentRequestID != "" {
-		filters.ParentRequestID = parentRequestID
-	}
-	if selectedKeyIDs := string(ctx.QueryArgs().Peek("selected_key_ids")); selectedKeyIDs != "" {
-		filters.SelectedKeyIDs = parseCommaSeparated(selectedKeyIDs)
-	}
-	if virtualKeyIDs := string(ctx.QueryArgs().Peek("virtual_key_ids")); virtualKeyIDs != "" {
-		filters.VirtualKeyIDs = parseCommaSeparated(virtualKeyIDs)
-	}
-	if routingRuleIDs := string(ctx.QueryArgs().Peek("routing_rule_ids")); routingRuleIDs != "" {
-		filters.RoutingRuleIDs = parseCommaSeparated(routingRuleIDs)
-	}
-	if teamIDs := string(ctx.QueryArgs().Peek("team_ids")); teamIDs != "" {
-		filters.TeamIDs = parseCommaSeparated(teamIDs)
-	}
-	if customerIDs := string(ctx.QueryArgs().Peek("customer_ids")); customerIDs != "" {
-		filters.CustomerIDs = parseCommaSeparated(customerIDs)
-	}
-	if userIDs := string(ctx.QueryArgs().Peek("user_ids")); userIDs != "" {
-		filters.UserIDs = parseCommaSeparated(userIDs)
-	}
-	if businessUnitIDs := string(ctx.QueryArgs().Peek("business_unit_ids")); businessUnitIDs != "" {
-		filters.BusinessUnitIDs = parseCommaSeparated(businessUnitIDs)
-	}
-	if projectIDs := string(ctx.QueryArgs().Peek("project_ids")); projectIDs != "" {
-		filters.ProjectIDs = parseCommaSeparated(projectIDs)
-	}
-	if !parseTopicIDsFilter(ctx, filters) {
+	filters := parseHistogramFilters(ctx)
+	if filters == nil {
 		return
 	}
-	if routingEngines := string(ctx.QueryArgs().Peek("routing_engine_used")); routingEngines != "" {
-		filters.RoutingEngineUsed = parseCommaSeparated(routingEngines)
-	}
-	if stopReasons := string(ctx.QueryArgs().Peek("stop_reasons")); stopReasons != "" {
-		filters.StopReasons = parseCommaSeparated(stopReasons)
-	}
-	parseToolCallNamesFilter(ctx, filters)
-	if userAgents := string(ctx.QueryArgs().Peek("user_agents")); userAgents != "" {
-		filters.UserAgents = parseStringArrayParam(userAgents)
-	}
-	if apps := string(ctx.QueryArgs().Peek("apps")); apps != "" {
-		filters.Apps = parseStringArrayParam(apps)
-	}
-	parseAgentNamesFilter(ctx, filters)
-	if sessionID := strings.TrimSpace(string(ctx.QueryArgs().Peek("session_id"))); sessionID != "" {
-		filters.SessionID = sessionID
-	}
-	parseAgentCorrelationIDFilter(ctx, filters)
-	parseComplexityFilters(ctx, filters)
-	if startTime := string(ctx.QueryArgs().Peek("start_time")); startTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, startTime); err == nil {
-			filters.StartTime = &t
-		}
-	}
-	if endTime := string(ctx.QueryArgs().Peek("end_time")); endTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, endTime); err == nil {
-			filters.EndTime = &t
-		}
-	}
-	if period := string(ctx.QueryArgs().Peek("period")); period != "" {
-		if start, end := ResolvePeriod(period, string(ctx.QueryArgs().Peek("timezone"))); start != nil {
-			filters.StartTime = start
-			filters.EndTime = end
-		}
-	}
-	if minLatency := string(ctx.QueryArgs().Peek("min_latency")); minLatency != "" {
-		if f, err := strconv.ParseFloat(minLatency, 64); err == nil {
-			filters.MinLatency = &f
-		}
-	}
-	if maxLatency := string(ctx.QueryArgs().Peek("max_latency")); maxLatency != "" {
-		if val, err := strconv.ParseFloat(maxLatency, 64); err == nil {
-			filters.MaxLatency = &val
-		}
-	}
-	if minTokens := string(ctx.QueryArgs().Peek("min_tokens")); minTokens != "" {
-		if val, err := strconv.Atoi(minTokens); err == nil {
-			filters.MinTokens = &val
-		}
-	}
-	if maxTokens := string(ctx.QueryArgs().Peek("max_tokens")); maxTokens != "" {
-		if val, err := strconv.Atoi(maxTokens); err == nil {
-			filters.MaxTokens = &val
-		}
-	}
-	if cost := string(ctx.QueryArgs().Peek("min_cost")); cost != "" {
-		if val, err := strconv.ParseFloat(cost, 64); err == nil {
-			filters.MinCost = &val
-		}
-	}
-	if maxCost := string(ctx.QueryArgs().Peek("max_cost")); maxCost != "" {
-		if val, err := strconv.ParseFloat(maxCost, 64); err == nil {
-			filters.MaxCost = &val
-		}
-	}
-	if missingCost := string(ctx.QueryArgs().Peek("missing_cost_only")); missingCost != "" {
-		if val, err := strconv.ParseBool(missingCost); err == nil {
-			filters.MissingCostOnly = val
-		}
-	}
-	if cacheHitTypes := string(ctx.QueryArgs().Peek("cache_hit_types")); cacheHitTypes != "" {
-		filters.CacheHitTypes = parseCommaSeparated(cacheHitTypes)
-	}
-	parseGuardrailOutcomesFilter(ctx, filters)
-	if contentSearch := string(ctx.QueryArgs().Peek("content_search")); contentSearch != "" {
-		filters.ContentSearch = contentSearch
-	}
-	if requestID := string(ctx.QueryArgs().Peek("request_id")); requestID != "" {
-		filters.RequestID = requestID
-	}
-	parseMetadataFilters(ctx, filters)
-
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	response, err := h.generalStatsResponse(ctx, filters)
+	if err != nil {
+		logger.Error("failed to get log stats: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Stats calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Stats",
-		func() (*LogStatsResponse, error) { return h.generalStatsResponse(ctx, filters) },
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*LogStatsResponse, error) {
-			stats, err := store.GetProxyLogStats(safeProxyContext(ctx), proxyFilters)
-			if err != nil {
-				return nil, err
-			}
-			return &LogStatsResponse{SearchStats: *proxyStatsToSearchStats(stats)}, nil
-		})
+	SendJSON(ctx, response)
 }
 
 // generalStatsResponse computes the logs-table stats, plus the previous-period comparison when requested.
@@ -1613,17 +1503,13 @@ func (h *LoggingHandler) getLogsHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Histogram",
-		func() (*logstore.HistogramResult, error) {
-			return h.logManager.GetHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.HistogramResult, error) {
-			return store.GetProxyLogsHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // calculateBucketSize determines appropriate bucket size based on time range
@@ -1717,10 +1603,38 @@ func parseTopicIDsFilter(ctx *fasthttp.RequestCtx, filters *logstore.SearchFilte
 	return true
 }
 
+// parseFlexibleTimestamp parses either RFC3339Nano timestamps or integer Unix epoch
+// timestamps (seconds or milliseconds). Empty input returns (nil, nil).
+func parseFlexibleTimestamp(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		u := t.UTC()
+		return &u, nil
+	}
+	if epoch, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if epoch > 1e12 {
+			u := time.UnixMilli(epoch).UTC()
+			return &u, nil
+		}
+		u := time.Unix(epoch, 0).UTC()
+		return &u, nil
+	}
+	return nil, fmt.Errorf("invalid timestamp %q", raw)
+}
+
 // parseHistogramFilters extracts common filter parameters from query args. It
 // returns nil after writing a 400 when a parameter is unusable.
 func parseHistogramFilters(ctx *fasthttp.RequestCtx) *logstore.SearchFilters {
-	filters := &logstore.SearchFilters{}
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
+		return nil
+	}
+	filters := &logstore.SearchFilters{
+		Source: string(source),
+	}
 
 	if providers := string(ctx.QueryArgs().Peek("providers")); providers != "" {
 		filters.Providers = parseCommaSeparated(providers)
@@ -1787,14 +1701,20 @@ func parseHistogramFilters(ctx *fasthttp.RequestCtx) *logstore.SearchFilters {
 	parseAgentCorrelationIDFilter(ctx, filters)
 	parseComplexityFilters(ctx, filters)
 	if startTime := string(ctx.QueryArgs().Peek("start_time")); startTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, startTime); err == nil {
-			filters.StartTime = &t
+		t, err := parseFlexibleTimestamp(startTime)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid start_time: %v", err))
+			return nil
 		}
+		filters.StartTime = t
 	}
 	if endTime := string(ctx.QueryArgs().Peek("end_time")); endTime != "" {
-		if t, err := time.Parse(time.RFC3339Nano, endTime); err == nil {
-			filters.EndTime = &t
+		t, err := parseFlexibleTimestamp(endTime)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("invalid end_time: %v", err))
+			return nil
 		}
+		filters.EndTime = t
 	}
 	if period := string(ctx.QueryArgs().Peek("period")); period != "" {
 		if start, end := ResolvePeriod(period, string(ctx.QueryArgs().Peek("timezone"))); start != nil {
@@ -1860,17 +1780,13 @@ func (h *LoggingHandler) getLogsTokenHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetTokenHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get token histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Token histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Token histogram",
-		func() (*logstore.TokenHistogramResult, error) {
-			return h.logManager.GetTokenHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.TokenHistogramResult, error) {
-			return store.GetProxyLogsTokenHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsCostHistogram handles GET /api/logs/histogram/cost - Get time-bucketed cost data with model breakdown
@@ -1889,17 +1805,13 @@ func (h *LoggingHandler) getLogsCostHistogram(ctx *fasthttp.RequestCtx) {
 		bucketSizeSeconds = size
 	}
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetCostHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get cost histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Cost histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Cost histogram",
-		func() (*logstore.CostHistogramResult, error) {
-			return h.logManager.GetCostHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.CostHistogramResult, error) {
-			return store.GetProxyLogsCostHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsModelHistogram handles GET /api/logs/histogram/models - Get time-bucketed model usage with success/error breakdown
@@ -1910,17 +1822,13 @@ func (h *LoggingHandler) getLogsModelHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetModelHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get model histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Model histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Model histogram",
-		func() (*logstore.ModelHistogramResult, error) {
-			return h.logManager.GetModelHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ModelHistogramResult, error) {
-			return store.GetProxyLogsModelHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsLatencyHistogram handles GET /api/logs/histogram/latency - Get time-bucketed latency percentiles
@@ -1931,17 +1839,13 @@ func (h *LoggingHandler) getLogsLatencyHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetLatencyHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get latency histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Latency histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Latency histogram",
-		func() (*logstore.LatencyHistogramResult, error) {
-			return h.logManager.GetLatencyHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.LatencyHistogramResult, error) {
-			return store.GetProxyLogsLatencyHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsProviderCostHistogram handles GET /api/logs/histogram/cost/by-provider - Get time-bucketed cost data with provider breakdown
@@ -1952,17 +1856,13 @@ func (h *LoggingHandler) getLogsProviderCostHistogram(ctx *fasthttp.RequestCtx) 
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetProviderCostHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get provider cost histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider cost histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Provider cost histogram",
-		func() (*logstore.ProviderCostHistogramResult, error) {
-			return h.logManager.GetProviderCostHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderCostHistogramResult, error) {
-			return store.GetProxyLogsProviderCostHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsProviderTokenHistogram handles GET /api/logs/histogram/tokens/by-provider - Get time-bucketed token usage with provider breakdown
@@ -1973,17 +1873,13 @@ func (h *LoggingHandler) getLogsProviderTokenHistogram(ctx *fasthttp.RequestCtx)
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetProviderTokenHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get provider token histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider token histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Provider token histogram",
-		func() (*logstore.ProviderTokenHistogramResult, error) {
-			return h.logManager.GetProviderTokenHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderTokenHistogramResult, error) {
-			return store.GetProxyLogsProviderTokenHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsProviderLatencyHistogram handles GET /api/logs/histogram/latency/by-provider - Get time-bucketed latency percentiles with provider breakdown
@@ -1994,17 +1890,13 @@ func (h *LoggingHandler) getLogsProviderLatencyHistogram(ctx *fasthttp.RequestCt
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetProviderLatencyHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get provider latency histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider latency histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Provider latency histogram",
-		func() (*logstore.ProviderLatencyHistogramResult, error) {
-			return h.logManager.GetProviderLatencyHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderLatencyHistogramResult, error) {
-			return store.GetProxyLogsProviderLatencyHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsThroughputHistogram handles GET /api/logs/histogram/throughput - Get time-bucketed token-generation throughput (tokens/sec)
@@ -2015,17 +1907,13 @@ func (h *LoggingHandler) getLogsThroughputHistogram(ctx *fasthttp.RequestCtx) {
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetThroughputHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get throughput histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Throughput histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Throughput histogram",
-		func() (*logstore.ThroughputHistogramResult, error) {
-			return h.logManager.GetThroughputHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ThroughputHistogramResult, error) {
-			return store.GetProxyLogsThroughputHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // getLogsProviderThroughputHistogram handles GET /api/logs/histogram/throughput/by-provider - Get time-bucketed tokens/sec with provider breakdown
@@ -2036,17 +1924,13 @@ func (h *LoggingHandler) getLogsProviderThroughputHistogram(ctx *fasthttp.Reques
 	}
 	bucketSizeSeconds := calculateBucketSize(filters.StartTime, filters.EndTime)
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetProviderThroughputHistogram(ctx, filters, bucketSizeSeconds)
+	if err != nil {
+		logger.Error("failed to get provider throughput histogram: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Provider throughput histogram calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Provider throughput histogram",
-		func() (*logstore.ProviderThroughputHistogramResult, error) {
-			return h.logManager.GetProviderThroughputHistogram(ctx, filters, bucketSizeSeconds)
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ProviderThroughputHistogramResult, error) {
-			return store.GetProxyLogsProviderThroughputHistogram(safeProxyContext(ctx), proxyFilters, bucketSizeSeconds)
-		})
+	SendJSON(ctx, result)
 }
 
 // parseDimension extracts and validates the "dimension" query parameter.
@@ -2210,15 +2094,14 @@ func (h *LoggingHandler) getModelRankings(ctx *fasthttp.RequestCtx) {
 	if !ParseRankingLimit(ctx, filters) || !ParseModelGroupBy(ctx, filters) {
 		return
 	}
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+
+	result, err := h.logManager.GetModelRankings(ctx, filters)
+	if err != nil {
+		logger.Error("failed to get model rankings: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Model rankings calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Model rankings",
-		func() (*logstore.ModelRankingResult, error) { return h.logManager.GetModelRankings(ctx, filters) },
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.ModelRankingResult, error) {
-			return store.GetProxyLogsModelRankings(safeProxyContext(ctx), proxyFilters, filters.RankingLimit)
-		})
+	SendJSON(ctx, result)
 }
 
 // getDimensionRankings validates and serves rankings for the requested attribution dimension.
@@ -2241,22 +2124,14 @@ func (h *LoggingHandler) getDimensionRankings(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	source, ok := parseDashboardSource(ctx)
-	if !ok {
+	result, err := h.logManager.GetDimensionRankings(ctx, filters, dim)
+	if err != nil {
+		logger.Error("failed to get dimension rankings: %v", err)
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Dimension rankings calculation failed: %v", err))
 		return
 	}
-	serveBySource(h, ctx, source, "Dimension rankings",
-		func() (*logstore.DimensionRankingResult, error) {
-			result, err := h.logManager.GetDimensionRankings(ctx, filters, dim)
-			if err != nil {
-				return nil, err
-			}
-			h.applyCurrentRankingNames(ctx, result)
-			return result, nil
-		},
-		func(store logstore.LogStore, proxyFilters logstore.ProxyLogFilters) (*logstore.DimensionRankingResult, error) {
-			return store.GetProxyLogsDimensionRankings(safeProxyContext(ctx), proxyFilters, dim, filters.RankingLimit)
-		})
+	h.applyCurrentRankingNames(ctx, result)
+	SendJSON(ctx, result)
 }
 
 // RankingNameResolver returns the current display name of each id of one
@@ -2491,7 +2366,7 @@ func (h *LoggingHandler) getDashboard(ctx *fasthttp.RequestCtx) {
 	// so guard the map; the other sections each write a distinct field.
 	var dimMu sync.Mutex
 
-	g, gCtx := errgroup.WithContext(ctx)
+	g, gCtx := errgroup.WithContext(safeFastHTTPContext(ctx))
 
 	// ---- Overview ----
 	g.Go(func() error {
@@ -2650,8 +2525,18 @@ func (h *LoggingHandler) getDashboard(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, result)
 }
 
+// availableProvidersLister is an optional LogManager extension that lists
+// distinct observed providers scoped by source.
+type availableProvidersLister interface {
+	GetAvailableProviders(ctx context.Context, limit int, query string) ([]string, error)
+}
+
 // getAvailableFilterData handles GET /api/logs/filterdata - Get all unique filter data from logs
 func (h *LoggingHandler) getAvailableFilterData(ctx *fasthttp.RequestCtx) {
+	source, ok := parseDashboardSource(ctx)
+	if !ok {
+		return
+	}
 	hideDeletedVirtualKeys := h.shouldHideDeletedVirtualKeysInFilters()
 
 	dims := parseFilterDimensions(string(ctx.QueryArgs().Peek("dimensions")), allFilterDimensions)
@@ -2664,7 +2549,7 @@ func (h *LoggingHandler) getAvailableFilterData(ctx *fasthttp.RequestCtx) {
 
 	var entry *filterDataCacheEntry
 	if useCache {
-		cacheKey := fmt.Sprintf("who=%s|hide_deleted=%v|dims=%s|hidden=%q", filterDataCacheIdentity(ctx), hideDeletedVirtualKeys, strings.Join(dims, ","), hiddenTypes)
+		cacheKey := fmt.Sprintf("source=%s|who=%s|hide_deleted=%v|dims=%s|hidden=%q", source, filterDataCacheIdentity(ctx), hideDeletedVirtualKeys, strings.Join(dims, ","), hiddenTypes)
 		var cached map[string]interface{}
 		var ok bool
 		entry, cached, ok = h.filterDataCache.load(cacheKey)
@@ -2681,6 +2566,7 @@ func (h *LoggingHandler) getAvailableFilterData(ctx *fasthttp.RequestCtx) {
 	}()
 
 	var (
+		providers      []string
 		models         []string
 		aliases        []string
 		selectedKeys   []logging.KeyPair
@@ -2701,10 +2587,28 @@ func (h *LoggingHandler) getAvailableFilterData(ctx *fasthttp.RequestCtx) {
 		mu             sync.Mutex
 	)
 
-	g, gCtx := errgroup.WithContext(ctx)
-	// Cap parallel DB load: we issue 12 SELECT DISTINCTs and previously fired
+	reqCtx := logstore.WithDashboardSource(safeFastHTTPContext(ctx), string(source))
+	g, gCtx := errgroup.WithContext(reqCtx)
+	// Cap parallel DB load: we issue distinct queries and previously fired
 	// them all at once, which was the dominant Go-heap spike on this endpoint.
 	g.SetLimit(filterDataFanOutLimit)
+
+	if _, ok := want[filterDimProviders]; ok {
+		g.Go(func() error {
+			lister, ok := h.logManager.(availableProvidersLister)
+			if !ok {
+				return nil
+			}
+			result, err := lister.GetAvailableProviders(gCtx, defaultFilterDataLimit, query)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			providers = result
+			mu.Unlock()
+			return nil
+		})
+	}
 
 	if _, ok := want[filterDimModels]; ok {
 		g.Go(func() error {
@@ -3011,6 +2915,12 @@ func (h *LoggingHandler) getAvailableFilterData(ctx *fasthttp.RequestCtx) {
 	}
 
 	payload := make(map[string]interface{}, len(dims))
+	if _, ok := want[filterDimProviders]; ok {
+		if providers == nil {
+			providers = []string{}
+		}
+		payload[filterDimProviders] = providers
+	}
 	if _, ok := want[filterDimModels]; ok {
 		payload[filterDimModels] = models
 	}
@@ -3549,19 +3459,19 @@ func parseMCPFiltersAndPagination(ctx *fasthttp.RequestCtx) (*logstore.MCPToolLo
 	}
 	var startTimeErr, endTimeErr error
 	if startTime := string(ctx.QueryArgs().Peek("start_time")); startTime != "" {
-		t, err := time.Parse(time.RFC3339Nano, startTime)
+		t, err := parseFlexibleTimestamp(startTime)
 		if err != nil {
 			startTimeErr = fmt.Errorf("invalid start_time format: %w", err)
 		} else {
-			filters.StartTime = &t
+			filters.StartTime = t
 		}
 	}
 	if endTime := string(ctx.QueryArgs().Peek("end_time")); endTime != "" {
-		t, err := time.Parse(time.RFC3339Nano, endTime)
+		t, err := parseFlexibleTimestamp(endTime)
 		if err != nil {
 			endTimeErr = fmt.Errorf("invalid end_time format: %w", err)
 		} else {
-			filters.EndTime = &t
+			filters.EndTime = t
 		}
 	}
 	if period := string(ctx.QueryArgs().Peek("period")); period != "" {
@@ -3682,21 +3592,21 @@ func parseMCPFilters(ctx *fasthttp.RequestCtx) (*logstore.MCPToolLogSearchFilter
 	}
 	var timeParseErr error
 	if startTime := string(ctx.QueryArgs().Peek("start_time")); startTime != "" {
-		t, err := time.Parse(time.RFC3339Nano, startTime)
+		t, err := parseFlexibleTimestamp(startTime)
 		if err != nil {
 			timeParseErr = fmt.Errorf("invalid start_time format: %w", err)
 		} else {
-			filters.StartTime = &t
+			filters.StartTime = t
 		}
 	}
 	if endTime := string(ctx.QueryArgs().Peek("end_time")); endTime != "" {
-		t, err := time.Parse(time.RFC3339Nano, endTime)
+		t, err := parseFlexibleTimestamp(endTime)
 		if err != nil {
 			if timeParseErr == nil {
 				timeParseErr = fmt.Errorf("invalid end_time format: %w", err)
 			}
 		} else {
-			filters.EndTime = &t
+			filters.EndTime = t
 		}
 	}
 	if period := string(ctx.QueryArgs().Peek("period")); period != "" {
@@ -3925,7 +3835,7 @@ func (h *LoggingHandler) getMCPLogsFilterData(ctx *fasthttp.RequestCtx) {
 
 	// Run concurrently under the same cap as /api/logs/filterdata: a request naming no dimension
 	// issues ten SELECT DISTINCTs.
-	g, gCtx := errgroup.WithContext(ctx)
+	g, gCtx := errgroup.WithContext(safeFastHTTPContext(ctx))
 	g.SetLimit(filterDataFanOutLimit)
 
 	if _, ok := want[mcpFilterDimToolNames]; ok {

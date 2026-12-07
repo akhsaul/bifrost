@@ -4102,10 +4102,19 @@ func (s *BifrostHTTPServer) Bootstrap(ctx context.Context) error {
 				logRetentionDays, proxyLogRetentionDays, proxyStreamGenerateRetentionDays)
 		}
 	}
-	// Initialize async job cleaner if log store is configured
+	// Initialize async job cleaner and statistical backfill if log store is configured
 	if s.Config.LogsStore != nil {
 		s.AsyncJobCleaner = logstore.NewAsyncJobCleaner(s.Config.LogsStore, logger)
 		s.AsyncJobCleaner.StartCleanupRoutine()
+		if backfiller, ok := s.Config.LogsStore.(interface {
+			RunLLMStatsBackfill(context.Context) error
+		}); ok {
+			go func() {
+				if err := backfiller.RunLLMStatsBackfill(s.Ctx); err != nil && !errors.Is(err, context.Canceled) {
+					logger.Warn("llm_stat_records backfill error: %v", err)
+				}
+			}()
+		}
 	}
 	// Load all plugins
 	if err := s.LoadPlugins(ctx); err != nil {

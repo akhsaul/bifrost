@@ -20,7 +20,7 @@ import { type DimensionRankingsTabViewHandle, DimensionRankingsTabView } from ".
 import { type MCPTabViewHandle, MCPTabView } from "./components/tabViews/mcpTabView";
 import { type ModelRankingsTabViewHandle, ModelRankingsTabView } from "./components/tabViews/modelRankingsTabView";
 import { DashboardSourceSelector, toDashboardSource } from "./components/dashboardSourceSelector";
-import { type PanelRefs, type PanelSource, PANEL_SOURCES, panelTestId, SourcePanels, usePanelRefs } from "./components/sourcePanels";
+import { panelTestId, SourcePanels } from "./components/sourcePanels";
 import { type OverviewTabViewHandle, OverviewTabView } from "./components/tabViews/overviewTabView";
 import { type ProviderUsageTabViewHandle, ProviderUsageTabView } from "./components/tabViews/providerUsageTabView";
 import {
@@ -242,40 +242,39 @@ export default function DashboardPage() {
 		],
 	);
 
-	// Tab view refs for export data aggregation. Every LLM tab can render a general and a
-	// proxy panel at once, so each gets one ref per panel source; MCP has a single ref.
-	const overviewRefs = usePanelRefs<OverviewTabViewHandle>();
-	const providerRefs = usePanelRefs<ProviderUsageTabViewHandle>();
-	const modelRankingsRefs = usePanelRefs<ModelRankingsTabViewHandle>();
-	const teamRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const customerRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const buRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const projectRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const userRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const virtualKeyRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
-	const appRankingsRefs = usePanelRefs<DimensionRankingsTabViewHandle>();
+	// Tab view refs for export data aggregation.
+	const overviewRef = useRef<OverviewTabViewHandle>(null);
+	const providerRef = useRef<ProviderUsageTabViewHandle>(null);
+	const modelRankingsRef = useRef<ModelRankingsTabViewHandle>(null);
+	const teamRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const customerRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const buRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const projectRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const userRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const virtualKeyRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
+	const appRankingsRef = useRef<DimensionRankingsTabViewHandle>(null);
 	const mcpRef = useRef<MCPTabViewHandle>(null);
 
-	const llmRefsByTab: Record<Exclude<DashboardTab, "mcp">, PanelRefs<ExportHandle>> = {
-		overview: overviewRefs,
-		"provider-usage": providerRefs,
-		rankings: modelRankingsRefs,
-		"team-rankings": teamRankingsRefs,
-		"customer-rankings": customerRankingsRefs,
-		"bu-rankings": buRankingsRefs,
-		"project-rankings": projectRankingsRefs,
-		"user-rankings": userRankingsRefs,
-		"virtual-key-rankings": virtualKeyRankingsRefs,
-		"app-rankings": appRankingsRefs,
+	const llmRefsByTab: Record<Exclude<DashboardTab, "mcp">, RefObject<ExportHandle | null>> = {
+		overview: overviewRef,
+		"provider-usage": providerRef,
+		rankings: modelRankingsRef,
+		"team-rankings": teamRankingsRef,
+		"customer-rankings": customerRankingsRef,
+		"bu-rankings": buRankingsRef,
+		"project-rankings": projectRankingsRef,
+		"user-rankings": userRankingsRef,
+		"virtual-key-rankings": virtualKeyRankingsRef,
+		"app-rankings": appRankingsRef,
 	};
 
-	/** Export data of one panel source, merged across every tab; MCP data comes along for the general set. */
-	const getDashboardData = useCallback((panelSource: PanelSource): DashboardData => {
+	/** Export data merged across every tab in the unified dashboard view. */
+	const getDashboardData = useCallback((): DashboardData => {
 		const merged: Partial<DashboardData> = {};
-		for (const refs of Object.values(llmRefsByTab)) {
-			Object.assign(merged, refs[panelSource].current?.getData());
+		for (const ref of Object.values(llmRefsByTab)) {
+			Object.assign(merged, ref.current?.getData());
 		}
-		if (panelSource === "general") Object.assign(merged, mcpRef.current?.getData());
+		Object.assign(merged, mcpRef.current?.getData());
 		return { ...EMPTY_DASHBOARD_DATA, ...merged };
 	}, []);
 
@@ -287,24 +286,13 @@ export default function DashboardPage() {
 	const isExportingTab = (tab: DashboardTab) => exportingAll || exportScope === tab;
 
 	const handlePreloadData = useCallback(async (scope: ExportTab) => {
-		// For an all-tabs export, force-mount every tab before loading: Radix
-		// unmounts inactive TabsContent, so an inactive tab view has no ref yet
-		// and would never load its export snapshot - the report would only cover
-		// the tab that happened to be open. A single-tab export deliberately
-		// skips this, so only the open tab's data reaches the export.
 		setExportScope(scope);
 		await nextFrames();
 
 		const tabs = scope === "all" ? DASHBOARD_EXPORT_TABS.map((t) => t.value) : [scope];
-		const loaders = tabs.flatMap((tab) =>
-			tab === "mcp"
-				? [mcpRef.current?.loadData()]
-				: PANEL_SOURCES.map((panelSource) => llmRefsByTab[tab][panelSource].current?.loadData()),
-		);
+		const loaders = tabs.map((tab) => (tab === "mcp" ? mcpRef.current?.loadData() : llmRefsByTab[tab].current?.loadData()));
 		await Promise.all(loaders);
 
-		// Let the loaded snapshots commit before the caller reads getData() or
-		// captures the DOM.
 		await nextFrames();
 	}, []);
 
@@ -499,7 +487,7 @@ export default function DashboardPage() {
 			className="no-padding-parent no-border-parent bg-background flex h-[calc(var(--app-content-viewport)_-_var(--app-bottom-padding))] w-full gap-3"
 		>
 			{/* Sidebar Filters */}
-			<LogsFilterSidebar filters={filters} onFiltersChange={setFilters} />
+			<LogsFilterSidebar filters={filters} onFiltersChange={setFilters} source={source} />
 
 			{/* Main Content */}
 			<ScrollArea className="bg-card flex min-w-0 flex-1 flex-col gap-4 rounded-md border" viewportClassName="no-table">
@@ -555,7 +543,6 @@ export default function DashboardPage() {
 								)}
 								<ExportPopover
 									getData={getDashboardData}
-									source={source}
 									activeTab={activeTab}
 									onPreloadData={handlePreloadData}
 									onPdfExport={handlePdfExport}
@@ -617,7 +604,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-overview">
 									{(panelSource) => (
 										<OverviewTabView
-											ref={overviewRefs[panelSource]}
+											ref={overviewRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "overview" || exportingAll}
@@ -653,7 +640,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-provider-usage">
 									{(panelSource) => (
 										<ProviderUsageTabView
-											ref={providerRefs[panelSource]}
+											ref={providerRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "provider-usage" || exportingAll}
@@ -687,7 +674,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-rankings">
 									{(panelSource) => (
 										<ModelRankingsTabView
-											ref={modelRankingsRefs[panelSource]}
+											ref={modelRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "rankings" || exportingAll}
@@ -725,7 +712,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-team-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={teamRankingsRefs[panelSource]}
+											ref={teamRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "team-rankings" || exportingAll}
@@ -746,7 +733,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-customer-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={customerRankingsRefs[panelSource]}
+											ref={customerRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "customer-rankings" || exportingAll}
@@ -767,7 +754,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-bu-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={buRankingsRefs[panelSource]}
+											ref={buRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "bu-rankings" || exportingAll}
@@ -788,7 +775,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-project-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={projectRankingsRefs[panelSource]}
+											ref={projectRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "project-rankings" || exportingAll}
@@ -809,7 +796,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-user-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={userRankingsRefs[panelSource]}
+											ref={userRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "user-rankings" || exportingAll}
@@ -830,7 +817,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-virtual-key-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={virtualKeyRankingsRefs[panelSource]}
+											ref={virtualKeyRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "virtual-key-rankings" || exportingAll}
@@ -850,7 +837,7 @@ export default function DashboardPage() {
 								<SourcePanels source={source} testIdPrefix="dashboard-app-rankings">
 									{(panelSource) => (
 										<DimensionRankingsTabView
-											ref={appRankingsRefs[panelSource]}
+											ref={appRankingsRef}
 											source={panelSource}
 											filters={filters}
 											active={activeTab === "app-rankings" || isExportingTab("app-rankings")}

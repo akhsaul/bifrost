@@ -16,16 +16,25 @@ import (
 func seedModelGroupByLogs(t *testing.T, db *gorm.DB) SearchFilters {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
+	hasStats := db.Migrator().HasTable(&LLMStatRecord{})
 	insert := func(id, provider, model, canonicalName string, latency float64, offset time.Duration) {
 		var canonical any
 		if canonicalName != "" {
 			canonical = canonicalName
 		}
+		ts := now.Add(offset)
 		err := db.Exec(`
 			INSERT INTO logs (id, timestamp, object_type, provider, model, status, canonical_model_name, latency, total_tokens, completion_tokens, cost, created_at)
 			VALUES (?, ?, 'chat_completion', ?, ?, 'success', ?, ?, 10, 5, 0.01, ?)
-		`, id, now.Add(offset), provider, model, canonical, latency, now.Add(offset)).Error
+		`, id, ts, provider, model, canonical, latency, ts).Error
 		require.NoError(t, err, "failed to insert log %q", id)
+		if hasStats {
+			err = db.Exec(`
+				INSERT INTO llm_stat_records (source, id, timestamp, object_type, provider, model, status, canonical_model_name, latency, total_tokens, completion_tokens, cost, created_at)
+				VALUES ('general', ?, ?, 'chat_completion', ?, ?, 'success', ?, ?, 10, 5, 0.01, ?)
+			`, id, ts, provider, model, canonical, latency, ts).Error
+			require.NoError(t, err, "failed to insert stat record %q", id)
+		}
 	}
 	insert("gb-1", "openai", "gpt-6-luna", "", 100, -10*time.Second)
 	insert("gb-2", "openai", "gpt-6-luna", "", 100, -20*time.Second)

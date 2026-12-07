@@ -47,10 +47,9 @@ func (s *RDBLogStore) commaListDimensionTotals(ctx context.Context, filters Sear
 		TotalTokens   sql.NullInt64   `gorm:"column:total_tokens"`
 		TotalCost     sql.NullFloat64 `gorm:"column:total_cost"`
 	}
-	query := s.ScopedDB(ctx).Model(&Log{})
-	query = s.applyFilters(query, filters)
+	query, statuses := s.analyticsQuery(ctx, filters)
 	// column is one of the constants above, never caller input.
-	query = query.Where("status IN ?", terminalLogStatuses).
+	query = query.Where("status IN ?", statuses).
 		Where(fmt.Sprintf("%s IS NOT NULL AND %s != ''", column, column))
 	if err := query.
 		Select(fmt.Sprintf("%s as joined, COUNT(*) as total_requests, SUM(total_tokens) as total_tokens, COALESCE(SUM(cost), 0) as total_cost", column)).
@@ -99,7 +98,8 @@ func (s *RDBLogStore) GetCommaListDimensionRankings(ctx context.Context, filters
 	}
 
 	result := &DimensionRankingResult{Rankings: []DimensionRankingWithTrend{}, Dimension: dimension}
-	actualQuery := s.applyFilters(s.ScopedDB(ctx).Model(&Log{}), filters).Where("status IN ?", terminalLogStatuses)
+	actualQuery, statuses := s.analyticsQuery(ctx, filters)
+	actualQuery = actualQuery.Where("status IN ?", statuses)
 	if err := actualQuery.Count(&result.TotalActualRequests).Error; err != nil {
 		return nil, fmt.Errorf("failed to get dimension ranking totals for %s: %w", dimension, err)
 	}

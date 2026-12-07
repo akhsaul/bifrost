@@ -1249,6 +1249,15 @@ func (p *LoggerPlugin) GetDimensionRankings(ctx context.Context, filters logstor
 	return p.store.GetDimensionRankings(ctx, filters, dimension)
 }
 
+// GetAvailableProviders returns unique provider names from recent logs/stats.
+func (p *LoggerPlugin) GetAvailableProviders(ctx context.Context, limit int, query string) ([]string, error) {
+	providers, err := p.store.GetDistinctProviders(ctx, limit, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get available providers: %w", err)
+	}
+	return providers, nil
+}
+
 // GetAvailableModels returns all unique models from logs.
 // Uses DISTINCT to avoid loading all rows (28K+) when only unique values are needed.
 func (p *LoggerPlugin) GetAvailableModels(ctx context.Context, limit int, query string) ([]string, error) {

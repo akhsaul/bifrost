@@ -17,6 +17,9 @@ const (
 	a2aObjectSchemaVersion      = 1
 	maxRelayBodyPreviewRunes    = 2048
 	relayObjectSchemaVersion    = 1
+	maxProxyBodyPreviewRunes    = 2048
+	// ProxyLogObjectType is the request type name used to exclude proxy rows from offload.
+	ProxyLogObjectType = "proxy"
 )
 
 // payloadFields lists the DB column names of large TEXT fields that are
@@ -1379,4 +1382,292 @@ func truncateRunes(s string, maxRunes int) string {
 		maxRunes--
 	}
 	return s
+}
+
+// proxyPayloadFields lists the ProxyLog DB columns offloaded to object storage.
+var proxyPayloadFields = []string{
+	"request_headers",
+	"outgoing_headers",
+	"request_body",
+	"response_body",
+	"raw_request",
+	"raw_response",
+	"input_history",
+	"responses_input_history",
+	"output_message",
+	"responses_output",
+	"params",
+	"tools",
+	"tool_calls",
+	"token_usage",
+	"cache_debug",
+	"guardrail_debug",
+	"routing_metadata",
+	"error_details",
+	"plugin_logs",
+}
+
+var proxyPayloadFieldSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(proxyPayloadFields))
+	for _, f := range proxyPayloadFields {
+		m[f] = struct{}{}
+	}
+	return m
+}()
+
+// ProxyLogObjectKey constructs the S3 object key for a JSON ProxyLog entry.
+func ProxyLogObjectKey(prefix string, timestamp time.Time, id string) string {
+	return objectKey(prefix, "proxy-logs", timestamp, id, jsonObjectExt)
+}
+
+// BuildProxyLogTags builds object-storage index tags for a ProxyLog entry.
+func BuildProxyLogTags(l *ProxyLog) map[string]string {
+	tags := make(map[string]string, 9)
+	if l.ProxyScope != "" {
+		tags["proxy_scope"] = truncateTag(l.ProxyScope, 256)
+	}
+	if l.EntryChannel != "" {
+		tags["entry_channel"] = truncateTag(l.EntryChannel, 256)
+	}
+	if l.Disposition != "" {
+		tags["disposition"] = truncateTag(l.Disposition, 256)
+	}
+	if l.Provider != "" {
+		tags["provider"] = truncateTag(l.Provider, 256)
+	}
+	if l.Model != "" {
+		tags["model"] = truncateTag(l.Model, 256)
+	}
+	if l.Status != "" {
+		tags["status"] = truncateTag(l.Status, 256)
+	}
+	if l.VirtualKeyID != nil && *l.VirtualKeyID != "" {
+		tags["virtual_key_id"] = truncateTag(*l.VirtualKeyID, 256)
+	}
+	tags["has_error"] = "false"
+	if l.Status == "error" || l.Status == "blocked" {
+		tags["has_error"] = "true"
+	}
+	tags["date"] = l.Timestamp.UTC().Format("2006-01-02")
+	return tags
+}
+
+// ExtractProxyPayloadFiltered serializes non-empty ProxyLog payload columns,
+// omitting columns listed in excluded (unless content is hidden).
+func ExtractProxyPayloadFiltered(l *ProxyLog, excluded map[string]struct{}) map[string]string {
+	if l == nil {
+		return nil
+	}
+	raw := make(map[string]string, len(proxyPayloadFields))
+	put := func(field, val string) {
+		if val == "" {
+			return
+		}
+		if !l.ContentHidden && len(excluded) > 0 {
+			if _, skip := excluded[field]; skip {
+				return
+			}
+		}
+		raw[field] = val
+	}
+	put("request_headers", ptrStringVal(l.RequestHeaders))
+	put("outgoing_headers", ptrStringVal(l.OutgoingHeaders))
+	put("request_body", ptrStringVal(l.RequestBody))
+	put("response_body", ptrStringVal(l.ResponseBody))
+	put("raw_request", l.RawRequest)
+	put("raw_response", l.RawResponse)
+	put("input_history", l.InputHistory)
+	put("responses_input_history", l.ResponsesInputHistory)
+	put("output_message", l.OutputMessage)
+	put("responses_output", l.ResponsesOutput)
+	put("params", l.Params)
+	put("tools", l.Tools)
+	put("tool_calls", l.ToolCalls)
+	put("token_usage", l.TokenUsage)
+	put("cache_debug", l.CacheDebug)
+	put("guardrail_debug", l.GuardrailDebug)
+	put("routing_metadata", l.RoutingMetadata)
+	put("error_details", l.ErrorDetails)
+	put("plugin_logs", l.PluginLogs)
+	return raw
+}
+
+func isProxyPayloadEmpty(payload map[string]string) bool {
+	for _, f := range proxyPayloadFields {
+		if payload[f] != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func clearProxyPayloadField(l *ProxyLog, field string) {
+	switch field {
+	case "request_headers":
+		l.RequestHeaders = nil
+		l.RequestHeadersParsed = nil
+	case "outgoing_headers":
+		l.OutgoingHeaders = nil
+		l.OutgoingHeadersParsed = nil
+	case "request_body":
+		l.RequestBody = nil
+	case "response_body":
+		l.ResponseBody = nil
+	case "raw_request":
+		l.RawRequest = ""
+	case "raw_response":
+		l.RawResponse = ""
+	case "input_history":
+		l.InputHistory = ""
+		l.InputHistoryParsed = nil
+	case "responses_input_history":
+		l.ResponsesInputHistory = ""
+		l.ResponsesInputHistoryParsed = nil
+	case "output_message":
+		l.OutputMessage = ""
+		l.OutputMessageParsed = nil
+	case "responses_output":
+		l.ResponsesOutput = ""
+		l.ResponsesOutputParsed = nil
+	case "params":
+		l.Params = ""
+		l.ParamsParsed = nil
+	case "tools":
+		l.Tools = ""
+		l.ToolsParsed = nil
+	case "tool_calls":
+		l.ToolCalls = ""
+		l.ToolCallsParsed = nil
+	case "token_usage":
+		l.TokenUsage = ""
+		l.TokenUsageParsed = nil
+	case "cache_debug":
+		l.CacheDebug = ""
+		l.CacheDebugParsed = nil
+	case "guardrail_debug":
+		l.GuardrailDebug = ""
+		l.GuardrailDebugParsed = nil
+	case "routing_metadata":
+		l.RoutingMetadata = ""
+		l.RoutingMetadataParsed = nil
+	case "error_details":
+		l.ErrorDetails = ""
+		l.ErrorDetailsParsed = nil
+	case "plugin_logs":
+		l.PluginLogs = ""
+	}
+}
+
+// PrepareProxyDBEntryWithPolicy strips offloaded payload fields from dbEntry,
+// retains 2048-rune previews on request_body/response_body (or clears all when
+// ContentHidden is set), and keeps pricing metadata (token_usage, cache_debug)
+// DB-resident.
+func PrepareProxyDBEntryWithPolicy(dbEntry *ProxyLog, excluded map[string]struct{}) {
+	tokenUsage := dbEntry.TokenUsage
+	cacheDebug := dbEntry.CacheDebug
+	tokenUsageParsed := dbEntry.TokenUsageParsed
+	cacheDebugParsed := dbEntry.CacheDebugParsed
+	restorePricing := func() {
+		dbEntry.TokenUsage = tokenUsage
+		dbEntry.CacheDebug = cacheDebug
+		dbEntry.TokenUsageParsed = tokenUsageParsed
+		dbEntry.CacheDebugParsed = cacheDebugParsed
+	}
+
+	if dbEntry.ContentHidden {
+		for _, f := range proxyPayloadFields {
+			clearProxyPayloadField(dbEntry, f)
+		}
+		restorePricing()
+		dbEntry.ContentSummary = ""
+		return
+	}
+
+	dbEntry.ContentSummary = truncateTag(dbEntry.ContentSummary, MaxContentSummaryBytes)
+	reqBody := dbEntry.RequestBody
+	respBody := dbEntry.ResponseBody
+	for _, f := range proxyPayloadFields {
+		if _, skip := excluded[f]; skip {
+			continue
+		}
+		clearProxyPayloadField(dbEntry, f)
+	}
+	if _, skip := excluded["request_body"]; skip {
+		dbEntry.RequestBody = reqBody
+	} else {
+		dbEntry.RequestBody = truncateStringPointer(reqBody, maxProxyBodyPreviewRunes)
+	}
+	if _, skip := excluded["response_body"]; skip {
+		dbEntry.ResponseBody = respBody
+	} else {
+		dbEntry.ResponseBody = truncateStringPointer(respBody, maxProxyBodyPreviewRunes)
+	}
+	restorePricing()
+}
+
+// MergeProxyPayloadFromJSON restores offloaded JSON payload fields back into l
+// and refreshes its Parsed virtual fields.
+func MergeProxyPayloadFromJSON(l *ProxyLog, data []byte) error {
+	var m map[string]string
+	if err := sonic.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("logstore: unmarshal proxy log payload: %w", err)
+	}
+	if v, ok := m["request_headers"]; ok && v != "" {
+		l.RequestHeaders = &v
+	}
+	if v, ok := m["outgoing_headers"]; ok && v != "" {
+		l.OutgoingHeaders = &v
+	}
+	if v, ok := m["request_body"]; ok && v != "" {
+		l.RequestBody = &v
+	}
+	if v, ok := m["response_body"]; ok && v != "" {
+		l.ResponseBody = &v
+	}
+	if v, ok := m["raw_request"]; ok && v != "" {
+		l.RawRequest = v
+	}
+	if v, ok := m["raw_response"]; ok && v != "" {
+		l.RawResponse = v
+	}
+	if v, ok := m["input_history"]; ok && v != "" {
+		l.InputHistory = v
+	}
+	if v, ok := m["responses_input_history"]; ok && v != "" {
+		l.ResponsesInputHistory = v
+	}
+	if v, ok := m["output_message"]; ok && v != "" {
+		l.OutputMessage = v
+	}
+	if v, ok := m["responses_output"]; ok && v != "" {
+		l.ResponsesOutput = v
+	}
+	if v, ok := m["params"]; ok && v != "" {
+		l.Params = v
+	}
+	if v, ok := m["tools"]; ok && v != "" {
+		l.Tools = v
+	}
+	if v, ok := m["tool_calls"]; ok && v != "" {
+		l.ToolCalls = v
+	}
+	if v, ok := m["token_usage"]; ok && v != "" {
+		l.TokenUsage = v
+	}
+	if v, ok := m["cache_debug"]; ok && v != "" {
+		l.CacheDebug = v
+	}
+	if v, ok := m["guardrail_debug"]; ok && v != "" {
+		l.GuardrailDebug = v
+	}
+	if v, ok := m["routing_metadata"]; ok && v != "" {
+		l.RoutingMetadata = v
+	}
+	if v, ok := m["error_details"]; ok && v != "" {
+		l.ErrorDetails = v
+	}
+	if v, ok := m["plugin_logs"]; ok && v != "" {
+		l.PluginLogs = v
+	}
+	return l.DeserializeFields()
 }

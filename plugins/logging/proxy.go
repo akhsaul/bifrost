@@ -438,9 +438,10 @@ func (p *LoggerPlugin) RunProxyCostRecalcJob(ctx context.Context, metaJSON strin
 				meta.Skipped++
 			} else {
 				updates := map[string]any{
-					"cost":        breakdown.TotalCost,
-					"input_cost":  breakdown.InputCost,
-					"output_cost": breakdown.OutputCost,
+					"cost":            breakdown.TotalCost,
+					"input_cost":      breakdown.InputCost,
+					"output_cost":     breakdown.OutputCost,
+					"additional_cost": breakdown.AdditionalCost,
 				}
 				if updErr := p.store.UpdateProxyLog(ctx, row.ID, updates); updErr != nil {
 					meta.Skipped++

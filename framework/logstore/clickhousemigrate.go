@@ -733,6 +733,7 @@ var clickhouseMigrationSteps = []clickhouseMigrationStep{
 	migrationClickHouseRelayLogsTable,
 	migrationClickHouseComplexitySuggestionTables,
 	migrationClickHouseProxyLogsTable,
+	migrationClickHouseLLMStatRecordsTable,
 }
 
 // triggerClickHouseMigrations runs all registered ClickHouse table migrations
@@ -826,4 +827,50 @@ func migrationClickHouseProxyLogsTable(ctx context.Context, db *gorm.DB, cluster
 		}
 	}
 	return nil
+}
+
+// migrationClickHouseLLMStatRecordsTable creates the permanent statistical metadata
+// table llm_stat_records (ReplacingMergeTree(ver), partitioned by month, NO TTL)
+// and llm_stats_backfill_state (NO TTL) in ClickHouse.
+func migrationClickHouseLLMStatRecordsTable(ctx context.Context, db *gorm.DB, cluster string, _ int, logger schemas.Logger) error {
+	logger.Info("[logstore] clickhouse: creating tables llm_stat_records, llm_stats_backfill_state")
+	statOpts := chTableOpts{
+		table:       "llm_stat_records",
+		partitionBy: "toYYYYMM(timestamp)",
+		orderBy:     "(source, timestamp, id)",
+		skipIndexes: []string{
+			"INDEX idx_llm_stat_id id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_provider provider TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_model model TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_status status TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_vk virtual_key_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_user user_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_team team_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_customer customer_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_bu business_unit_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_project project_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_selected_key selected_key_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_routing_rule routing_rule_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_parent parent_request_id TYPE bloom_filter GRANULARITY 1",
+			"INDEX idx_llm_stat_session session_id TYPE bloom_filter GRANULARITY 1",
+		},
+	}
+	if err := clickhouseCreateTable(ctx, db, &LLMStatRecord{}, statOpts, cluster); err != nil {
+		return fmt.Errorf("clickhouse: create llm_stat_records table: %w", err)
+	}
+	if err := clickhouseReconcileColumns(ctx, db, &LLMStatRecord{}, "llm_stat_records", cluster, logger); err != nil {
+		return err
+	}
+	if err := clickhouseReconcileSkipIndexes(ctx, db, "llm_stat_records", cluster, statOpts.skipIndexes, logger); err != nil {
+		return err
+	}
+
+	backfillOpts := chTableOpts{
+		table:   "llm_stats_backfill_state",
+		orderBy: "source",
+	}
+	if err := clickhouseCreateTable(ctx, db, &LLMStatsBackfillState{}, backfillOpts, cluster); err != nil {
+		return fmt.Errorf("clickhouse: create llm_stats_backfill_state table: %w", err)
+	}
+	return clickhouseReconcileColumns(ctx, db, &LLMStatsBackfillState{}, "llm_stats_backfill_state", cluster, logger)
 }
