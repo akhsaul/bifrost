@@ -658,15 +658,100 @@ func TestLogsCleaner_DualProxyRetentionPoliciesAndCannotDisable(t *testing.T) {
 
 	cleaner.cleanupOldLogs(context.Background())
 
-	// Standard log untouched when DisableLogsRetention=true & RetentionDays=0.
+	// Standard log untouched when DisableLogsRetention=true & RetentionDays=0,
+	// and standard pass must not touch proxy_logs either.
 	_, err = store.FindByID(context.Background(), "llm-kept-when-disabled")
 	require.NoError(t, err)
+	_, err = store.FindProxyLog(context.Background(), "p-stream-5d")
+	require.NoError(t, err)
 
-	// streamGenerate at 5d (>2d) deleted; streamGenerate at 1d (<2d) kept; non-streamGenerate at 5d (<10d) kept.
+	cleaner.cleanupOldProxyLogs(context.Background())
+
+	// Standard log still untouched; streamGenerate at 5d (>2d) deleted; streamGenerate at 1d (<2d) kept; non-streamGenerate at 5d (<10d) kept.
+	_, err = store.FindByID(context.Background(), "llm-kept-when-disabled")
+	require.NoError(t, err)
 	_, err = store.FindProxyLog(context.Background(), "p-stream-5d")
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = store.FindProxyLog(context.Background(), "p-nonstream-5d")
 	require.NoError(t, err)
 	_, err = store.FindProxyLog(context.Background(), "p-stream-1d")
 	require.NoError(t, err)
+}
+
+type blockingLogsWithProxyRetention struct {
+	logsStarted      chan struct{}
+	releaseLogs      chan struct{}
+	proxyNonStream   retentionTable
+	proxyStreamGen   retentionTable
+	proxyCleanedDone chan struct{}
+}
+
+func (m *blockingLogsWithProxyRetention) DeleteLogsBatch(ctx context.Context, _ time.Time, _ int) (int64, error) {
+	select {
+	case <-m.logsStarted:
+	default:
+		close(m.logsStarted)
+	}
+	select {
+	case <-m.releaseLogs:
+	case <-ctx.Done():
+	}
+	return 0, nil
+}
+
+func (m *blockingLogsWithProxyRetention) DeleteProxyLogsBatch(ctx context.Context, cutoff time.Time, size int) (int64, error) {
+	return m.proxyNonStream.deleteBatch(ctx, cutoff, size)
+}
+
+func (m *blockingLogsWithProxyRetention) DeleteProxyLogsNonStreamGenerateBatch(ctx context.Context, cutoff time.Time, size int) (int64, error) {
+	return m.proxyNonStream.deleteBatch(ctx, cutoff, size)
+}
+
+func (m *blockingLogsWithProxyRetention) DeleteProxyLogsStreamGenerateBatch(ctx context.Context, cutoff time.Time, size int) (int64, error) {
+	n, err := m.proxyStreamGen.deleteBatch(ctx, cutoff, size)
+	if n == 0 && err == nil {
+		select {
+		case <-m.proxyCleanedDone:
+		default:
+			close(m.proxyCleanedDone)
+		}
+	}
+	return n, err
+}
+
+func TestLogsCleaner_ProxyCleanupRunsIndependentlyOfBlockedStandardLogs(t *testing.T) {
+	m := &blockingLogsWithProxyRetention{
+		logsStarted:      make(chan struct{}),
+		releaseLogs:      make(chan struct{}),
+		proxyCleanedDone: make(chan struct{}),
+	}
+	m.proxyNonStream.expired = 5
+	m.proxyStreamGen.expired = 3
+
+	cleaner := NewLogsCleaner(m, CleanerConfig{
+		RetentionDays:                    30,
+		ProxyLogRetentionDays:            14,
+		ProxyStreamGenerateRetentionDays: 7,
+	}, testLogger{})
+	cleaner.StartCleanupRoutine()
+	defer func() {
+		close(m.releaseLogs)
+		cleaner.StopCleanupRoutine()
+	}()
+
+	select {
+	case <-m.logsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("standard logs cleanup did not start")
+	}
+
+	// Proxy cleanup must finish even while standard logs DeleteLogsBatch is completely blocked.
+	select {
+	case <-m.proxyCleanedDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy log cleanup was blocked by standard logs cleanup")
+	}
+
+	assert.Zero(t, m.proxyNonStream.expired)
+	assert.Zero(t, m.proxyStreamGen.expired)
 }
