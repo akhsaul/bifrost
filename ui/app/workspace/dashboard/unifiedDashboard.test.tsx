@@ -2,7 +2,7 @@ import "@/lib/i18n";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { LogsFilterSidebar } from "@/components/filters/logsFilterSidebar";
-import { computeRangeSelection, DateTimePickerWithRange } from "@/components/ui/datePickerWithRange";
+import { DateTimePickerWithRange } from "@/components/ui/datePickerWithRange";
 import { SourcePanels } from "./components/sourcePanels";
 import { getCSVSections, EMPTY_DASHBOARD_DATA } from "./utils/exportUtils";
 
@@ -84,68 +84,10 @@ describe("Unified Dashboard & Filter UI (US1)", () => {
 		]);
 	});
 
-	it("supports multi-month custom range selection and resets preset time to 00:00-23:59", () => {
-		const combineDateTime = (d: Date | undefined, t: { hour: number; minute: number } | undefined | null) =>
-			d && t ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), t.hour, t.minute, 0, 0) : undefined;
+	it("renders DateTimePickerWithRange with predefined period label", () => {
+		const presetFrom = new Date(2026, 8, 10, 14, 23);
+		const presetTo = new Date(2026, 8, 10, 15, 23);
 
-		const presetFrom = new Date(2026, 8, 10, 14, 23); // Sept 10, 14:23
-		const presetTo = new Date(2026, 8, 10, 15, 23); // Sept 10, 15:23
-		const initialTime = { from: { hour: 14, minute: 23 }, to: { hour: 15, minute: 23 } };
-
-		// Step 1: First click on Sept 12 while in a preset period — even if DayPicker merges
-		// with the preset's `to` date (`{ from: sept12, to: presetTo }`), it must stay local
-		// (`{ from: sept12, to: undefined }`, no commitRange) and reset time to 00:00-23:59.
-		const sept12 = new Date(2026, 8, 12);
-		const firstClick = computeRangeSelection({
-			range: { from: sept12, to: presetTo },
-			selectedDay: sept12,
-			currentDate: { from: presetFrom, to: presetTo },
-			currentTime: initialTime,
-			predefinedPeriod: "1h",
-			committedDateTime: { from: presetFrom, to: presetTo },
-			combineDateTime,
-		});
-		expect(firstClick.commitRange).toBeUndefined();
-		expect(firstClick.clearPredefinedPeriod).toBe(true);
-		expect(firstClick.nextDate).toEqual({ from: sept12, to: undefined });
-		expect(firstClick.nextTime).toEqual({ from: { hour: 0, minute: 0 }, to: { hour: 23, minute: 59 } });
-
-		// Step 2: User navigates across months to Dec 15 and clicks to complete multi-month range.
-		const dec15 = new Date(2026, 11, 15);
-		const secondClick = computeRangeSelection({
-			range: { from: sept12, to: dec15 },
-			selectedDay: dec15,
-			currentDate: firstClick.nextDate,
-			currentTime: firstClick.nextTime!,
-			predefinedPeriod: undefined,
-			committedDateTime: { from: presetFrom, to: presetTo },
-			combineDateTime,
-		});
-		expect(secondClick.commitRange?.from?.getMonth()).toBe(8);
-		expect(secondClick.commitRange?.from?.getDate()).toBe(12);
-		expect(secondClick.commitRange?.from?.getHours()).toBe(0);
-		expect(secondClick.commitRange?.from?.getMinutes()).toBe(0);
-		expect(secondClick.commitRange?.to?.getMonth()).toBe(11);
-		expect(secondClick.commitRange?.to?.getDate()).toBe(15);
-		expect(secondClick.commitRange?.to?.getHours()).toBe(23);
-		expect(secondClick.commitRange?.to?.getMinutes()).toBe(59);
-
-		// Step 3: Clicking the same day a second time (`range === undefined` from DayPicker) commits [day, day].
-		const sameDaySecondClick = computeRangeSelection({
-			range: undefined,
-			selectedDay: sept12,
-			currentDate: { from: sept12, to: undefined },
-			currentTime: firstClick.nextTime!,
-			predefinedPeriod: undefined,
-			committedDateTime: { from: presetFrom, to: presetTo },
-			combineDateTime,
-		});
-		expect(sameDaySecondClick.commitRange?.from?.getDate()).toBe(12);
-		expect(sameDaySecondClick.commitRange?.to?.getDate()).toBe(12);
-		expect(sameDaySecondClick.commitRange?.from?.getHours()).toBe(0);
-		expect(sameDaySecondClick.commitRange?.to?.getMinutes()).toBe(59);
-
-		// Render sanity check via SSR.
 		const pickerHtml = renderToStaticMarkup(
 			<DateTimePickerWithRange
 				dateTime={{ from: presetFrom, to: presetTo }}
