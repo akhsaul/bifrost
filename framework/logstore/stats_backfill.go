@@ -197,6 +197,9 @@ func (s *RDBLogStore) backfillSource(ctx context.Context, source string, insertF
 		if state.Completed {
 			return nil
 		}
+		if dialect == "sqlite" {
+			sqliteYieldBetweenBatches(ctx)
+		}
 	}
 }
 

@@ -626,3 +626,55 @@ func BenchmarkAsyncCompletionUsage(b *testing.B) {
 		})
 	}
 }
+
+type blockingAsyncCleanupStore struct {
+	LogStore
+	expiredTimedOut  atomic.Bool
+	staleCalled      atomic.Bool
+	staleCtxErr      atomic.Value
+	deliveriesCalled atomic.Bool
+	deliveriesCtxErr atomic.Value
+}
+
+func (s *blockingAsyncCleanupStore) DeleteExpiredAsyncJobs(ctx context.Context) (int64, error) {
+	<-ctx.Done()
+	s.expiredTimedOut.Store(true)
+	return 0, ctx.Err()
+}
+
+func (s *blockingAsyncCleanupStore) DeleteStaleAsyncJobs(ctx context.Context, _ time.Time) (int64, error) {
+	s.staleCalled.Store(true)
+	if err := ctx.Err(); err != nil {
+		s.staleCtxErr.Store(err)
+		return 0, err
+	}
+	return 2, nil
+}
+
+func (s *blockingAsyncCleanupStore) DeleteExpiredWebhookDeliveries(ctx context.Context) (int64, error) {
+	s.deliveriesCalled.Store(true)
+	if err := ctx.Err(); err != nil {
+		s.deliveriesCtxErr.Store(err)
+		return 0, err
+	}
+	return 3, nil
+}
+
+// TestAsyncJobCleaner_IsolatesStepTimeouts verifies that a stalled first step
+// in cleanupExpiredJobs does not consume the whole pass deadline and starve
+// DeleteStaleAsyncJobs and DeleteExpiredWebhookDeliveries.
+func TestAsyncJobCleaner_IsolatesStepTimeouts(t *testing.T) {
+	store := &blockingAsyncCleanupStore{}
+	cleaner := NewAsyncJobCleaner(store, asyncTestLogger{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	cleaner.cleanupExpiredJobs(ctx)
+
+	assert.True(t, store.expiredTimedOut.Load(), "first step must time out within its sub-budget")
+	assert.True(t, store.staleCalled.Load(), "second step must still run")
+	assert.Nil(t, store.staleCtxErr.Load(), "second step must receive an active context")
+	assert.True(t, store.deliveriesCalled.Load(), "third step must still run")
+	assert.Nil(t, store.deliveriesCtxErr.Load(), "third step must receive an active context")
+}

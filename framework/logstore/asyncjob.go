@@ -386,31 +386,52 @@ func (c *AsyncJobCleaner) StopCleanupRoutine() {
 	c.stopCleanup = nil
 }
 
-// cleanupExpiredJobs deletes expired async jobs and stale processing jobs.
+// cleanupExpiredJobs deletes expired async jobs, stale processing jobs, and
+// expired webhook deliveries. Each step gets an equal share of the remaining
+// deadline budget so a stall in one step cannot exhaust the whole pass and
+// cascade context deadline exceeded errors to the remaining steps.
 func (c *AsyncJobCleaner) cleanupExpiredJobs(ctx context.Context) {
-	deleted, err := c.store.DeleteExpiredAsyncJobs(ctx)
-	if err != nil {
-		c.logger.Warn("failed to delete expired async jobs: %v", err)
-	} else if deleted > 0 {
-		c.logger.Debug("async job cleanup completed: deleted %d expired jobs", deleted)
+	steps := []func(context.Context){
+		func(stepCtx context.Context) {
+			deleted, err := c.store.DeleteExpiredAsyncJobs(stepCtx)
+			if err != nil {
+				c.logger.Warn("failed to delete expired async jobs: %v", err)
+			} else if deleted > 0 {
+				c.logger.Debug("async job cleanup completed: deleted %d expired jobs", deleted)
+			}
+		},
+		func(stepCtx context.Context) {
+			// Clean up jobs stuck in "processing" for more than 24 hours.
+			// This handles edge cases like marshal failures or server crashes.
+			staleSince := time.Now().UTC().Add(-asyncJobStaleProcessingHours * time.Hour)
+			staleDeleted, err := c.store.DeleteStaleAsyncJobs(stepCtx, staleSince)
+			if err != nil {
+				c.logger.Warn("failed to delete stale processing async jobs: %v", err)
+			} else if staleDeleted > 0 {
+				c.logger.Warn("async job cleanup: deleted %d stale processing jobs (stuck > %dh)", staleDeleted, asyncJobStaleProcessingHours)
+			}
+		},
+		func(stepCtx context.Context) {
+			// Reap webhook delivery history whose retention window has passed.
+			deliveriesDeleted, err := c.store.DeleteExpiredWebhookDeliveries(stepCtx)
+			if err != nil {
+				c.logger.Warn("failed to delete expired webhook deliveries: %v", err)
+			} else if deliveriesDeleted > 0 {
+				c.logger.Debug("webhook delivery cleanup completed: deleted %d expired records", deliveriesDeleted)
+			}
+		},
 	}
 
-	// Clean up jobs stuck in "processing" for more than 24 hours
-	// This handles edge cases like marshal failures or server crashes
-	staleSince := time.Now().UTC().Add(-asyncJobStaleProcessingHours * time.Hour)
-	staleDeleted, err := c.store.DeleteStaleAsyncJobs(ctx, staleSince)
-	if err != nil {
-		c.logger.Warn("failed to delete stale processing async jobs: %v", err)
-	} else if staleDeleted > 0 {
-		c.logger.Warn("async job cleanup: deleted %d stale processing jobs (stuck > %dh)", staleDeleted, asyncJobStaleProcessingHours)
-	}
-
-	// Reap webhook delivery history whose retention window has passed.
-	deliveriesDeleted, err := c.store.DeleteExpiredWebhookDeliveries(ctx)
-	if err != nil {
-		c.logger.Warn("failed to delete expired webhook deliveries: %v", err)
-	} else if deliveriesDeleted > 0 {
-		c.logger.Debug("webhook delivery cleanup completed: deleted %d expired records", deliveriesDeleted)
+	for index, step := range steps {
+		if ctx.Err() != nil {
+			return
+		}
+		stepCtx, cancelStep := ctx, context.CancelFunc(func() {})
+		if deadline, ok := ctx.Deadline(); ok && index < len(steps)-1 {
+			stepCtx, cancelStep = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(steps)-index))
+		}
+		step(stepCtx)
+		cancelStep()
 	}
 }
 

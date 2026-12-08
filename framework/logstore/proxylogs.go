@@ -1409,6 +1409,10 @@ func (s *RDBLogStore) deleteProxyLogsByPredicateBatch(ctx context.Context, where
 	if batchSize <= 0 {
 		batchSize = 1000
 	}
+	isSQLite := s.db.Dialector.Name() == "sqlite"
+	if isSQLite && batchSize > sqliteRetentionBatchSize {
+		batchSize = sqliteRetentionBatchSize
+	}
 	var ids []string
 	if err := s.db.WithContext(ctx).Model(&ProxyLog{}).Where(where, args...).Limit(batchSize).Pluck("id", &ids).Error; err != nil {
 		return 0, err
@@ -1417,7 +1421,13 @@ func (s *RDBLogStore) deleteProxyLogsByPredicateBatch(ctx context.Context, where
 		return 0, nil
 	}
 	res := s.db.WithContext(ctx).Where("id IN ?", ids).Delete(&ProxyLog{})
-	return res.RowsAffected, res.Error
+	if res.Error != nil {
+		return res.RowsAffected, res.Error
+	}
+	if isSQLite && res.RowsAffected >= int64(batchSize) {
+		sqliteYieldBetweenBatches(ctx)
+	}
+	return res.RowsAffected, nil
 }
 
 // DeleteProxyLogsBatch deletes up to batchSize proxy_logs rows older than cutoff.

@@ -5399,6 +5399,32 @@ func (s *RDBLogStore) deleteExpiredBatch(ctx context.Context, table, column stri
 	return s.deleteExpiredBatchByKey(ctx, table, "id", column, cutoff, batchSize)
 }
 
+const (
+	// sqliteRetentionBatchSize caps SQLite retention delete batches so each
+	// transaction releases the single SQLite writer lock quickly (heavy logs rows
+	// with multiple indexes otherwise hold the lock for 500ms+ and trigger WAL
+	// autocheckpoints) and stays well under SQLITE_MAX_VARIABLE_NUMBER.
+	sqliteRetentionBatchSize = 200
+	// sqliteBatchYieldInterval must exceed SQLite's sqlite3DefaultBusyCallback
+	// maximum backoff sleep (100ms). A shorter yield lets the next cleanup batch
+	// re-acquire the write lock while other writers (ProxyLogWriter, AsyncJobCleaner,
+	// request logger) are still sleeping in busy_timeout, starving them until their
+	// context deadlines expire.
+	sqliteBatchYieldInterval = 150 * time.Millisecond
+)
+
+// sqliteYieldBetweenBatches pauses briefly between SQLite background write
+// batches so concurrent writers (request logging, async job cleanup, stale
+// processing flush) can acquire the single writer lock without starving.
+func sqliteYieldBetweenBatches(ctx context.Context) {
+	timer := time.NewTimer(sqliteBatchYieldInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 // deleteExpiredBatchByKey is deleteExpiredBatch for a table whose primary key
 // is not named id. key, like table and column, is an internal constant.
 func (s *RDBLogStore) deleteExpiredBatchByKey(ctx context.Context, table, key, column string, cutoff time.Time, batchSize int) (int64, error) {
@@ -5406,17 +5432,25 @@ func (s *RDBLogStore) deleteExpiredBatchByKey(ctx context.Context, table, key, c
 		return 0, nil
 	}
 	var stmt string
+	isSQLite := false
 	switch s.db.Dialector.Name() {
 	case "mysql":
 		stmt = fmt.Sprintf("DELETE FROM %s WHERE %s < ? ORDER BY %s LIMIT ?", table, column, column)
 	case "postgres":
 		return s.deleteExpiredBatchPostgres(ctx, table, key, column, cutoff, batchSize)
 	default:
+		isSQLite = s.db.Dialector.Name() == "sqlite"
+		if isSQLite && batchSize > sqliteRetentionBatchSize {
+			batchSize = sqliteRetentionBatchSize
+		}
 		stmt = fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s < ? ORDER BY %s LIMIT ?)", table, key, key, table, column, column)
 	}
 	result := s.db.WithContext(ctx).Exec(stmt, cutoff, batchSize)
 	if result.Error != nil {
 		return 0, result.Error
+	}
+	if isSQLite && result.RowsAffected >= int64(batchSize) {
+		sqliteYieldBetweenBatches(ctx)
 	}
 	return result.RowsAffected, nil
 }
@@ -7022,8 +7056,12 @@ func (s *RDBLogStore) UpdateAsyncJob(ctx context.Context, id string, updates map
 func (s *RDBLogStore) DeleteExpiredAsyncJobs(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
 	const batchLimit = 100
+	isSQLite := s.db.Dialector.Name() == "sqlite"
 	var totalDeleted int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
 		result := s.db.WithContext(ctx).
 			Where("id IN (?)",
 				s.db.Model(&AsyncJob{}).Select("id").
@@ -7036,6 +7074,9 @@ func (s *RDBLogStore) DeleteExpiredAsyncJobs(ctx context.Context) (int64, error)
 		totalDeleted += result.RowsAffected
 		if result.RowsAffected < batchLimit {
 			break
+		}
+		if isSQLite {
+			sqliteYieldBetweenBatches(ctx)
 		}
 	}
 	return totalDeleted, nil
@@ -7191,8 +7232,12 @@ func (s *RDBLogStore) SearchWebhookDeliveries(ctx context.Context, filters *Webh
 func (s *RDBLogStore) DeleteExpiredWebhookDeliveries(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
 	const batchLimit = 100
+	isSQLite := s.db.Dialector.Name() == "sqlite"
 	var totalDeleted int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
 		result := s.db.WithContext(ctx).
 			Where("id IN (?)",
 				s.db.Model(&WebhookDelivery{}).Select("id").
@@ -7205,6 +7250,9 @@ func (s *RDBLogStore) DeleteExpiredWebhookDeliveries(ctx context.Context) (int64
 		totalDeleted += result.RowsAffected
 		if result.RowsAffected < batchLimit {
 			break
+		}
+		if isSQLite {
+			sqliteYieldBetweenBatches(ctx)
 		}
 	}
 	return totalDeleted, nil
