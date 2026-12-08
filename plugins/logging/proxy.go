@@ -310,9 +310,13 @@ func buildProxyLogUpdateMap(u *logstore.ProxyLog) map[string]any {
 	}
 	if u.ErrorDetails != "" {
 		updates["error_details"] = u.ErrorDetails
+	} else if u.Status == logStatusSuccess {
+		updates["error_details"] = ""
 	}
 	if u.ErrorMessage != nil {
 		updates["error_message"] = *u.ErrorMessage
+	} else if u.Status == logStatusSuccess {
+		updates["error_message"] = nil
 	}
 	if u.ContentSummary != "" {
 		updates["content_summary"] = u.ContentSummary

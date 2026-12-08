@@ -9,9 +9,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/tidwall/gjson"
 )
@@ -340,14 +340,103 @@ func executeBraveSearch(ctx context.Context, client *http.Client, baseURL, apiKe
 	}, nil
 }
 
+// newLLMSearchCallContext creates a child context for an internal LLM-backed
+// gateway web search call. It preserves caller cancellation/deadlines without
+// imposing a hardcoded timeout over the target provider's configured timeout,
+// mints a fresh RequestID (linking ParentRequestID when present), blocks
+// recursive gateway web_search injection, and shadows parent-only proxy, trace,
+// routing, and body-transport state so sub-requests cannot collide with the
+// caller's log row or trace handoff.
+func newLLMSearchCallContext(parent *schemas.BifrostContext, keyID string) (*schemas.BifrostContext, context.CancelFunc) {
+	callCtx, cancel := schemas.NewBifrostContextWithCancel(parent)
+	// First write allocates callCtx's own map so subsequent ClearValue calls shadow parent keys.
+	callCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+	callCtx.SetValue(schemas.BifrostContextKeyRequestID, uuid.New().String())
+	if parent != nil {
+		if parentReqID, ok := parent.Value(schemas.BifrostContextKeyRequestID).(string); ok && parentReqID != "" {
+			callCtx.SetValue(schemas.BifrostContextKeyParentRequestID, parentReqID)
+		}
+	}
+
+	// Isolate logging, proxy, trace, and agent state from the caller's request.
+	callCtx.ClearValue(schemas.BifrostContextKeyFallbackRequestID)
+	callCtx.ClearValue(schemas.BifrostContextKeyFallbackIndex)
+	callCtx.ClearValue(schemas.BifrostContextKeyIsProxyRequest)
+	callCtx.ClearValue(schemas.BifrostContextKeyProxyRuleMatched)
+	callCtx.ClearValue(schemas.BifrostContextKeyProxyLogMeta)
+	callCtx.ClearValue(schemas.BifrostContextKeyProxyLogHandled)
+	callCtx.ClearValue(schemas.BifrostContextKeyTraceID)
+	callCtx.ClearValue(schemas.BifrostContextKeyExportTraceID)
+	callCtx.ClearValue(schemas.BifrostContextKeyParentSpanID)
+	callCtx.ClearValue(schemas.BifrostContextKeySpanID)
+	callCtx.ClearValue(schemas.BifrostContextKeyDeferTraceCompletion)
+	callCtx.ClearValue(schemas.BifrostContextKeyTraceCompleter)
+	callCtx.ClearValue(schemas.BifrostContextKeyRoutingInfo)
+	callCtx.ClearValue(schemas.BifrostContextKeyRoutingEnginesUsed)
+	callCtx.ClearValue(schemas.BifrostContextKeyRoutingEngineLogs)
+	callCtx.ClearValue(schemas.BifrostContextKeyAttemptTrail)
+	callCtx.ClearValue(schemas.BifrostContextKeyMCPAgentServedRoute)
+	callCtx.ClearValue(schemas.BifrostContextKeyInjectedToolsExecuted)
+	callCtx.ClearValue(schemas.BifrostContextKeyStreamTurnPending)
+	callCtx.ClearValue(schemas.BifrostContextKeyChangeRequestType)
+	callCtx.ClearValue(schemas.BifrostContextKeyRequestStartTime)
+	callCtx.ClearValue(schemas.BifrostContextKeyStreamStartTime)
+
+	// Clear caller key-routing and body-transport overrides (mirrors ClearContextForInternalRequest).
+	callCtx.ClearValue(schemas.BifrostContextKeyGovernanceIncludeOnlyKeys)
+	callCtx.ClearValue(schemas.BifrostContextKeyRoutingPinnedAPIKeyID)
+	callCtx.ClearValue(schemas.BifrostContextKeyAPIKeyID)
+	callCtx.ClearValue(schemas.BifrostContextKeyAPIKeyName)
+	callCtx.ClearValue(schemas.BifrostContextKeyDirectKey)
+	callCtx.ClearValue(schemas.BifrostContextKeySkipKeySelection)
+	callCtx.ClearValue(schemas.BifrostContextKeyLoadBalancerAttempt)
+	callCtx.ClearValue(schemas.BifrostContextKeySelectedKeyID)
+	callCtx.ClearValue(schemas.BifrostContextKeySelectedKeyName)
+	callCtx.ClearValue(schemas.BifrostContextKeyUseRawRequestBody)
+	callCtx.ClearValue(schemas.BifrostContextKeyRawRequestBodyTextRewriter)
+	callCtx.ClearValue(schemas.BifrostContextKeySendBackRawRequest)
+	callCtx.ClearValue(schemas.BifrostContextKeySendBackRawResponse)
+	callCtx.ClearValue(schemas.BifrostContextKeyPassthroughOverridesPresent)
+	callCtx.ClearValue(schemas.BifrostContextKeyJobAccounting)
+	callCtx.ClearValue(schemas.BifrostContextKeyStreamProviderJob)
+	callCtx.ClearValue(schemas.BifrostContextKeyLargePayloadMode)
+	callCtx.ClearValue(schemas.BifrostContextKeyLargeResponseMode)
+	callCtx.ClearValue(schemas.BifrostContextKeyExtraHeaders)
+	callCtx.ClearValue(schemas.BifrostContextKeyPassthroughHeaders)
+	callCtx.ClearValue(schemas.BifrostContextKeyURLPath)
+	callCtx.ClearValue(schemas.BifrostContextKeyRequestedEffort)
+	callCtx.ClearValue(schemas.BifrostContextKeyResolvedEffort)
+	callCtx.ClearValue(schemas.BifrostContextKeyAnthropicNativeRequestSurface)
+	callCtx.ClearValue(schemas.BifrostContextKeyGenAITranslationRefusal)
+	callCtx.ClearValue(schemas.BifrostContextKeyInteractionsAPI)
+	callCtx.ClearValue(schemas.BifrostContextKeyInteractionsLocation)
+	callCtx.ClearValue(schemas.BifrostContextKeyInteractionsProject)
+
+	if keyID != "" {
+		callCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, keyID)
+	}
+	return callCtx, cancel
+}
+
+func isSearchContextAbortError(bifrostErr *schemas.BifrostError) bool {
+	if bifrostErr == nil {
+		return false
+	}
+	if bifrostErr.StatusCode != nil && (*bifrostErr.StatusCode == 499 || *bifrostErr.StatusCode == 504) {
+		return true
+	}
+	if bifrostErr.Error != nil && bifrostErr.Error.Type != nil {
+		return *bifrostErr.Error.Type == schemas.RequestTimedOut || *bifrostErr.Error.Type == schemas.RequestCancelled
+	}
+	return false
+}
+
 func executeLLMSearch(ctx *schemas.BifrostContext, invoker LLMInvoker, llmProvider schemas.ModelProvider, model, keyID string, costPerSearch *float64, req *schemas.BifrostSearchRequest) (*schemas.BifrostSearchResponse, error) {
 	if invoker == nil {
 		return nil, fmt.Errorf("llm invoker is not configured")
 	}
-	callCtx := schemas.NewBifrostContext(ctx, time.Now().Add(90*time.Second))
-	if keyID != "" {
-		callCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, keyID)
-	}
+	callCtx, cancel := newLLMSearchCallContext(ctx, keyID)
+	defer cancel()
 
 	prompt := fmt.Sprintf("Search the web for: %s\nProvide a concise, factual summary and cite the relevant web sources.", req.Query)
 
@@ -395,8 +484,14 @@ func executeLLMSearch(ctx *schemas.BifrostContext, invoker LLMInvoker, llmProvid
 
 	resp, bifrostErr := invoker.ResponsesRequest(callCtx, responsesReq)
 	if bifrostErr != nil {
+		if (ctx != nil && ctx.Err() != nil) || isSearchContextAbortError(bifrostErr) {
+			return nil, fmt.Errorf("llm search (%s/%s) failed: %s", llmProvider, model, bifrostErr.GetErrorString())
+		}
 		// Fall back to ChatCompletionRequest with web_search_options if the provider only supports chat completions.
-		chatResp, chatErr := executeLLMChatSearch(callCtx, invoker, llmProvider, model, prompt, costPerSearch, req)
+		// Mint a fresh isolated context so the fallback gets its own RequestID.
+		chatCtx, chatCancel := newLLMSearchCallContext(ctx, keyID)
+		defer chatCancel()
+		chatResp, chatErr := executeLLMChatSearch(chatCtx, invoker, llmProvider, model, prompt, costPerSearch, req)
 		if chatErr == nil {
 			return chatResp, nil
 		}

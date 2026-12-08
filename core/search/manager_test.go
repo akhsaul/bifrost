@@ -198,3 +198,163 @@ func TestEvaluateSearchCEL_VisualBuilderExpressions(t *testing.T) {
 	assert.False(t, evaluateSearchCEL(`topic == "general" && search_depth == "advanced"`, ec))
 	assert.True(t, evaluateSearchCEL(`time_range in ["day", "week"] && country == "US"`, ec))
 }
+
+type contextCapturingLLMInvoker struct {
+	responsesReqIDs    []string
+	chatReqIDs         []string
+	capturedCtx        *schemas.BifrostContext
+	responsesErr       *schemas.BifrostError
+	chatErr            *schemas.BifrostError
+	responsesCallCount int
+	chatCallCount      int
+}
+
+func (c *contextCapturingLLMInvoker) ResponsesRequest(ctx *schemas.BifrostContext, _ *schemas.BifrostResponsesRequest) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
+	c.responsesCallCount++
+	c.capturedCtx = ctx
+	if id, ok := ctx.Value(schemas.BifrostContextKeyRequestID).(string); ok {
+		c.responsesReqIDs = append(c.responsesReqIDs, id)
+	}
+	if c.responsesErr != nil {
+		return nil, c.responsesErr
+	}
+	msgType := schemas.ResponsesMessageTypeMessage
+	ans := "ok"
+	return &schemas.BifrostResponsesResponse{
+		Output: []schemas.ResponsesMessage{
+			{Type: &msgType, Content: &schemas.ResponsesMessageContent{ContentStr: &ans}},
+		},
+	}, nil
+}
+
+func (c *contextCapturingLLMInvoker) ChatCompletionRequest(ctx *schemas.BifrostContext, _ *schemas.BifrostChatRequest) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
+	c.chatCallCount++
+	c.capturedCtx = ctx
+	if id, ok := ctx.Value(schemas.BifrostContextKeyRequestID).(string); ok {
+		c.chatReqIDs = append(c.chatReqIDs, id)
+	}
+	if c.chatErr != nil {
+		return nil, c.chatErr
+	}
+	ans := "chat ok"
+	return &schemas.BifrostChatResponse{
+		Choices: []schemas.BifrostResponseChoice{
+			{
+				Index: 0,
+				ChatNonStreamResponseChoice: &schemas.ChatNonStreamResponseChoice{
+					Message: &schemas.ChatMessage{
+						Role:    schemas.ChatMessageRoleAssistant,
+						Content: &schemas.ChatMessageContent{ContentStr: &ans},
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func TestExecuteLLMSearch_IsolatesContextAndGuardsRecursion(t *testing.T) {
+	parentCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	parentCtx.SetValue(schemas.BifrostContextKeyRequestID, "parent-req-123")
+	parentCtx.SetValue(schemas.BifrostContextKeyFallbackRequestID, "fallback-req-456")
+	parentCtx.SetValue(schemas.BifrostContextKeyTraceID, "trace-abc")
+	parentCtx.SetValue(schemas.BifrostContextKeyExportTraceID, "trace-abc")
+	parentCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
+	parentCtx.SetValue(schemas.BifrostContextKeyProxyRuleMatched, true)
+	parentCtx.SetValue(schemas.BifrostContextKeyProxyLogMeta, &schemas.ProxyLogMeta{ProxyScope: "antigravity"})
+	parentCtx.SetValue(schemas.BifrostContextKeyAPIKeyID, "parent-key")
+	parentCtx.SetValue(schemas.BifrostContextKeyUseRawRequestBody, true)
+
+	invoker := &contextCapturingLLMInvoker{
+		responsesErr: &schemas.BifrostError{
+			IsBifrostError: true,
+			StatusCode:     new(400),
+			Error:          &schemas.ErrorField{Message: "responses unsupported"},
+		},
+	}
+
+	resp, err := executeLLMSearch(parentCtx, invoker, schemas.Antigravity, "gemini-3.5-flash-lite", "search-key", nil, &schemas.BifrostSearchRequest{
+		Query: "bifrost gateway",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, "chat ok", resp.Answer)
+	require.Len(t, invoker.responsesReqIDs, 1)
+	require.Len(t, invoker.chatReqIDs, 1)
+	assert.NotEqual(t, "parent-req-123", invoker.responsesReqIDs[0])
+	assert.NotEqual(t, "parent-req-123", invoker.chatReqIDs[0])
+	assert.NotEqual(t, invoker.responsesReqIDs[0], invoker.chatReqIDs[0], "chat fallback must mint its own RequestID")
+
+	childCtx := invoker.capturedCtx
+	require.NotNil(t, childCtx)
+	assert.Equal(t, "parent-req-123", childCtx.Value(schemas.BifrostContextKeyParentRequestID))
+	assert.Equal(t, true, childCtx.Value(schemas.BifrostContextKeyInGatewayWebSearch))
+	assert.Equal(t, "search-key", childCtx.Value(schemas.BifrostContextKeyAPIKeyID))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyFallbackRequestID))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyTraceID))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyExportTraceID))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyIsProxyRequest))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyProxyRuleMatched))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyProxyLogMeta))
+	assert.Nil(t, childCtx.Value(schemas.BifrostContextKeyUseRawRequestBody))
+	_, hasDeadline := childCtx.Deadline()
+	assert.False(t, hasDeadline, "must not impose hardcoded 90s deadline over provider timeout")
+}
+
+func TestSearchRouter_LLMTimeoutFallsBackToExaWithoutStarvation(t *testing.T) {
+	exaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Exa Fallback","url":"https://exa.ai/ok","text":"worked","score":0.9}]}`))
+	}))
+	defer exaSrv.Close()
+
+	timeoutErrType := schemas.RequestTimedOut
+	llm := &contextCapturingLLMInvoker{
+		responsesErr: &schemas.BifrostError{
+			IsBifrostError: true,
+			StatusCode:     new(504),
+			Error:          &schemas.ErrorField{Type: &timeoutErrType, Message: "request timed out"},
+		},
+	}
+
+	mgr := NewManager(nil, llm, nil)
+	mgr.SetHTTPClient(exaSrv.Client())
+
+	ctx := context.Background()
+	_, err := mgr.UpsertProvider(ctx, &schemas.SearchProviderConfig{
+		Name:        "agy",
+		Type:        schemas.SearchProviderTypeLLM,
+		LLMProvider: schemas.Antigravity,
+		Models:      []string{"gemini-3.5-flash-lite"},
+	}, true)
+	require.NoError(t, err)
+
+	_, err = mgr.UpsertProvider(ctx, &schemas.SearchProviderConfig{
+		Name:        "exa",
+		Type:        schemas.SearchProviderTypeService,
+		ServiceType: schemas.SearchServiceExa,
+		BaseURL:     exaSrv.URL,
+		Keys:        []schemas.SearchKey{{Name: "k", Value: *schemas.NewSecretVar("secret"), Weight: 1}},
+	}, true)
+	require.NoError(t, err)
+
+	_, err = mgr.UpsertRoutingRule(ctx, &schemas.SearchRoutingRule{
+		Name:     "AGY then Exa",
+		Enabled:  true,
+		Scope:    "global",
+		Strategy: "priority",
+		Targets:  []schemas.SearchRoutingTarget{{Provider: "agy", Priority: 1, Weight: 1}},
+		Fallbacks: []schemas.SearchRoutingFallback{
+			{Provider: "exa"},
+		},
+	}, true)
+	require.NoError(t, err)
+
+	bfCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
+	resp, bfErr := mgr.Search(bfCtx, &schemas.BifrostSearchRequest{Query: "pglite release"})
+	require.Nil(t, bfErr)
+	require.NotNil(t, resp)
+	assert.Equal(t, "exa", resp.Provider)
+	assert.Equal(t, 1, resp.FallbackIndex)
+	assert.Equal(t, 1, llm.responsesCallCount)
+	assert.Equal(t, 0, llm.chatCallCount, "504 timeout on ResponsesRequest must not trigger duplicate ChatCompletionRequest")
+}

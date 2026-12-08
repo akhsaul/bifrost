@@ -746,11 +746,11 @@ func (bifrost *Bifrost) injectedToolsForAttempt(ctx *schemas.BifrostContext, con
 		set = resolveInjectedTools(ctx, bifrost.MCPManager, config, req.RequestType, bifrost.logger)
 	}
 	canonicalModel := schemas.ResolveCanonicalModel(ctx, model)
-	set = withGatewayWebSearch(set, bifrost.webSearchExecutor, config, req, baseProvider, canonicalModel)
+	set = withGatewayWebSearch(ctx, set, bifrost.webSearchExecutor, config, req, baseProvider, canonicalModel)
 	return withGatewayToolSearch(set, req, baseProvider, canonicalModel)
 }
 
-func withGatewayWebSearch(set *injectedToolSet, exec WebSearchExecutor, config *schemas.ProviderConfig, req *schemas.BifrostRequest, baseProvider schemas.ModelProvider, model string) *injectedToolSet {
+func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exec WebSearchExecutor, config *schemas.ProviderConfig, req *schemas.BifrostRequest, baseProvider schemas.ModelProvider, model string) *injectedToolSet {
 	if exec == nil || !exec.HasEnabledProviders() {
 		return set
 	}
@@ -780,6 +780,11 @@ func withGatewayWebSearch(set *injectedToolSet, exec WebSearchExecutor, config *
 	}
 	if !explicitConfigured && (!requestAsksForNativeWebSearch(req) || providerSupportsNativeWebSearch(baseProvider, model)) {
 		return set
+	}
+	if ctx != nil {
+		if inSearch, _ := ctx.Value(schemas.BifrostContextKeyInGatewayWebSearch).(bool); inSearch {
+			return set
+		}
 	}
 	if set == nil {
 		set = &injectedToolSet{
@@ -824,7 +829,7 @@ func requestAsksForNativeWebSearch(req *schemas.BifrostRequest) bool {
 
 func providerSupportsNativeWebSearch(baseProvider schemas.ModelProvider, _ string) bool {
 	switch baseProvider {
-	case schemas.OpenAI, schemas.Anthropic, schemas.Gemini, schemas.Vertex, schemas.Azure, schemas.Perplexity, schemas.XAI, schemas.OpenRouter, schemas.OpenRouterFree:
+	case schemas.OpenAI, schemas.Anthropic, schemas.Gemini, schemas.Vertex, schemas.Azure, schemas.Perplexity, schemas.XAI, schemas.OpenRouter, schemas.OpenRouterFree, schemas.Antigravity:
 		return true
 	default:
 		return false

@@ -659,6 +659,10 @@ func (m *Manager) Search(ctx *schemas.BifrostContext, req *schemas.BifrostSearch
 	now := time.Now().UTC()
 
 	for idx, cand := range candidates {
+		if ctx != nil && ctx.Err() != nil {
+			attemptErrors = append(attemptErrors, fmt.Sprintf("%s: %v", cand.provider, ctx.Err()))
+			break
+		}
 		rt, ok := provs[cand.provider]
 		if !ok {
 			attemptErrors = append(attemptErrors, fmt.Sprintf("%s: provider not found", cand.provider))

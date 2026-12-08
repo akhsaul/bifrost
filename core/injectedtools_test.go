@@ -1150,7 +1150,7 @@ func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t 
 		RequestType: schemas.ChatCompletionRequest,
 		ChatRequest: &schemas.BifrostChatRequest{Model: "argon"},
 	}
-	set := withGatewayWebSearch(nil, exec, explicitCfg, chatReq, schemas.Ollama, "argon")
+	set := withGatewayWebSearch(nil, nil, exec, explicitCfg, chatReq, schemas.Ollama, "argon")
 	require.NotNil(t, set)
 	assert.True(t, set.isInjected("web_search"))
 
@@ -1162,13 +1162,22 @@ func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t 
 			Params: &schemas.ChatParameters{WebSearchOptions: &schemas.ChatWebSearchOptions{}},
 		},
 	}
-	autoSet := withGatewayWebSearch(nil, exec, nil, autoReq, schemas.Ollama, "argon")
+	autoSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Ollama, "argon")
 	require.NotNil(t, autoSet)
 	assert.True(t, autoSet.isInjected("web_search"))
 
-	// 3. Native web-search provider (OpenAI) without explicit override keeps native web search
-	nativeSet := withGatewayWebSearch(nil, exec, nil, autoReq, schemas.OpenAI, "gpt-4.1")
+	// 3. Native web-search provider (OpenAI, Antigravity) without explicit override keeps native web search
+	nativeSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.OpenAI, "gpt-4.1")
 	assert.Nil(t, nativeSet)
+	agNativeSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Antigravity, "gemini-3.5-flash-lite")
+	assert.Nil(t, agNativeSet)
+
+	// 4. Recursion guard: internal gateway web_search calls must never inject web_search again,
+	// even when bifrostInternal/web_search is explicitly configured on the target provider.
+	inSearchCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	inSearchCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+	assert.Nil(t, withGatewayWebSearch(inSearchCtx, nil, exec, explicitCfg, chatReq, schemas.Ollama, "argon"))
+	assert.Nil(t, withGatewayWebSearch(inSearchCtx, nil, exec, nil, autoReq, schemas.Ollama, "argon"))
 }
 
 func BenchmarkWithGatewayWebSearch_NoWebSearch(b *testing.B) {
@@ -1179,7 +1188,7 @@ func BenchmarkWithGatewayWebSearch_NoWebSearch(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if withGatewayWebSearch(nil, exec, nil, req, schemas.OpenAI, "gpt-4.1") != nil {
+		if withGatewayWebSearch(nil, nil, exec, nil, req, schemas.OpenAI, "gpt-4.1") != nil {
 			b.Fatal("unexpected web search injection")
 		}
 	}
