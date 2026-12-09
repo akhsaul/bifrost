@@ -6,6 +6,7 @@ import (
 	"github.com/fasthttp/router"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/integrations"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
@@ -180,6 +181,20 @@ func (h *IntegrationHandler) SetProxyLogWriter(writer *proxy.ProxyLogWriter) {
 			SetProxyLogWriter(*proxy.ProxyLogWriter)
 		}); ok {
 			setter.SetProxyLogWriter(writer)
+		}
+	}
+}
+
+// SetSearchManager injects the search manager into supporting integration routers for rule-gated proxy search.
+func (h *IntegrationHandler) SetSearchManager(mgr *search.Manager) {
+	if h == nil {
+		return
+	}
+	for _, extension := range h.extensions {
+		if setter, ok := extension.(interface {
+			SetSearchManager(*search.Manager)
+		}); ok {
+			setter.SetSearchManager(mgr)
 		}
 	}
 }

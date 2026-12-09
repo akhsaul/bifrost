@@ -10,9 +10,30 @@ import (
 	"github.com/fasthttp/router"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/core/search"
+	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/valyala/fasthttp"
 )
+
+// SearchLLMTargetStore is the subset of lib.Config needed to list web-search-capable LLM targets.
+type SearchLLMTargetStore interface {
+	GetAllProviders() ([]schemas.ModelProvider, error)
+	GetProviderKeysRedacted(provider schemas.ModelProvider) ([]schemas.Key, error)
+	GetModelCatalog() *modelcatalog.ModelCatalog
+}
+
+// SearchLLMTargetKey describes one redacted API key on an LLM Model Provider.
+type SearchLLMTargetKey struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// SearchLLMTargetProvider describes one configured Model Provider and its web-search-capable models.
+type SearchLLMTargetProvider struct {
+	Provider string               `json:"provider"`
+	Models   []string             `json:"models"`
+	Keys     []SearchLLMTargetKey `json:"keys"`
+}
 
 // SearchHandler serves both the POST /v1/search inference endpoint and the /api/search/* management endpoints.
 type SearchHandler struct {
@@ -61,19 +82,58 @@ func (h *SearchHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.
 
 	r.GET("/api/search/routing-rules", lib.ChainMiddlewares(h.listRoutingRules, middlewares...))
 	r.POST("/api/search/routing-rules", lib.ChainMiddlewares(h.createRoutingRule, middlewares...))
+	r.POST("/api/search/routing-rules/validate-cel", lib.ChainMiddlewares(h.validateRoutingRuleCEL, middlewares...))
 	r.GET("/api/search/routing-rules/{rule_id}", lib.ChainMiddlewares(h.getRoutingRule, middlewares...))
 	r.PUT("/api/search/routing-rules/{rule_id}", lib.ChainMiddlewares(h.updateRoutingRule, middlewares...))
 	r.DELETE("/api/search/routing-rules/{rule_id}", lib.ChainMiddlewares(h.deleteRoutingRule, middlewares...))
+
+	r.GET("/api/search/llm-targets", lib.ChainMiddlewares(h.listLLMTargets, middlewares...))
+}
+
+type searchRequestEnvelope struct {
+	schemas.BifrostSearchRequest
+	// Brave / Exa input aliases normalized into canonical BifrostSearchRequest fields.
+	Q              string   `json:"q,omitempty"`
+	NumResults     int      `json:"numResults,omitempty"`
+	Count          int      `json:"count,omitempty"`
+	IncludeDomains []string `json:"includeDomains,omitempty"`
+	ExcludeDomains []string `json:"excludeDomains,omitempty"`
+	Category       string   `json:"category,omitempty"`
 }
 
 func (h *SearchHandler) handleSearch(ctx *fasthttp.RequestCtx) {
-	var req schemas.BifrostSearchRequest
-	if err := sonic.Unmarshal(ctx.PostBody(), &req); err != nil {
+	var env searchRequestEnvelope
+	if err := sonic.Unmarshal(ctx.PostBody(), &env); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid JSON request body")
 		return
 	}
+	req := env.BifrostSearchRequest
+	if strings.TrimSpace(req.Query) == "" && strings.TrimSpace(env.Q) != "" {
+		req.Query = strings.TrimSpace(env.Q)
+	}
+	if req.MaxResults <= 0 {
+		if env.NumResults > 0 {
+			req.MaxResults = env.NumResults
+		} else if env.Count > 0 {
+			req.MaxResults = env.Count
+		}
+	}
+	if len(req.IncludeDomains) == 0 && len(env.IncludeDomains) > 0 {
+		req.IncludeDomains = env.IncludeDomains
+	}
+	if len(req.ExcludeDomains) == 0 && len(env.ExcludeDomains) > 0 {
+		req.ExcludeDomains = env.ExcludeDomains
+	}
+	if strings.TrimSpace(req.Topic) == "" && strings.TrimSpace(env.Category) != "" {
+		req.Topic = strings.TrimSpace(env.Category)
+	}
+	req.Provider, req.Model = search.NormalizeProviderModel(req.Provider, req.Model)
+
 	bifrostCtx, cancel := lib.ConvertToBifrostContext(ctx, h.handlerStore)
 	defer cancel()
+	if existing, _ := bifrostCtx.Value(schemas.BifrostContextKeyURLPath).(string); existing == "" {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyURLPath, string(ctx.Path()))
+	}
 
 	resp, bifrostErr := h.manager.Search(bifrostCtx, &req)
 	if bifrostErr != nil {
@@ -123,6 +183,10 @@ func (h *SearchHandler) createProvider(ctx *fasthttp.RequestCtx) {
 	var cfg schemas.SearchProviderConfig
 	if err := sonic.Unmarshal(ctx.PostBody(), &cfg); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if cfg.Type == schemas.SearchProviderTypeLLM {
+		SendError(ctx, fasthttp.StatusBadRequest, "type 'llm' is managed via /workspace/providers; only dedicated search providers (type 'service') can be created here and targeted directly in Search Routing Rules")
 		return
 	}
 	created, err := h.manager.UpsertProvider(ctx, &cfg, true)
@@ -318,4 +382,112 @@ func (h *SearchHandler) deleteRoutingRule(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	SendJSON(ctx, map[string]any{"message": "search routing rule deleted"})
+}
+
+func (h *SearchHandler) validateRoutingRuleCEL(ctx *fasthttp.RequestCtx) {
+	var payload struct {
+		CelExpression string `json:"cel_expression"`
+	}
+	if err := sonic.Unmarshal(ctx.PostBody(), &payload); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := search.ValidateCEL(payload.CelExpression); err != nil {
+		SendJSON(ctx, map[string]any{
+			"valid": false,
+			"error": err.Error(),
+		})
+		return
+	}
+	SendJSON(ctx, map[string]any{
+		"valid": true,
+	})
+}
+
+func (h *SearchHandler) listLLMTargets(ctx *fasthttp.RequestCtx) {
+	store, ok := h.handlerStore.(SearchLLMTargetStore)
+	if !ok || store == nil {
+		SendJSON(ctx, map[string]any{
+			"providers": []SearchLLMTargetProvider{},
+		})
+		return
+	}
+	providers, err := store.GetAllProviders()
+	if err != nil {
+		SendError(ctx, fasthttp.StatusInternalServerError, err.Error())
+		return
+	}
+	catalog := store.GetModelCatalog()
+	out := make([]SearchLLMTargetProvider, 0, len(providers))
+	for _, prov := range providers {
+		baseProvider := schemas.ResolveBaseProvider(nil, prov)
+		if customBase, _, isCustom := h.handlerStore.GetCustomProviderPassthrough(prov); isCustom && customBase != "" {
+			baseProvider = customBase
+		}
+
+		var models []string
+		if catalog != nil {
+			models = catalog.GetModelsForProvider(prov)
+		}
+		var capableModels []string
+		for _, m := range models {
+			if modelSupportsWebSearch(catalog, prov, baseProvider, m) {
+				capableModels = append(capableModels, m)
+			}
+		}
+		if len(capableModels) == 0 {
+			continue
+		}
+
+		keys, _ := store.GetProviderKeysRedacted(prov)
+		targetKeys := make([]SearchLLMTargetKey, 0, len(keys))
+		for _, k := range keys {
+			if k.Enabled != nil && !*k.Enabled {
+				continue
+			}
+			targetKeys = append(targetKeys, SearchLLMTargetKey{
+				ID:   k.ID,
+				Name: k.Name,
+			})
+		}
+
+		out = append(out, SearchLLMTargetProvider{
+			Provider: string(prov),
+			Models:   capableModels,
+			Keys:     targetKeys,
+		})
+	}
+	SendJSON(ctx, map[string]any{
+		"providers": out,
+	})
+}
+
+func modelSupportsWebSearch(catalog *modelcatalog.ModelCatalog, provider, baseProvider schemas.ModelProvider, model string) bool {
+	if catalog != nil {
+		canonical := schemas.ResolveCanonicalModel(nil, model)
+		caps := catalog.GetModelCapabilities(provider, model)
+		if caps == nil && canonical != model {
+			caps = catalog.GetModelCapabilities(provider, canonical)
+		}
+		if caps == nil && baseProvider != "" && baseProvider != provider {
+			caps = catalog.GetModelCapabilities(baseProvider, canonical)
+		}
+		if caps != nil && (caps.SupportsWebSearch != nil || caps.SupportsWebSearchDynamic != nil) {
+			if caps.SupportsWebSearch != nil && *caps.SupportsWebSearch {
+				return true
+			}
+			if caps.SupportsWebSearchDynamic != nil && *caps.SupportsWebSearchDynamic {
+				return true
+			}
+			return false
+		}
+	}
+	// Fallback for known inherently search-capable providers/variants when datasheet omits explicit flags.
+	if baseProvider == schemas.Perplexity || provider == schemas.Perplexity {
+		return true
+	}
+	if (baseProvider == schemas.OpenRouter || baseProvider == schemas.OpenRouterFree) && strings.HasSuffix(strings.ToLower(model), ":online") {
+		return true
+	}
+	return false
 }

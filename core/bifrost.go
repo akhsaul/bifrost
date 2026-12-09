@@ -88,6 +88,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/xai"
 	zedprovider "github.com/maximhq/bifrost/core/providers/zed"
 	schemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 	"github.com/maximhq/bifrost/core/streamusage"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fasthttp"
@@ -195,10 +196,17 @@ type Bifrost struct {
 	webSearchExecutor          WebSearchExecutor                     // optional gateway web search router for in-process web_search execution
 }
 
-// WebSearchExecutor runs gateway-routed web_search tool calls in-process.
+// WebSearchExecutor runs rule-driven gateway web search matching, direct short-circuit
+// search execution, and multi-tool pending search coordination.
 type WebSearchExecutor interface {
 	HasEnabledProviders() bool
+	HasEnabledRules() bool
+	MatchRule(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, input *search.SearchEvalInput) *schemas.SearchRoutingRule
+	ExecuteSearchWithRule(ctx *schemas.BifrostContext, rule *schemas.SearchRoutingRule, req *schemas.BifrostSearchRequest) (*schemas.BifrostSearchResponse, *schemas.BifrostError)
 	ExecuteToolCall(ctx *schemas.BifrostContext, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage
+	ExecuteToolCallWithRule(ctx *schemas.BifrostContext, rule *schemas.SearchRoutingRule, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage
+	StorePendingMultiTool(nonSearchToolCallIDs []string, calls []search.PendingWebSearchCall)
+	ConsumePendingMultiTool(toolCallIDs []string) []search.PendingWebSearchCall
 }
 
 // SetWebSearchExecutor attaches the gateway web search router to this Bifrost instance.
@@ -6245,12 +6253,18 @@ func (bifrost *Bifrost) handleRequest(ctx *schemas.BifrostContext, req *schemas.
 	// before any hook runs.
 	bifrost.setModelCatalogOnContext(ctx)
 
-	// PreRequestHook: once-per-request phase where plugins decide provider/model/fallbacks
-	// (and may mutate other request fields). Mutations commit to req and are observed by
-	// all downstream phases and fallbacks. Plugin errors are non-blocking (logged + skipped).
+	// PreRequestHook + rule-driven pre-dispatch web search gate.
 	preReqPipeline := bifrost.getPluginPipeline()
-	preReqPipeline.RunPreRequestHooks(ctx, req)
+	scResp, _, scErr, handled := bifrost.runPreDispatchSearchGate(ctx, preReqPipeline, req, false)
 	bifrost.releasePluginPipeline(preReqPipeline)
+	if handled {
+		bifrost.endCoreSpan(setupSpan)
+		flushPluginLogs(ctx)
+		if scErr != nil {
+			return nil, scErr
+		}
+		return scResp, nil
+	}
 	// The session has the last word on the chain the hooks produced.
 	bifrost.resolveSessionRoute(ctx, requested, req)
 	bifrost.endCoreSpan(setupSpan)
@@ -6471,10 +6485,17 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 	// before any hook runs.
 	bifrost.setModelCatalogOnContext(ctx)
 
-	// PreRequestHook: once-per-request phase. See handleRequest for semantics.
+	// PreRequestHook + rule-driven pre-dispatch web search gate.
 	preReqPipeline := bifrost.getPluginPipeline()
-	preReqPipeline.RunPreRequestHooks(ctx, req)
+	_, scStream, scErr, handled := bifrost.runPreDispatchSearchGate(ctx, preReqPipeline, req, true)
 	bifrost.releasePluginPipeline(preReqPipeline)
+	if handled {
+		flushPluginLogs(ctx)
+		if scErr != nil {
+			return nil, scErr
+		}
+		return scStream, nil
+	}
 	// The session has the last word on the chain the hooks produced.
 	bifrost.resolveSessionRoute(ctx, requested, req)
 	// "miscellaneous" phase: pre-dispatch glue (field re-read + validation) on no other
@@ -10474,37 +10495,152 @@ func (p *PluginPipeline) RunLLMPreHooks(ctx *schemas.BifrostContext, req *schema
 //
 // Per-request semantics: unlike PreLLMHook (which runs again on every fallback), PreRequestHook
 // runs exactly once at the top of handleRequest/handleStreamRequest, before any fan-out.
+// runPreDispatchSearchGate handles rule-driven web search routing before regular model routing
+// or provider queue dispatch:
+//   - Non-search requests take a zero-allocation fast path and run normal PreRequestHooks.
+//   - Follow-up turns for multi-tool sessions splice any pending web_search results alongside client results.
+//   - Requests with web search intent run governance access resolution first so CEL can inspect governance
+//     context, then evaluate Search Routing Rules. If no rule matches, normal PreRequestHooks run untouched.
+//   - If a rule matches a pure web search request, it short-circuits directly to the search target.
+//   - If a rule matches a multi-tool request, it attaches the matched rule for in-band/pending orchestration.
+func (bifrost *Bifrost) runPreDispatchSearchGate(
+	ctx *schemas.BifrostContext,
+	preReqPipeline *PluginPipeline,
+	req *schemas.BifrostRequest,
+	isStream bool,
+) (*schemas.BifrostResponse, chan *schemas.BifrostStreamChunk, *schemas.BifrostError, bool) {
+	if bifrost.webSearchExecutor == nil {
+		preReqPipeline.RunPreRequestHooks(ctx, req)
+		return nil, nil, nil, false
+	}
+	if inSearch, _ := ctx.Value(schemas.BifrostContextKeyInGatewayWebSearch).(bool); inSearch {
+		preReqPipeline.RunPreRequestHooks(ctx, req)
+		return nil, nil, nil, false
+	}
+
+	splicePendingMultiToolResults(bifrost.webSearchExecutor, req)
+
+	intent := search.DetectWebSearchIntent(req)
+	if intent == search.WebSearchIntentNone || !bifrost.webSearchExecutor.HasEnabledRules() {
+		preReqPipeline.RunPreRequestHooks(ctx, req)
+		return nil, nil, nil, false
+	}
+
+	// Resolve governance access/identity before evaluating Search Routing Rule CEL conditions.
+	govRan := preReqPipeline.RunGovernancePreRequestHook(ctx, req)
+	matchedRule := bifrost.webSearchExecutor.MatchRule(ctx, req, nil)
+	if matchedRule == nil {
+		if govRan {
+			preReqPipeline.RunPreRequestHooksSkipping(ctx, req, "governance")
+		} else {
+			preReqPipeline.RunPreRequestHooksSkipping(ctx, req, "")
+		}
+		return nil, nil, nil, false
+	}
+
+	if intent == search.WebSearchIntentMultiTool {
+		ctx.SetValue(schemas.BifrostContextKeyMatchedSearchRule, matchedRule)
+		if govRan {
+			preReqPipeline.RunPreRequestHooksSkipping(ctx, req, "governance")
+		} else {
+			preReqPipeline.RunPreRequestHooksSkipping(ctx, req, "")
+		}
+		return nil, nil, nil, false
+	}
+
+	// Pure web search matched a Search Routing Rule: short-circuit directly to the search target.
+	searchCtx, cancel := schemas.NewBifrostContextWithCancel(ctx)
+	defer cancel()
+	searchCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+
+	searchReq := search.ExtractSearchRequestFromBifrostRequest(req)
+	searchResp, searchErr := bifrost.webSearchExecutor.ExecuteSearchWithRule(searchCtx, matchedRule, searchReq)
+	provider, model, _ := req.GetRequestFields()
+	if searchErr != nil {
+		searchErr.PopulateExtraFields(req.RequestType, provider, model, model)
+		return nil, nil, searchErr, true
+	}
+
+	if isStream {
+		var chunks []*schemas.BifrostStreamChunk
+		switch req.RequestType {
+		case schemas.ChatCompletionStreamRequest:
+			chunks = search.FormatSearchAsChatStreamChunks(searchResp, req.ChatRequest)
+		case schemas.ResponsesStreamRequest:
+			chunks = search.FormatSearchAsResponsesStreamChunks(searchResp, req.ResponsesRequest)
+		}
+		return nil, search.StreamChunksToChannel(ctx, chunks), nil, true
+	}
+
+	switch req.RequestType {
+	case schemas.ChatCompletionRequest:
+		return &schemas.BifrostResponse{ChatResponse: search.FormatSearchAsChatResponse(searchResp, req.ChatRequest)}, nil, nil, true
+	case schemas.ResponsesRequest:
+		return &schemas.BifrostResponse{ResponsesResponse: search.FormatSearchAsResponsesResponse(searchResp, req.ResponsesRequest)}, nil, nil, true
+	default:
+		return nil, nil, nil, false
+	}
+}
+
+func (p *PluginPipeline) runOnePreRequestHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, plugin schemas.LLMPlugin) {
+	pluginName := plugin.GetName()
+	p.logger.Debug("running pre-request hook for plugin %s", pluginName)
+	prevSpanID := ctx.Value(schemas.BifrostContextKeySpanID)
+	spanID, handle := p.tracer.StartSpanID(ctx, pluginSpanNamesFor(pluginName).prerequesthook, schemas.SpanKindPlugin)
+	if spanID != "" {
+		ctx.SetValue(schemas.BifrostContextKeySpanID, spanID)
+	}
+
+	pluginCtx := ctx.WithPluginScope(&pluginName)
+	err := plugin.PreRequestHook(pluginCtx, req)
+	pluginCtx.ReleasePluginScope()
+
+	if err != nil {
+		p.tracer.SetAttribute(handle, "error", err.Error())
+		p.tracer.EndSpan(handle, schemas.SpanStatusError, err.Error())
+		p.preHookErrors = append(p.preHookErrors, err)
+		p.logger.Warn("error in PreRequestHook for plugin %s: %s", pluginName, err.Error())
+	} else {
+		p.tracer.EndSpan(handle, schemas.SpanStatusOk, "")
+	}
+	ctx.SetValue(schemas.BifrostContextKeySpanID, prevSpanID)
+}
+
+// RunGovernancePreRequestHook runs only the governance plugin's PreRequestHook (if registered),
+// returning true if it executed.
+func (p *PluginPipeline) RunGovernancePreRequestHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) bool {
+	if skipPluginPipeline, ok := ctx.Value(schemas.BifrostContextKeySkipPluginPipeline).(bool); ok && skipPluginPipeline {
+		return false
+	}
+	ran := false
+	ctx.BlockRestrictedWrites()
+	for _, plugin := range p.llmPlugins {
+		if plugin.GetName() == "governance" {
+			p.runOnePreRequestHook(ctx, req, plugin)
+			ran = true
+		}
+	}
+	ctx.UnblockRestrictedWrites()
+	return ran
+}
+
+// RunPreRequestHooks runs PreRequestHook for all plugins in the pipeline.
 func (p *PluginPipeline) RunPreRequestHooks(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) {
+	p.RunPreRequestHooksSkipping(ctx, req, "")
+}
+
+// RunPreRequestHooksSkipping runs PreRequestHook for all plugins except skipPluginName.
+func (p *PluginPipeline) RunPreRequestHooksSkipping(ctx *schemas.BifrostContext, req *schemas.BifrostRequest, skipPluginName string) {
 	// If the skip plugin pipeline flag is set, skip the plugin pipeline
 	if skipPluginPipeline, ok := ctx.Value(schemas.BifrostContextKeySkipPluginPipeline).(bool); ok && skipPluginPipeline {
 		return
 	}
 	ctx.BlockRestrictedWrites()
 	for _, plugin := range p.llmPlugins {
-		pluginName := plugin.GetName()
-		p.logger.Debug("running pre-request hook for plugin %s", pluginName)
-		// Capture the parent so it can be restored after this plugin ends, keeping the
-		// next plugin a sibling rather than chained under this one (see RunLLMPreHooks).
-		prevSpanID := ctx.Value(schemas.BifrostContextKeySpanID)
-		spanID, handle := p.tracer.StartSpanID(ctx, pluginSpanNamesFor(pluginName).prerequesthook, schemas.SpanKindPlugin)
-		if spanID != "" {
-			ctx.SetValue(schemas.BifrostContextKeySpanID, spanID)
+		if skipPluginName != "" && plugin.GetName() == skipPluginName {
+			continue
 		}
-
-		pluginCtx := ctx.WithPluginScope(&pluginName)
-		err := plugin.PreRequestHook(pluginCtx, req)
-		pluginCtx.ReleasePluginScope()
-
-		if err != nil {
-			p.tracer.SetAttribute(handle, "error", err.Error())
-			p.tracer.EndSpan(handle, schemas.SpanStatusError, err.Error())
-			p.preHookErrors = append(p.preHookErrors, err)
-			p.logger.Warn("error in PreRequestHook for plugin %s: %s", pluginName, err.Error())
-		} else {
-			p.tracer.EndSpan(handle, schemas.SpanStatusOk, "")
-		}
-		// Restore the parent so the next plugin is a sibling, not chained under this one.
-		ctx.SetValue(schemas.BifrostContextKeySpanID, prevSpanID)
+		p.runOnePreRequestHook(ctx, req, plugin)
 	}
 	ctx.UnblockRestrictedWrites()
 

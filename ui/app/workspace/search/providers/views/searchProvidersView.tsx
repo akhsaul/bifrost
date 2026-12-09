@@ -19,7 +19,7 @@ import { getErrorMessage } from "@/lib/store";
 import { useDeleteSearchProviderMutation, useGetSearchProvidersQuery, useUpdateSearchProviderMutation } from "@/lib/store/apis/searchApi";
 import { SEARCH_SERVICE_OPTIONS, SearchProviderConfig } from "@/lib/types/search";
 import { Link } from "@tanstack/react-router";
-import { Edit, Globe, KeyRound, Network, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowUpRight, Clock, Edit, Globe, Info, KeyRound, Network, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { SearchProviderSheet } from "./searchProviderSheet";
@@ -72,9 +72,28 @@ export function SearchProvidersView() {
 	return (
 		<div className="flex flex-col gap-4 overflow-y-auto">
 			<PageTitle>
-				Configure LLM-backed search models (using Bifrost provider keys) and external search APIs (Tavily, Exa, Brave) with budgets & rate
-				limits
+				Manage dedicated external search APIs (Tavily, Exa, Brave) with multiple API keys, per-provider timeouts, budgets, and rate limits
 			</PageTitle>
+
+			<div className="bg-muted/40 flex flex-wrap items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-xs">
+				<div className="flex items-start gap-2.5">
+					<Info className="text-primary mt-0.5 h-4 w-4 shrink-0" />
+					<div>
+						<span className="font-medium">LLM-backed web search providers are managed in Model Providers.</span> OpenAI, Anthropic, Gemini,
+						Perplexity, and other web-search-capable LLMs inherit their timeout, idle, connection, and key settings from{" "}
+						<Link to="/workspace/providers" className="text-primary font-medium underline underline-offset-2">
+							Model Providers
+						</Link>{" "}
+						and can be targeted directly inside Search Routing Rules.
+					</div>
+				</div>
+				<Button variant="outline" size="sm" asChild className="h-7 gap-1 text-xs">
+					<Link to="/workspace/providers">
+						Open Model Providers
+						<ArrowUpRight className="h-3.5 w-3.5" />
+					</Link>
+				</Button>
+			</div>
 
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="relative w-full max-w-sm">
@@ -106,9 +125,9 @@ export function SearchProvidersView() {
 					<TableHeader>
 						<TableRow>
 							<TableHead>Name</TableHead>
-							<TableHead>Type</TableHead>
-							<TableHead>Backend / Models</TableHead>
-							<TableHead>Authentication</TableHead>
+							<TableHead>Service</TableHead>
+							<TableHead>API Keys</TableHead>
+							<TableHead>Timeout</TableHead>
 							<TableHead>Budget & Rate Limit</TableHead>
 							<TableHead>Enabled</TableHead>
 							<TableHead className="text-right">Actions</TableHead>
@@ -126,10 +145,10 @@ export function SearchProvidersView() {
 								<TableCell colSpan={7} className="py-10 text-center">
 									<div className="mx-auto flex max-w-md flex-col items-center gap-2">
 										<Globe className="text-muted-foreground h-8 w-8" />
-										<p className="text-sm font-medium">No Search Providers Configured</p>
+										<p className="text-sm font-medium">No Dedicated Search Providers Configured</p>
 										<p className="text-muted-foreground text-xs">
-											Add an LLM Search Provider (such as Gemini 3.8 Flash or Perplexity Sonar using your existing Bifrost keys) or an
-											external search API (Tavily, Exa, Brave).
+											Add an external search API (Tavily, Exa, or Brave) with one or more API keys and a custom timeout, or target your
+											configured LLM providers directly in Search Routing Rules.
 										</p>
 										<Button size="sm" onClick={handleAdd} className="mt-2 gap-1.5">
 											<Plus className="h-4 w-4" />
@@ -141,6 +160,8 @@ export function SearchProvidersView() {
 						) : (
 							providers.map((prov) => {
 								const serviceLabel = SEARCH_SERVICE_OPTIONS.find((s) => s.value === prov.service_type)?.label || prov.service_type;
+								const totalKeys = (prov.keys || []).length;
+								const enabledKeys = (prov.keys || []).filter((k) => k.enabled !== false).length;
 								return (
 									<TableRow
 										key={prov.name}
@@ -154,42 +175,38 @@ export function SearchProvidersView() {
 										</TableCell>
 										<TableCell>
 											{prov.type === "llm" ? (
-												<Badge variant="secondary" className="gap-1 text-xs">
-													<Sparkles className="h-3 w-3" />
-													LLM Search
-												</Badge>
-											) : (
-												<Badge variant="outline" className="gap-1 text-xs">
-													<Globe className="h-3 w-3" />
-													Search Service
-												</Badge>
-											)}
-										</TableCell>
-										<TableCell>
-											{prov.type === "llm" ? (
 												<div className="flex flex-wrap items-center gap-1.5">
-													<Badge variant="outline" className="text-xs font-semibold">
-														{getProviderLabel(prov.llm_provider || "")}
+													<Badge variant="secondary" className="gap-1 text-xs">
+														<Sparkles className="h-3 w-3" />
+														Legacy LLM ({getProviderLabel(prov.llm_provider || "")})
 													</Badge>
-													{(prov.models || []).map((m) => (
-														<Badge key={m} variant="secondary" className="font-mono text-xs">
-															{m}
-														</Badge>
-													))}
 												</div>
 											) : (
-												<Badge variant="secondary" className="text-xs">
+												<Badge variant="secondary" className="gap-1 text-xs">
+													<Globe className="h-3 w-3" />
 													{serviceLabel}
 												</Badge>
 											)}
 										</TableCell>
 										<TableCell>
 											{prov.type === "llm" ? (
-												<span className="text-muted-foreground text-xs">Uses Bifrost Provider Keys</span>
+												<span className="text-muted-foreground text-xs">Managed in Model Providers</span>
+											) : (
+												<div className="flex items-center gap-1.5 text-xs">
+													<KeyRound className="text-muted-foreground h-3.5 w-3.5" />
+													<span>
+														{enabledKeys}/{totalKeys} enabled
+													</span>
+												</div>
+											)}
+										</TableCell>
+										<TableCell>
+											{prov.type === "llm" ? (
+												<span className="text-muted-foreground text-xs">Model Provider</span>
 											) : (
 												<div className="flex items-center gap-1 text-xs">
-													<KeyRound className="text-muted-foreground h-3.5 w-3.5" />
-													<span>{(prov.keys || []).length} key(s)</span>
+													<Clock className="text-muted-foreground h-3.5 w-3.5" />
+													<span>{prov.timeout_seconds && prov.timeout_seconds > 0 ? prov.timeout_seconds : 30}s</span>
 												</div>
 											)}
 										</TableCell>

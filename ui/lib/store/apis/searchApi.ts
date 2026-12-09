@@ -1,11 +1,13 @@
 import {
 	CreateSearchRoutingRuleRequest,
+	GetSearchLLMTargetsResponse,
 	GetSearchProvidersResponse,
 	GetSearchRoutingRulesParams,
 	GetSearchRoutingRulesResponse,
 	SearchProviderConfig,
 	SearchRoutingRule,
 	UpdateSearchRoutingRuleRequest,
+	ValidateSearchCELResponse,
 } from "@/lib/types/search";
 import { baseApi } from "./baseApi";
 
@@ -56,6 +58,18 @@ export const searchApi = baseApi.injectEndpoints({
 				method: "DELETE",
 			}),
 			invalidatesTags: ["SearchProviders"],
+		}),
+
+		getSearchLLMTargets: builder.query<GetSearchLLMTargetsResponse, void>({
+			query: () => "/search/llm-targets",
+		}),
+
+		validateSearchCEL: builder.mutation<ValidateSearchCELResponse, { cel_expression: string }>({
+			query: (body) => ({
+				url: "/search/routing-rules/validate-cel",
+				method: "POST",
+				body,
+			}),
 		}),
 
 		getSearchRoutingRules: builder.query<GetSearchRoutingRulesResponse, GetSearchRoutingRulesParams | void>({
@@ -113,6 +127,8 @@ export const {
 	useUpdateSearchProviderMutation,
 	useResetSearchProviderUsageMutation,
 	useDeleteSearchProviderMutation,
+	useGetSearchLLMTargetsQuery,
+	useValidateSearchCELMutation,
 	useGetSearchRoutingRulesQuery,
 	useGetSearchRoutingRuleQuery,
 	useCreateSearchRoutingRuleMutation,

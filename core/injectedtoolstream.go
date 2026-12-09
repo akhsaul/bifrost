@@ -8,6 +8,7 @@ import (
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 )
 
 // Streaming for provider-injected tools. One client stream spans several upstream
@@ -49,8 +50,9 @@ func (c *streamedCall) toolCall() schemas.ChatAssistantMessageToolCall {
 
 // injectedChatStream turns a sequence of upstream chat streams into one client stream.
 type injectedChatStream struct {
-	set   *injectedToolSet
-	depth int // turns started, including the current one
+	set     *injectedToolSet
+	depth   int // turns started, including the current one
+	onMixed func(injected, client []schemas.ChatAssistantMessageToolCall)
 
 	// Client stream identity, fixed by the first chunk of the first turn.
 	id         string
@@ -108,6 +110,15 @@ func (s *injectedChatStream) onChunk(resp *schemas.BifrostChatResponse, final bo
 		} else {
 			client = append(client, call.toolCall())
 		}
+	}
+	if len(injected) > 0 && len(client) > 0 && s.set.isOnlyGatewayWebSearch(injected) {
+		if s.onMixed != nil {
+			s.onMixed(injected, client)
+		}
+		s.more = false
+		terminal := s.clientChunk(resp, &schemas.ChatStreamResponseChoiceDelta{ToolCalls: client}, s.finish)
+		terminal.Usage = schemas.MergeBifrostLLMUsage(s.usage, s.turnUsage)
+		return append(emits, streamEmit{resp: terminal, terminal: true})
 	}
 	if len(injected) > 0 && s.depth < s.set.maxDepth {
 		s.more = true
@@ -490,6 +501,26 @@ func chainInjectedStream(ctx *schemas.BifrostContext, turns injectedStreamTurns,
 // startInjectedChatStream serves a streaming chat attempt whose provider injects tools.
 func (bifrost *Bifrost) startInjectedChatStream(ctx *schemas.BifrostContext, provider schemas.Provider, config *schemas.ProviderConfig, key schemas.Key, original *schemas.BifrostChatRequest, set *injectedToolSet, postHookRunner schemas.PostHookRunner, postHookSpanFinalizer func(context.Context)) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 	session := newInjectedChatStream(set)
+	if set != nil && set.gatewayWebSearch != nil {
+		session.onMixed = func(injected, client []schemas.ChatAssistantMessageToolCall) {
+			results := executeInjectedCalls(injected, func(call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
+				return bifrost.executeInjectedCall(ctx, set, call)
+			})
+			pending := make([]search.PendingWebSearchCall, 0, len(injected))
+			for i, call := range injected {
+				if i < len(results) && results[i] != nil {
+					pending = append(pending, search.PendingWebSearchCall{Call: call, Result: results[i]})
+				}
+			}
+			clientIDs := make([]string, 0, len(client))
+			for _, c := range client {
+				if c.ID != nil && *c.ID != "" {
+					clientIDs = append(clientIDs, *c.ID)
+				}
+			}
+			set.gatewayWebSearch.StorePendingMultiTool(clientIDs, pending)
+		}
+	}
 	turn := applyInjectedToolsChat(original, set)
 	return chainInjectedStream(ctx, injectedStreamTurns{
 		process: func(result *schemas.BifrostResponse, final bool) ([]clientEmit, bool) {
@@ -529,6 +560,26 @@ func (bifrost *Bifrost) startInjectedChatStream(ctx *schemas.BifrostContext, pro
 // injects tools.
 func (bifrost *Bifrost) startInjectedResponsesStream(ctx *schemas.BifrostContext, provider schemas.Provider, config *schemas.ProviderConfig, key schemas.Key, original *schemas.BifrostResponsesRequest, set *injectedToolSet, postHookRunner schemas.PostHookRunner, postHookSpanFinalizer func(context.Context)) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
 	session := newInjectedResponsesStream(set)
+	if set != nil && set.gatewayWebSearch != nil {
+		session.onMixed = func(injected, client []schemas.ChatAssistantMessageToolCall) {
+			results := executeInjectedCalls(injected, func(call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
+				return bifrost.executeInjectedCall(ctx, set, call)
+			})
+			pending := make([]search.PendingWebSearchCall, 0, len(injected))
+			for i, call := range injected {
+				if i < len(results) && results[i] != nil {
+					pending = append(pending, search.PendingWebSearchCall{Call: call, Result: results[i]})
+				}
+			}
+			clientIDs := make([]string, 0, len(client))
+			for _, c := range client {
+				if c.ID != nil && *c.ID != "" {
+					clientIDs = append(clientIDs, *c.ID)
+				}
+			}
+			set.gatewayWebSearch.StorePendingMultiTool(clientIDs, pending)
+		}
+	}
 	turn := applyInjectedToolsResponses(original, set)
 	return chainInjectedStream(ctx, injectedStreamTurns{
 		process: func(result *schemas.BifrostResponse, final bool) ([]clientEmit, bool) {
@@ -592,8 +643,9 @@ const (
 // under consecutive output indexes, sequence numbers without gaps, and one
 // response.completed whose output and usage cover all turns.
 type injectedResponsesStream struct {
-	set   *injectedToolSet
-	depth int
+	set     *injectedToolSet
+	depth   int
+	onMixed func(injected, client []schemas.ChatAssistantMessageToolCall)
 
 	responseID  *string
 	createdAt   int
@@ -614,6 +666,7 @@ type injectedResponsesStream struct {
 	held        []*schemas.BifrostResponsesStreamResponse // events waiting for the turn to show whether it calls an injected tool
 	replay      []schemas.ResponsesMessage                // completed items to send back as next turn's input
 	injected    []schemas.ChatAssistantMessageToolCall
+	clientCalls []schemas.ChatAssistantMessageToolCall
 	hasInjected bool
 	more        bool
 }
@@ -653,10 +706,11 @@ func (s *injectedResponsesStream) onEvent(ev *schemas.BifrostResponsesStreamResp
 	var emits []responsesEmit
 	if ev.Type == schemas.ResponsesStreamResponseTypeOutputItemAdded && ev.Item != nil && isFunctionCall(*ev.Item) &&
 		ev.Item.Name != nil && s.set.isInjected(*ev.Item.Name) {
-		// The turn calls an injected tool, so it is re-asked and its client calls are never
-		// answered: drop them, and release whatever was held behind them. On the last
-		// permitted turn nothing is re-asked, so the client calls stay, as in chat.
-		if s.depth < s.set.maxDepth && !s.sentCall {
+		isGatewaySearch := s.set.gatewayWebSearch != nil && s.set.webSearchName != "" && *ev.Item.Name == s.set.webSearchName
+		// The turn calls an injected tool. For MCP injected tools (not gateway web_search),
+		// client calls are dropped and re-asked; for gateway web_search, client calls stay held
+		// until turn end so mixed [client..., web_search] turns can strip web_search and forward client calls.
+		if !isGatewaySearch && s.depth < s.set.maxDepth && !s.sentCall {
 			s.dropClientCalls()
 			emits = s.releaseHeld()
 		}
@@ -790,6 +844,18 @@ func (s *injectedResponsesStream) recordDone(route itemRoute, item schemas.Respo
 	switch route {
 	case routeVisible:
 		s.replay = append(s.replay, item)
+	case routeClient:
+		if isFunctionCall(item) {
+			arguments := ""
+			if item.Arguments != nil {
+				arguments = *item.Arguments
+			}
+			s.clientCalls = append(s.clientCalls, schemas.ChatAssistantMessageToolCall{
+				ID:       item.CallID,
+				Type:     new("function"),
+				Function: schemas.ChatAssistantMessageToolCallFunction{Name: item.Name, Arguments: arguments},
+			})
+		}
 	case routeInjected:
 		s.replay = append(s.replay, item)
 		if call, ok := injectedResponsesCall(item, s.set); ok {
@@ -805,7 +871,28 @@ func (s *injectedResponsesStream) onTurnEnd(ev *schemas.BifrostResponsesStreamRe
 		turnUsage = ev.Response.Usage.ToBifrostLLMUsage()
 	}
 	s.usage = schemas.MergeBifrostLLMUsage(s.usage, turnUsage)
+	if len(s.injected) > 0 && len(s.clientCalls) > 0 && s.set.isOnlyGatewayWebSearch(s.injected) && !s.sentCall {
+		if s.onMixed != nil {
+			s.onMixed(s.injected, s.clientCalls)
+		}
+		s.more = false
+		emits := s.releaseHeld()
+		terminal := s.renumber(ev, nil)
+		response := schemas.BifrostResponsesResponse{}
+		if ev.Response != nil {
+			response = *ev.Response
+		}
+		if s.responseID != nil {
+			response.ID = s.responseID
+			response.CreatedAt = s.createdAt
+		}
+		response.Output = s.output
+		response.Usage = s.usage.ToResponsesResponseUsage()
+		terminal.Response = &response
+		return append(emits, responsesEmit{event: terminal, terminal: true})
+	}
 	if len(s.injected) > 0 && s.depth < s.set.maxDepth && !s.sentCall {
+		s.dropClientCalls()
 		s.more = true
 		return nil
 	}
@@ -853,7 +940,7 @@ func (s *injectedResponsesStream) endTurn() ([]schemas.ResponsesMessage, []schem
 	replay, injected := s.replay, s.injected
 	s.depth++
 	s.routes, s.indexes, s.itemRoutes = nil, nil, nil
-	s.held, s.replay, s.injected = nil, nil, nil
+	s.held, s.replay, s.injected, s.clientCalls = nil, nil, nil, nil
 	s.holding, s.live, s.sentCall, s.hasInjected, s.more = false, false, false, false, false
 	s.heldText = 0
 	return replay, injected

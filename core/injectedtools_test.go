@@ -3,9 +3,11 @@ package bifrost
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 	"github.com/maximhq/bifrost/core/toolsearch"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1122,11 +1124,29 @@ func BenchmarkWithGatewayToolSearch_NoDeferredTools(b *testing.B) {
 }
 
 type fakeWebSearchExec struct {
-	enabled bool
-	called  int
+	enabled      bool
+	rulesEnabled bool
+	matchedRule  *schemas.SearchRoutingRule
+	called       int
+	pending      map[string][]search.PendingWebSearchCall
 }
 
 func (f *fakeWebSearchExec) HasEnabledProviders() bool { return f.enabled }
+func (f *fakeWebSearchExec) HasEnabledRules() bool     { return f.rulesEnabled }
+func (f *fakeWebSearchExec) MatchRule(_ *schemas.BifrostContext, _ *schemas.BifrostRequest, _ *search.SearchEvalInput) *schemas.SearchRoutingRule {
+	return f.matchedRule
+}
+func (f *fakeWebSearchExec) ExecuteSearchWithRule(_ *schemas.BifrostContext, _ *schemas.SearchRoutingRule, req *schemas.BifrostSearchRequest) (*schemas.BifrostSearchResponse, *schemas.BifrostError) {
+	f.called++
+	return &schemas.BifrostSearchResponse{
+		Query:    req.Query,
+		Provider: "exa",
+		Answer:   "search result via router",
+		Results: []schemas.SearchResultItem{
+			{Title: "Exa Result", URL: "https://exa.ai/doc", Content: "snippet"},
+		},
+	}, nil
+}
 func (f *fakeWebSearchExec) ExecuteToolCall(_ *schemas.BifrostContext, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
 	f.called++
 	out := "search result via router"
@@ -1136,8 +1156,28 @@ func (f *fakeWebSearchExec) ExecuteToolCall(_ *schemas.BifrostContext, call sche
 		ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: call.ID},
 	}
 }
+func (f *fakeWebSearchExec) ExecuteToolCallWithRule(ctx *schemas.BifrostContext, _ *schemas.SearchRoutingRule, call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
+	return f.ExecuteToolCall(ctx, call)
+}
+func (f *fakeWebSearchExec) StorePendingMultiTool(ids []string, calls []search.PendingWebSearchCall) {
+	if f.pending == nil {
+		f.pending = make(map[string][]search.PendingWebSearchCall)
+	}
+	for _, id := range ids {
+		f.pending[id] = calls
+	}
+}
+func (f *fakeWebSearchExec) ConsumePendingMultiTool(ids []string) []search.PendingWebSearchCall {
+	for _, id := range ids {
+		if calls, ok := f.pending[id]; ok {
+			delete(f.pending, id)
+			return calls
+		}
+	}
+	return nil
+}
 
-func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t *testing.T) {
+func TestWithGatewayWebSearch_RuleGatedAndNoAutoInject(t *testing.T) {
 	exec := &fakeWebSearchExec{enabled: true}
 
 	// 1. Explicit bifrostInternal/web_search in ProviderConfig.InjectedTools
@@ -1154,7 +1194,7 @@ func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t 
 	require.NotNil(t, set)
 	assert.True(t, set.isInjected("web_search"))
 
-	// 2. Client sends web_search_options to a model/provider without native search (e.g. Ollama / Groq / vLLM)
+	// 2. Unsolicited auto-inject MUST NOT fire when no Search Routing Rule matched (even on Ollama)
 	autoReq := &schemas.BifrostRequest{
 		RequestType: schemas.ChatCompletionRequest,
 		ChatRequest: &schemas.BifrostChatRequest{
@@ -1162,22 +1202,97 @@ func TestWithGatewayWebSearch_AutoInjectsForNonSearchProviderOrExplicitConfig(t 
 			Params: &schemas.ChatParameters{WebSearchOptions: &schemas.ChatWebSearchOptions{}},
 		},
 	}
-	autoSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Ollama, "argon")
-	require.NotNil(t, autoSet)
-	assert.True(t, autoSet.isInjected("web_search"))
+	assert.Nil(t, withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Ollama, "argon"))
+	assert.Nil(t, withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.OpenAI, "gpt-4.1"))
+	assert.Nil(t, withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Antigravity, "gemini-3.5-flash-lite"))
 
-	// 3. Native web-search provider (OpenAI, Antigravity) without explicit override keeps native web search
-	nativeSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.OpenAI, "gpt-4.1")
-	assert.Nil(t, nativeSet)
-	agNativeSet := withGatewayWebSearch(nil, nil, exec, nil, autoReq, schemas.Antigravity, "gemini-3.5-flash-lite")
-	assert.Nil(t, agNativeSet)
+	// 3. When a Search Routing Rule matched (attached to ctx), gateway web_search IS injected
+	matchedCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	matchedRule := &schemas.SearchRoutingRule{ID: "rule-1", Name: "Route to Exa"}
+	matchedCtx.SetValue(schemas.BifrostContextKeyMatchedSearchRule, matchedRule)
+	ruleSet := withGatewayWebSearch(matchedCtx, nil, exec, nil, autoReq, schemas.Antigravity, "gemini-3.5-flash-lite")
+	require.NotNil(t, ruleSet)
+	assert.True(t, ruleSet.isInjected("web_search"))
+	assert.Equal(t, matchedRule, ruleSet.matchedSearchRule)
 
 	// 4. Recursion guard: internal gateway web_search calls must never inject web_search again,
-	// even when bifrostInternal/web_search is explicitly configured on the target provider.
+	// even when bifrostInternal/web_search or MatchedSearchRule is set.
 	inSearchCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	inSearchCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+	inSearchCtx.SetValue(schemas.BifrostContextKeyMatchedSearchRule, matchedRule)
 	assert.Nil(t, withGatewayWebSearch(inSearchCtx, nil, exec, explicitCfg, chatReq, schemas.Ollama, "argon"))
 	assert.Nil(t, withGatewayWebSearch(inSearchCtx, nil, exec, nil, autoReq, schemas.Ollama, "argon"))
+}
+
+func TestMultiToolWebSearch_StripsAndMergesAcrossTurns(t *testing.T) {
+	exec := &fakeWebSearchExec{enabled: true, rulesEnabled: true}
+	set := &injectedToolSet{
+		tools:            []schemas.ChatTool{search.GatewaySearchTool()},
+		targets:          make(map[string]injectedTarget),
+		mcpNames:         make(map[string]string),
+		webSearchName:    schemas.InjectedToolNameWebSearch,
+		gatewayWebSearch: exec,
+		maxDepth:         5,
+	}
+
+	dispatchCalls := 0
+	resp, err := runInjectedChatLoop(&schemas.BifrostChatRequest{
+		Model: "gemini-3.5-flash-lite",
+		Input: []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("check files and search")}}},
+	}, set, func(_ *schemas.BifrostChatRequest) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
+		dispatchCalls++
+		return &schemas.BifrostChatResponse{
+			Choices: []schemas.BifrostResponseChoice{{
+				Index:        0,
+				FinishReason: new("tool_calls"),
+				ChatNonStreamResponseChoice: &schemas.ChatNonStreamResponseChoice{
+					Message: &schemas.ChatMessage{
+						Role: schemas.ChatMessageRoleAssistant,
+						ChatAssistantMessage: &schemas.ChatAssistantMessage{
+							ToolCalls: []schemas.ChatAssistantMessageToolCall{
+								{Index: 0, ID: new("call_read_1"), Type: new("function"), Function: schemas.ChatAssistantMessageToolCallFunction{Name: new("read_file"), Arguments: `{"path":"a.go"}`}},
+								{Index: 1, ID: new("call_bash_2"), Type: new("function"), Function: schemas.ChatAssistantMessageToolCallFunction{Name: new("bash"), Arguments: `{"cmd":"ls"}`}},
+								{Index: 2, ID: new("call_ws_3"), Type: new("function"), Function: schemas.ChatAssistantMessageToolCallFunction{Name: new("web_search"), Arguments: `{"query":"go 1.27"}`}},
+							},
+						},
+					},
+				},
+			}},
+		}, nil
+	}, func(call schemas.ChatAssistantMessageToolCall) *schemas.ChatMessage {
+		return exec.ExecuteToolCall(nil, call)
+	})
+	require.Nil(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, 1, dispatchCalls, "mixed turn must return client tools immediately without extra LLM round-trip")
+	assert.Equal(t, 1, exec.called, "web_search must be executed once against search router")
+	clientCalls := resp.Choices[0].Message.ToolCalls
+	require.Len(t, clientCalls, 2, "web_search must be stripped from client-facing response")
+	assert.Equal(t, "read_file", *clientCalls[0].Function.Name)
+	assert.Equal(t, "bash", *clientCalls[1].Function.Name)
+
+	// Turn 2: client submits read_file + bash results; Bifrost splices web_search call + result alongside them.
+	turn2 := &schemas.BifrostRequest{
+		RequestType: schemas.ChatCompletionRequest,
+		ChatRequest: &schemas.BifrostChatRequest{
+			Model: "gemini-3.5-flash-lite",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("check files and search")}},
+				{
+					Role:                 schemas.ChatMessageRoleAssistant,
+					ChatAssistantMessage: &schemas.ChatAssistantMessage{ToolCalls: clientCalls},
+				},
+				{Role: schemas.ChatMessageRoleTool, Content: &schemas.ChatMessageContent{ContentStr: new("file content")}, ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: new("call_read_1")}},
+				{Role: schemas.ChatMessageRoleTool, Content: &schemas.ChatMessageContent{ContentStr: new("ls output")}, ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: new("call_bash_2")}},
+			},
+		},
+	}
+	splicePendingMultiToolResults(exec, turn2)
+	require.Len(t, turn2.ChatRequest.Input, 5)
+	assert.Len(t, turn2.ChatRequest.Input[1].ChatAssistantMessage.ToolCalls, 3)
+	assert.Equal(t, "call_ws_3", *turn2.ChatRequest.Input[1].ChatAssistantMessage.ToolCalls[2].ID)
+	assert.Equal(t, "call_ws_3", *turn2.ChatRequest.Input[4].ChatToolMessage.ToolCallID)
+	assert.Equal(t, "search result via router", *turn2.ChatRequest.Input[4].Content.ContentStr)
 }
 
 func BenchmarkWithGatewayWebSearch_NoWebSearch(b *testing.B) {
@@ -1192,4 +1307,195 @@ func BenchmarkWithGatewayWebSearch_NoWebSearch(b *testing.B) {
 			b.Fatal("unexpected web search injection")
 		}
 	}
+}
+
+type spyLLMPlugin struct {
+	name      string
+	preCalls  int
+	onPreHook func(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) error
+}
+
+func (s *spyLLMPlugin) GetName() string { return s.name }
+func (s *spyLLMPlugin) PreRequestHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) error {
+	s.preCalls++
+	if s.onPreHook != nil {
+		return s.onPreHook(ctx, req)
+	}
+	return nil
+}
+func (s *spyLLMPlugin) PreLLMHook(_ *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
+	return req, nil, nil
+}
+func (s *spyLLMPlugin) PostLLMHook(_ *schemas.BifrostContext, resp *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
+	return resp, err, nil
+}
+func (s *spyLLMPlugin) Cleanup() error { return nil }
+
+func TestRunPreDispatchSearchGate(t *testing.T) {
+	newTestBifrost := func(exec *fakeWebSearchExec, plugins ...schemas.LLMPlugin) *Bifrost {
+		b := &Bifrost{
+			logger:            NewDefaultLogger(schemas.LogLevelError),
+			webSearchExecutor: exec,
+		}
+		b.tracer.Store(&tracerWrapper{tracer: &schemas.NoOpTracer{}})
+		b.llmPlugins.Store(&plugins)
+		b.mcpPlugins.Store(&[]schemas.MCPPlugin{})
+		b.a2aPlugins.Store(&[]schemas.A2APlugin{})
+		b.relayPlugins.Store(&[]schemas.RelayPlugin{})
+		b.pluginPipelinePool = sync.Pool{New: func() any { return &PluginPipeline{} }}
+		return b
+	}
+
+	t.Run("zero rules passes through untouched and runs all PreRequestHooks", func(t *testing.T) {
+		exec := &fakeWebSearchExec{enabled: true, rulesEnabled: false}
+		gov := &spyLLMPlugin{name: "governance"}
+		routing := &spyLLMPlugin{name: "routing"}
+		b := newTestBifrost(exec, gov, routing)
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer ctx.Cancel()
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Model: "gemini-3.5-flash-lite",
+				Input: []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("latest news")}}},
+				Params: &schemas.ChatParameters{
+					Tools: []schemas.ChatTool{{Type: schemas.ChatToolType("web_search")}},
+				},
+			},
+		}
+		p := b.getPluginPipeline()
+		defer b.releasePluginPipeline(p)
+		resp, stream, err, handled := b.runPreDispatchSearchGate(ctx, p, req, false)
+		assert.False(t, handled)
+		assert.Nil(t, resp)
+		assert.Nil(t, stream)
+		assert.Nil(t, err)
+		assert.Equal(t, 0, exec.called)
+		assert.Equal(t, 1, gov.preCalls)
+		assert.Equal(t, 1, routing.preCalls)
+	})
+
+	t.Run("pure web search matched by rule short-circuits sync and streaming without running routing hook", func(t *testing.T) {
+		rule := &schemas.SearchRoutingRule{ID: "r1", Name: "Rule Exa"}
+		exec := &fakeWebSearchExec{enabled: true, rulesEnabled: true, matchedRule: rule}
+		gov := &spyLLMPlugin{
+			name: "governance",
+			onPreHook: func(ctx *schemas.BifrostContext, _ *schemas.BifrostRequest) error {
+				ctx.SetValue(schemas.BifrostContextKeyVirtualKey, "vk-1")
+				return nil
+			},
+		}
+		routing := &spyLLMPlugin{name: "routing"}
+		b := newTestBifrost(exec, gov, routing)
+
+		// Chat sync short-circuit
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer ctx.Cancel()
+		chatReq := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Model: "gemini-3.5-flash-lite",
+				Input: []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("search bifrost")}}},
+				Params: &schemas.ChatParameters{
+					Tools: []schemas.ChatTool{{Type: schemas.ChatToolType("web_search")}},
+				},
+			},
+		}
+		p := b.getPluginPipeline()
+		resp, _, err, handled := b.runPreDispatchSearchGate(ctx, p, chatReq, false)
+		b.releasePluginPipeline(p)
+		require.True(t, handled)
+		require.Nil(t, err)
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.ChatResponse)
+		assert.Equal(t, schemas.ModelProvider("exa"), resp.ChatResponse.ExtraFields.Provider)
+		assert.Equal(t, []string{"https://exa.ai/doc"}, resp.ChatResponse.Citations)
+		assert.Equal(t, 1, gov.preCalls, "governance PreRequestHook must run before CEL")
+		assert.Equal(t, 0, routing.preCalls, "regular routing plugin must NOT run for short-circuited pure search")
+
+		// Responses stream short-circuit
+		ctxStream := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer ctxStream.Cancel()
+		respStreamReq := &schemas.BifrostRequest{
+			RequestType: schemas.ResponsesStreamRequest,
+			ResponsesRequest: &schemas.BifrostResponsesRequest{
+				Model: "gpt-4.1",
+				Input: []schemas.ResponsesMessage{{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("bifrost streaming search")}}},
+				Params: &schemas.ResponsesParameters{
+					Tools: []schemas.ResponsesTool{{Type: schemas.ResponsesToolTypeWebSearch}},
+				},
+			},
+		}
+		p2 := b.getPluginPipeline()
+		_, ch, streamErr, streamHandled := b.runPreDispatchSearchGate(ctxStream, p2, respStreamReq, true)
+		b.releasePluginPipeline(p2)
+		require.True(t, streamHandled)
+		require.Nil(t, streamErr)
+		require.NotNil(t, ch)
+		var count int
+		for range ch {
+			count++
+		}
+		assert.GreaterOrEqual(t, count, 1)
+	})
+
+	t.Run("multi-tool matched rule attaches rule to context and continues normal pipeline", func(t *testing.T) {
+		rule := &schemas.SearchRoutingRule{ID: "r2", Name: "Mixed Rule"}
+		exec := &fakeWebSearchExec{enabled: true, rulesEnabled: true, matchedRule: rule}
+		gov := &spyLLMPlugin{name: "governance"}
+		routing := &spyLLMPlugin{name: "routing"}
+		b := newTestBifrost(exec, gov, routing)
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer ctx.Cancel()
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Model: "gemini-3.5-flash-lite",
+				Input: []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("read a.go and search")}}},
+				Params: &schemas.ChatParameters{
+					Tools: []schemas.ChatTool{
+						{Type: schemas.ChatToolTypeFunction, Function: &schemas.ChatToolFunction{Name: "read_file"}},
+						{Type: schemas.ChatToolType("web_search")},
+					},
+				},
+			},
+		}
+		p := b.getPluginPipeline()
+		defer b.releasePluginPipeline(p)
+		resp, _, err, handled := b.runPreDispatchSearchGate(ctx, p, req, false)
+		assert.False(t, handled)
+		assert.Nil(t, resp)
+		assert.Nil(t, err)
+		assert.Equal(t, rule, ctx.Value(schemas.BifrostContextKeyMatchedSearchRule))
+		assert.Equal(t, 1, gov.preCalls, "governance should run once")
+		assert.Equal(t, 1, routing.preCalls, "routing should run once after governance")
+	})
+
+	t.Run("recursion guard skips search gate when InGatewayWebSearch is true", func(t *testing.T) {
+		rule := &schemas.SearchRoutingRule{ID: "r1", Name: "Rule Exa"}
+		exec := &fakeWebSearchExec{enabled: true, rulesEnabled: true, matchedRule: rule}
+		routing := &spyLLMPlugin{name: "routing"}
+		b := newTestBifrost(exec, routing)
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		defer ctx.Cancel()
+		ctx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+		req := &schemas.BifrostRequest{
+			RequestType: schemas.ChatCompletionRequest,
+			ChatRequest: &schemas.BifrostChatRequest{
+				Model: "gemini-2.5-flash",
+				Params: &schemas.ChatParameters{
+					Tools: []schemas.ChatTool{{Type: schemas.ChatToolType("web_search")}},
+				},
+			},
+		}
+		p := b.getPluginPipeline()
+		defer b.releasePluginPipeline(p)
+		_, _, _, handled := b.runPreDispatchSearchGate(ctx, p, req, false)
+		assert.False(t, handled)
+		assert.Equal(t, 0, exec.called)
+		assert.Equal(t, 1, routing.preCalls)
+	})
 }

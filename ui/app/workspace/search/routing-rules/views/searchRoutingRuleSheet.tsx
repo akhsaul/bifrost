@@ -1,34 +1,37 @@
 import { CustomerSelector } from "@/components/entitySelectors/customerSelector";
 import { TeamSelector } from "@/components/entitySelectors/teamSelector";
 import { VirtualKeySelector } from "@/components/entitySelectors/virtualKeySelector";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ModelSelector } from "@/components/ui/modelSelector";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { getErrorMessage } from "@/lib/store";
-import { useGetAllKeysQuery } from "@/lib/store/apis/providersApi";
 import {
 	useCreateSearchRoutingRuleMutation,
+	useGetSearchLLMTargetsQuery,
 	useGetSearchProvidersQuery,
 	useUpdateSearchRoutingRuleMutation,
+	useValidateSearchCELMutation,
 } from "@/lib/store/apis/searchApi";
 import { ROUTING_RULE_SCOPES } from "@/lib/types/routingRules";
 import {
 	CreateSearchRoutingRuleRequest,
+	SearchLLMTargetProvider,
 	SearchProviderConfig,
 	SearchRoutingFallback,
 	SearchRoutingRule,
 	SearchRoutingStrategy,
 	SearchRoutingTarget,
+	SearchTargetType,
 } from "@/lib/types/search";
 import { validateRoutingRules } from "@/lib/utils/celConverterRouting";
 import { isValidRuleGroupType, normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
-import { Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { RuleGroupType } from "react-querybuilder";
 import { toast } from "sonner";
@@ -49,6 +52,26 @@ function initialConditionMode(rule?: SearchRoutingRule | null): ConditionMode {
 		return "builder";
 	}
 	return rule.cel_expression?.trim() ? "cel" : "builder";
+}
+
+function inferTargetType(
+	explicitType: SearchTargetType | undefined,
+	providerName: string,
+	modelName: string | undefined,
+	dedicatedMap: Map<string, SearchProviderConfig>,
+	llmMap: Map<string, SearchLLMTargetProvider>,
+): SearchTargetType {
+	if (explicitType === "service" || explicitType === "llm") {
+		return explicitType;
+	}
+	const sp = dedicatedMap.get(providerName);
+	if (sp) {
+		return sp.type === "llm" ? "llm" : "service";
+	}
+	if (modelName?.trim() || llmMap.has(providerName)) {
+		return "llm";
+	}
+	return "service";
 }
 
 // Lazy-load CEL builder (heavy dependency tree).
@@ -72,11 +95,15 @@ interface SearchRoutingRuleSheetProps {
 export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: SearchRoutingRuleSheetProps) {
 	const isEditing = !!editingRule;
 	const { data: searchProvidersData } = useGetSearchProvidersQuery();
-	const searchProviders = searchProvidersData?.providers ?? [];
-	const { data: allBifrostKeys = [] } = useGetAllKeysQuery();
+	const allSearchProviders = searchProvidersData?.providers ?? [];
+	const dedicatedProviders = useMemo(() => allSearchProviders.filter((p) => p.type !== "llm"), [allSearchProviders]);
+
+	const { data: llmTargetsData } = useGetSearchLLMTargetsQuery();
+	const llmTargets = llmTargetsData?.providers ?? [];
 
 	const [createRule, { isLoading: isCreating }] = useCreateSearchRoutingRuleMutation();
 	const [updateRule, { isLoading: isUpdating }] = useUpdateSearchRoutingRuleMutation();
+	const [validateSearchCEL, { isLoading: isValidatingCEL }] = useValidateSearchCELMutation();
 	const isLoading = isCreating || isUpdating;
 
 	const [name, setName] = useState("");
@@ -90,38 +117,45 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 	const [conditionMode, setConditionMode] = useState<ConditionMode>("builder");
 	const [builderKey, setBuilderKey] = useState(0);
 	const [celError, setCelError] = useState<string | null>(null);
+	const [celValid, setCelValid] = useState<boolean>(false);
 	const [strategy, setStrategy] = useState<SearchRoutingStrategy>("priority");
-	const [targets, setTargets] = useState<SearchRoutingTarget[]>([{ provider: "", model: "", key_id: "", weight: 1, priority: 1 }]);
+	const [targets, setTargets] = useState<SearchRoutingTarget[]>([
+		{ target_type: "service", provider: "", model: "", key_id: "", weight: 1, priority: 1 },
+	]);
 	const [fallbacks, setFallbacks] = useState<SearchRoutingFallback[]>([]);
 
-	const providerMap = useMemo(() => {
+	const dedicatedMap = useMemo(() => {
 		const map = new Map<string, SearchProviderConfig>();
-		for (const p of searchProviders) {
+		for (const p of allSearchProviders) {
 			map.set(p.name, p);
 		}
 		return map;
-	}, [searchProviders]);
+	}, [allSearchProviders]);
 
-	const availableProviders = useMemo(() => {
-		const names = new Set<string>(searchProviders.map((p) => p.name));
-		for (const t of targets) {
-			if (t.provider?.trim()) names.add(t.provider.trim());
+	const llmTargetMap = useMemo(() => {
+		const map = new Map<string, SearchLLMTargetProvider>();
+		for (const p of llmTargets) {
+			map.set(p.provider, p);
 		}
-		for (const fb of fallbacks) {
-			if (fb.provider?.trim()) names.add(fb.provider.trim());
-		}
+		return map;
+	}, [llmTargets]);
+
+	const availableConditionProviders = useMemo(() => {
+		const names = new Set<string>();
+		for (const p of dedicatedProviders) names.add(p.name);
+		for (const p of llmTargets) names.add(p.provider);
 		return Array.from(names);
-	}, [searchProviders, targets, fallbacks]);
+	}, [dedicatedProviders, llmTargets]);
 
-	const availableModels = useMemo(() => {
+	const availableConditionModels = useMemo(() => {
 		const models = new Set<string>();
-		for (const p of searchProviders) {
+		for (const p of llmTargets) {
 			for (const m of p.models || []) {
 				if (m.trim()) models.add(m.trim());
 			}
 		}
 		return Array.from(models);
-	}, [searchProviders]);
+	}, [llmTargets]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -137,19 +171,28 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			setConditionMode(initialConditionMode(editingRule));
 			setBuilderKey((prev) => prev + 1);
 			setCelError(null);
+			setCelValid(false);
 			setStrategy(editingRule.strategy || "priority");
 			setTargets(
 				editingRule.targets && editingRule.targets.length > 0
 					? editingRule.targets.map((t, idx) => ({
+							target_type: inferTargetType(t.target_type, t.provider, t.model, dedicatedMap, llmTargetMap),
 							provider: t.provider || "",
 							model: t.model || "",
 							key_id: t.key_id || "",
 							weight: t.weight ?? 1,
 							priority: t.priority ?? idx + 1,
 						}))
-					: [{ provider: "", model: "", key_id: "", weight: 1, priority: 1 }],
+					: [{ target_type: "service", provider: "", model: "", key_id: "", weight: 1, priority: 1 }],
 			);
-			setFallbacks((editingRule.fallbacks || []).map((fb) => ({ ...fb })));
+			setFallbacks(
+				(editingRule.fallbacks || []).map((fb) => ({
+					target_type: inferTargetType(fb.target_type, fb.provider, fb.model, dedicatedMap, llmTargetMap),
+					provider: fb.provider || "",
+					model: fb.model || "",
+					key_id: fb.key_id || "",
+				})),
+			);
 		} else {
 			setName("");
 			setDescription("");
@@ -162,8 +205,9 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			setConditionMode("builder");
 			setBuilderKey((prev) => prev + 1);
 			setCelError(null);
+			setCelValid(false);
 			setStrategy("priority");
-			setTargets([{ provider: "", model: "", key_id: "", weight: 1, priority: 1 }]);
+			setTargets([{ target_type: "service", provider: "", model: "", key_id: "", weight: 1, priority: 1 }]);
 			setFallbacks([]);
 		}
 	}, [editingRule, open]);
@@ -172,6 +216,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 		setCelExpression(expression);
 		setQuery(newQuery);
 		setCelError(null);
+		setCelValid(false);
 	}, []);
 
 	const handleModeChange = useCallback((mode: ConditionMode) => {
@@ -179,15 +224,47 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 		setCelError(null);
 	}, []);
 
+	const handleValidateCEL = async (): Promise<boolean> => {
+		const trimmed = celExpression.trim();
+		if (!trimmed) {
+			setCelError(null);
+			setCelValid(true);
+			return true;
+		}
+		try {
+			const res = await validateSearchCEL({ cel_expression: trimmed }).unwrap();
+			if (!res.valid) {
+				setCelValid(false);
+				setCelError(res.error || "Invalid CEL expression");
+				return false;
+			}
+			setCelError(null);
+			setCelValid(true);
+			return true;
+		} catch (err) {
+			const msg = getErrorMessage(err);
+			setCelValid(false);
+			setCelError(msg);
+			return false;
+		}
+	};
+
 	const addTarget = () => {
 		if (strategy === "priority") {
 			const maxPrio = targets.reduce((max, t) => Math.max(max, t.priority || 0), 0);
-			setTargets((prev) => [...prev, { provider: "", model: "", key_id: "", weight: 1, priority: maxPrio + 1 }]);
+			setTargets((prev) => [...prev, { target_type: "service", provider: "", model: "", key_id: "", weight: 1, priority: maxPrio + 1 }]);
 		} else {
 			const remaining = Math.max(0, 1 - targets.reduce((sum, t) => sum + (t.weight || 0), 0));
 			setTargets((prev) => [
 				...prev,
-				{ provider: "", model: "", key_id: "", weight: Number.parseFloat(remaining.toFixed(4)) || 0.5, priority: prev.length + 1 },
+				{
+					target_type: "service",
+					provider: "",
+					model: "",
+					key_id: "",
+					weight: Number.parseFloat(remaining.toFixed(4)) || 0.5,
+					priority: prev.length + 1,
+				},
 			]);
 		}
 	};
@@ -201,7 +278,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 	};
 
 	const addFallback = () => {
-		setFallbacks((prev) => [...prev, { provider: "", model: "", key_id: "" }]);
+		setFallbacks((prev) => [...prev, { target_type: "service", provider: "", model: "", key_id: "" }]);
 	};
 
 	const removeFallback = (index: number) => {
@@ -226,8 +303,24 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			return;
 		}
 		if (targets.length === 0 || targets.some((t) => !t.provider.trim())) {
-			toast.error("Every routing target must select a Search Provider");
+			toast.error("Every routing target must select a provider");
 			return;
+		}
+		for (let i = 0; i < targets.length; i++) {
+			const t = targets[i];
+			const tt = t.target_type || "service";
+			if (tt === "llm" && !t.model?.trim()) {
+				toast.error(`Target ${i + 1}: select a web-search-capable model for LLM target ${t.provider}`);
+				return;
+			}
+		}
+		for (let i = 0; i < fallbacks.length; i++) {
+			const fb = fallbacks[i];
+			if (!fb.provider.trim()) continue;
+			if ((fb.target_type || "service") === "llm" && !fb.model?.trim()) {
+				toast.error(`Fallback ${i + 1}: select a web-search-capable model for LLM fallback ${fb.provider}`);
+				return;
+			}
 		}
 		if (strategy !== "priority" && Math.abs(totalWeight - 1) > 0.001) {
 			toast.error(`Target weights must sum to 1 (current: ${totalWeight.toFixed(4)})`);
@@ -242,11 +335,19 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			}
 		}
 
-		const validFallbacks = fallbacks
+		// Validate CEL expression against backend cel-go compiler before saving.
+		const celOk = await handleValidateCEL();
+		if (!celOk) {
+			toast.error("Fix the CEL expression error before saving");
+			return;
+		}
+
+		const validFallbacks: SearchRoutingFallback[] = fallbacks
 			.filter((fb) => fb.provider.trim().length > 0)
 			.map((fb) => ({
+				target_type: fb.target_type || "service",
 				provider: fb.provider.trim(),
-				model: fb.model?.trim() || undefined,
+				model: (fb.target_type || "service") === "llm" ? fb.model?.trim() || undefined : undefined,
 				key_id: fb.key_id?.trim() || undefined,
 			}));
 
@@ -260,13 +361,17 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			scope,
 			scope_id: scope === "global" ? undefined : scopeId.trim() || undefined,
 			priority,
-			targets: targets.map((t, idx) => ({
-				provider: t.provider.trim(),
-				model: t.model?.trim() || undefined,
-				key_id: t.key_id?.trim() || undefined,
-				weight: strategy === "priority" ? 1 : t.weight,
-				priority: strategy === "priority" ? t.priority || idx + 1 : undefined,
-			})),
+			targets: targets.map((t, idx) => {
+				const tt = t.target_type || "service";
+				return {
+					target_type: tt,
+					provider: t.provider.trim(),
+					model: tt === "llm" ? t.model?.trim() || undefined : undefined,
+					key_id: t.key_id?.trim() || undefined,
+					weight: strategy === "priority" ? 1 : t.weight,
+					priority: strategy === "priority" ? t.priority || idx + 1 : undefined,
+				};
+			}),
 			fallbacks: validFallbacks,
 		};
 
@@ -281,23 +386,72 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			onOpenChange(false);
 		} catch (err) {
 			const message = getErrorMessage(err);
-			if (conditionMode === "cel" && /cel expression/i.test(message)) {
+			if (/cel/i.test(message)) {
 				setCelError(message);
-				return;
 			}
 			toast.error(message);
 		}
 	};
 
-	const getAvailableKeysForSearchProvider = (sp?: SearchProviderConfig) => {
-		if (!sp) return [];
-		if (sp.type === "service") {
-			return (sp.keys || []).map((k) => ({ id: k.id || k.name, name: k.name }));
+	const renderTargetWarning = (targetType: SearchTargetType, providerName: string, modelName?: string) => {
+		if (!providerName.trim()) return null;
+		if (targetType === "service") {
+			const sp = dedicatedMap.get(providerName);
+			if (!sp) {
+				return (
+					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+						<span>Dedicated search provider &ldquo;{providerName}&rdquo; was not found in /workspace/search/providers.</span>
+					</div>
+				);
+			}
+			if (sp.enabled === false) {
+				return (
+					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+						<span>Dedicated search provider &ldquo;{providerName}&rdquo; is currently disabled and will be skipped.</span>
+					</div>
+				);
+			}
+			const enabledKeys = (sp.keys || []).filter((k) => k.enabled !== false);
+			if (sp.type === "service" && enabledKeys.length === 0) {
+				return (
+					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+						<span>Dedicated search provider &ldquo;{providerName}&rdquo; has no enabled API keys.</span>
+					</div>
+				);
+			}
+		} else {
+			const llmProv = llmTargetMap.get(providerName);
+			if (!llmProv) {
+				return (
+					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+						<span>LLM provider &ldquo;{providerName}&rdquo; has no web-search-capable models configured in /workspace/providers.</span>
+					</div>
+				);
+			}
+			if (modelName && !llmProv.models.includes(modelName)) {
+				return (
+					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+						<span>Model &ldquo;{modelName}&rdquo; is not listed as web-search-capable on {providerName}.</span>
+					</div>
+				);
+			}
 		}
-		if (sp.type === "llm" && sp.llm_provider) {
-			return allBifrostKeys.filter((k) => k.provider === sp.llm_provider).map((k) => ({ id: k.key_id, name: k.name }));
+		return null;
+	};
+
+	const getKeysForTarget = (targetType: SearchTargetType, providerName: string) => {
+		if (!providerName.trim()) return [];
+		if (targetType === "service") {
+			const sp = dedicatedMap.get(providerName);
+			return (sp?.keys || []).filter((k) => k.enabled !== false).map((k) => ({ id: k.id || k.name, name: k.name }));
 		}
-		return [];
+		const llmProv = llmTargetMap.get(providerName);
+		return (llmProv?.keys || []).map((k) => ({ id: k.id, name: k.name }));
 	};
 
 	return (
@@ -306,49 +460,45 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 				<SheetHeader className="flex flex-col items-start py-4" headerClassName="mb-0 sticky -top-4 bg-card z-10 px-4 md:px-8">
 					<SheetTitle>{isEditing ? "Edit Search Routing Rule" : "Create New Search Routing Rule"}</SheetTitle>
 					<SheetDescription>
-						Route search requests across Tavily, Exa, Brave, and LLM Search Providers (e.g. 3.8 Flash) with automatic budget/rate-limit
-						failover.
+						Intercept web search requests matching this rule and route them to Dedicated Search Providers (Exa, Tavily, Brave) or
+						web-search-capable LLM Model Providers. Unmatched requests bypass search completely.
 					</SheetDescription>
 				</SheetHeader>
 
 				<form onSubmit={handleSubmit} className="flex grow flex-col">
 					<div className="flex grow flex-col gap-6 px-4 pb-6 md:px-8">
-						{/* Rule Name */}
 						<div className="space-y-3">
 							<Label htmlFor="search-rule-name">
 								Rule Name <span className="text-red-500">*</span>
 							</Label>
 							<Input
 								id="search-rule-name"
-								placeholder="e.g., Primary Search: Tavily → Exa → 3.8 Flash"
+								placeholder="e.g., Route Gemini Flash Search to Exa"
 								value={name}
 								onChange={(e) => setName(e.target.value)}
 								data-testid="search-routing-rule-name-input"
 							/>
 						</div>
 
-						{/* Description */}
 						<div className="space-y-3">
 							<Label htmlFor="search-rule-description">Description</Label>
 							<Textarea
 								id="search-rule-description"
-								placeholder="Describe what this search routing rule does..."
+								placeholder="Describe when and why this search routing rule applies..."
 								rows={2}
 								value={description}
 								onChange={(e) => setDescription(e.target.value)}
 							/>
 						</div>
 
-						{/* Enabled Switch */}
 						<div className="flex items-center justify-between rounded-lg border p-4">
 							<div className="space-y-0.5">
 								<Label htmlFor="search-rule-enabled">Enable Rule</Label>
-								<p className="text-muted-foreground text-sm">Rule will be active and applied to matching search requests</p>
+								<p className="text-muted-foreground text-sm">Only enabled rules intercept matching web search requests</p>
 							</div>
 							<Switch id="search-rule-enabled" checked={enabled} onCheckedChange={setEnabled} />
 						</div>
 
-						{/* Scope and Priority */}
 						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 							<div className="space-y-3">
 								<Label>Scope</Label>
@@ -384,7 +534,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 									value={priority}
 									onChange={(e) => setPriority(Number.parseInt(e.target.value, 10) || 0)}
 								/>
-								<p className="text-muted-foreground text-xs">Lower numbers = higher priority (0 is highest)</p>
+								<p className="text-muted-foreground text-xs">Lower numbers = evaluated first (0 is highest)</p>
 							</div>
 						</div>
 
@@ -403,22 +553,25 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 
 						{/* CEL Rule Builder */}
 						<div className="space-y-3">
-							<Label>Rule Builder</Label>
+							<Label>Matching Condition (CEL)</Label>
 							<p className="text-muted-foreground text-sm">
-								Build conditions to determine when this search rule should apply. Leave empty to apply this rule to all search requests.
+								Match incoming web search requests using Visual Builder or Raw CEL. Leave empty to match all web search requests in scope.
 							</p>
 							<CELRuleBuilder
 								key={builderKey}
 								initialQuery={query}
 								onChange={handleQueryChange}
-								providers={availableProviders}
-								models={availableModels}
+								providers={availableConditionProviders}
+								models={availableConditionModels}
 								allowCustomModels={true}
 								allowCelMode={true}
 								initialMode={conditionMode}
-								initialCel={editingRule?.cel_expression ?? ""}
+								initialCel={editingRule?.cel_expression ?? celExpression}
 								onModeChange={handleModeChange}
 								celError={celError}
+								celValid={celValid}
+								isValidating={isValidatingCEL}
+								onValidateCel={handleValidateCEL}
 							/>
 						</div>
 
@@ -430,8 +583,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 								<div>
 									<Label>Routing Targets</Label>
 									<p className="text-muted-foreground mt-0.5 text-xs">
-										Choose routing strategy and candidate search providers. If a target hits its budget/rate limit, Bifrost moves to the
-										next target or fallback.
+										Route matched web search requests to Dedicated Search Providers or web-search-capable LLM Model Providers.
 									</p>
 								</div>
 								<div className="flex items-center gap-2">
@@ -461,14 +613,19 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 
 							<div className="space-y-3">
 								{targets.map((target, index) => {
-									const selectedProv = providerMap.get(target.provider);
-									const isLLM = selectedProv?.type === "llm";
-									const availableKeys = getAvailableKeysForSearchProvider(selectedProv);
+									const targetType: SearchTargetType = target.target_type || "service";
+									const selectedLLM = targetType === "llm" ? llmTargetMap.get(target.provider) : undefined;
+									const availableKeys = getKeysForTarget(targetType, target.provider);
 
 									return (
 										<div key={index} className="space-y-3 rounded-lg border p-3" data-testid={`search-routing-target-${index}`}>
 											<div className="flex items-center justify-between">
-												<span className="text-muted-foreground text-sm font-medium">Target {index + 1}</span>
+												<div className="flex items-center gap-2">
+													<span className="text-muted-foreground text-sm font-medium">Target {index + 1}</span>
+													<Badge variant="outline" className="text-[10px]">
+														{targetType === "llm" ? "LLM Model Provider" : "Dedicated Search"}
+													</Badge>
+												</div>
 												<div className="flex items-center gap-2">
 													<Label className="text-muted-foreground text-xs">{strategy === "priority" ? "Priority" : "Weight"}</Label>
 													{strategy === "priority" ? (
@@ -499,65 +656,105 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 												</div>
 											</div>
 
-											<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+											<div className="grid grid-cols-1 gap-3 md:grid-cols-3">
 												<div className="space-y-1.5">
-													<Label className="text-xs">Search Provider</Label>
+													<Label className="text-xs">Target Type</Label>
 													<Select
-														value={target.provider}
+														value={targetType}
 														onValueChange={(val) => {
-															const prov = providerMap.get(val);
+															const nextType = val as SearchTargetType;
 															updateTarget(index, {
-																provider: val,
-																model: prov?.type === "llm" ? prov.models?.[0] || "" : "",
+																target_type: nextType,
+																provider: "",
+																model: "",
 																key_id: "",
 															});
 														}}
 													>
-														<SelectTrigger className="h-9 text-sm" data-testid={`search-routing-target-${index}-provider-select`}>
-															<SelectValue placeholder="Select search provider..." />
+														<SelectTrigger className="h-9 text-sm" data-testid={`search-routing-target-${index}-type-select`}>
+															<SelectValue />
 														</SelectTrigger>
 														<SelectContent>
-															{searchProviders.map((sp) => (
-																<SelectItem key={sp.name} value={sp.name}>
-																	{sp.name} ({sp.type === "llm" ? `LLM: ${sp.llm_provider}` : sp.service_type})
-																</SelectItem>
-															))}
+															<SelectItem value="service">Dedicated Search Provider</SelectItem>
+															<SelectItem value="llm">LLM Model Provider</SelectItem>
 														</SelectContent>
 													</Select>
 												</div>
 
-												{isLLM && (
+												<div className="space-y-1.5">
+													<Label className="text-xs">{targetType === "llm" ? "Model Provider" : "Search Provider"}</Label>
+													{targetType === "service" ? (
+														<Select
+															value={target.provider}
+															onValueChange={(val) =>
+																updateTarget(index, {
+																	provider: val,
+																	model: "",
+																	key_id: "",
+																})
+															}
+														>
+															<SelectTrigger className="h-9 text-sm" data-testid={`search-routing-target-${index}-provider-select`}>
+																<SelectValue placeholder="Select dedicated search..." />
+															</SelectTrigger>
+															<SelectContent>
+																{dedicatedProviders.map((sp) => (
+																	<SelectItem key={sp.name} value={sp.name}>
+																		{sp.name} ({sp.service_type})
+																	</SelectItem>
+																))}
+															</SelectContent>
+														</Select>
+													) : (
+														<Select
+															value={target.provider}
+															onValueChange={(val) => {
+																const llm = llmTargetMap.get(val);
+																updateTarget(index, {
+																	provider: val,
+																	model: llm?.models?.[0] || "",
+																	key_id: "",
+																});
+															}}
+														>
+															<SelectTrigger className="h-9 text-sm" data-testid={`search-routing-target-${index}-provider-select`}>
+																<SelectValue placeholder="Select LLM provider..." />
+															</SelectTrigger>
+															<SelectContent>
+																{llmTargets.map((lp) => (
+																	<SelectItem key={lp.provider} value={lp.provider}>
+																		{lp.provider} ({lp.models.length} search model{lp.models.length === 1 ? "" : "s"})
+																	</SelectItem>
+																))}
+															</SelectContent>
+														</Select>
+													)}
+												</div>
+
+												{targetType === "llm" && (
 													<div className="space-y-1.5">
-														<Label className="text-xs">Search Model</Label>
-														{selectedProv?.models && selectedProv.models.length > 0 ? (
-															<Select
-																value={target.model || selectedProv.models[0]}
-																onValueChange={(val) => updateTarget(index, { model: val })}
-															>
-																<SelectTrigger className="h-9 text-sm">
-																	<SelectValue placeholder="Select model..." />
-																</SelectTrigger>
-																<SelectContent>
-																	{selectedProv.models.map((m) => (
-																		<SelectItem key={m} value={m}>
-																			{m}
-																		</SelectItem>
-																	))}
-																</SelectContent>
-															</Select>
-														) : (
-															<ModelSelector
-																provider={selectedProv?.llm_provider || undefined}
-																value={target.model || ""}
-																onChange={(val) => updateTarget(index, { model: val })}
-																allowCustomModel
-																unfiltered
-																className="!h-9 !min-h-9"
-															/>
-														)}
+														<Label className="text-xs">Web-Search Model</Label>
+														<Select
+															value={target.model || ""}
+															onValueChange={(val) => updateTarget(index, { model: val })}
+															disabled={!selectedLLM || selectedLLM.models.length === 0}
+														>
+															<SelectTrigger className="h-9 text-sm" data-testid={`search-routing-target-${index}-model-select`}>
+																<SelectValue placeholder="Select search-capable model..." />
+															</SelectTrigger>
+															<SelectContent>
+																{(selectedLLM?.models || []).map((m) => (
+																	<SelectItem key={m} value={m}>
+																		{m}
+																	</SelectItem>
+																))}
+															</SelectContent>
+														</Select>
 													</div>
 												)}
 											</div>
+
+											{renderTargetWarning(targetType, target.provider, target.model)}
 
 											{availableKeys.length > 0 && (
 												<div className="space-y-1.5">
@@ -567,7 +764,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 													<div className="flex gap-1.5">
 														<Select value={target.key_id || ""} onValueChange={(val) => updateTarget(index, { key_id: val })}>
 															<SelectTrigger className="h-9 flex-1 text-sm">
-																<SelectValue placeholder="Load-balanced across all keys (default)" />
+																<SelectValue placeholder="Load-balanced across all enabled keys (default)" />
 															</SelectTrigger>
 															<SelectContent>
 																{availableKeys.map((k) => (
@@ -603,7 +800,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 								<div>
 									<Label>Fallbacks</Label>
 									<p className="text-muted-foreground mt-0.5 text-xs">
-										Executed in order if primary targets fail (e.g. 429 rate limit) or exceed their Bifrost budget/rate limit.
+										Executed in order if primary targets fail, time out, or exceed their budget/rate limit.
 									</p>
 								</div>
 								<Button
@@ -624,56 +821,105 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 									<p className="text-muted-foreground text-sm">No fallbacks configured</p>
 								) : (
 									fallbacks.map((fb, idx) => {
-										const selectedProv = providerMap.get(fb.provider);
-										const isLLM = selectedProv?.type === "llm";
+										const fbType: SearchTargetType = fb.target_type || "service";
+										const selectedLLM = fbType === "llm" ? llmTargetMap.get(fb.provider) : undefined;
 										return (
-											<div key={idx} className="flex items-center gap-2 rounded-lg border p-3">
-												<div className="flex-1">
-													<Select
-														value={fb.provider}
-														onValueChange={(val) => {
-															const prov = providerMap.get(val);
-															updateFallback(idx, {
-																provider: val,
-																model: prov?.type === "llm" ? prov.models?.[0] || "" : "",
-																key_id: "",
-															});
-														}}
-													>
-														<SelectTrigger className="h-9 text-sm">
-															<SelectValue placeholder="Select fallback search provider..." />
-														</SelectTrigger>
-														<SelectContent>
-															{searchProviders.map((sp) => (
-																<SelectItem key={sp.name} value={sp.name}>
-																	{sp.name} ({sp.type === "llm" ? `LLM: ${sp.llm_provider}` : sp.service_type})
-																</SelectItem>
-															))}
-														</SelectContent>
-													</Select>
-												</div>
-												{isLLM && (
-													<div className="flex-1">
+											<div key={idx} className="space-y-2 rounded-lg border p-3">
+												<div className="flex items-center gap-2">
+													<div className="w-44">
 														<Select
-															value={fb.model || selectedProv?.models?.[0] || ""}
-															onValueChange={(val) => updateFallback(idx, { model: val })}
+															value={fbType}
+															onValueChange={(val) =>
+																updateFallback(idx, {
+																	target_type: val as SearchTargetType,
+																	provider: "",
+																	model: "",
+																	key_id: "",
+																})
+															}
 														>
 															<SelectTrigger className="h-9 text-sm">
-																<SelectValue placeholder="Select model..." />
+																<SelectValue />
 															</SelectTrigger>
 															<SelectContent>
-																{(selectedProv?.models || []).map((m) => (
-																	<SelectItem key={m} value={m}>
-																		{m}
-																	</SelectItem>
-																))}
+																<SelectItem value="service">Dedicated Search</SelectItem>
+																<SelectItem value="llm">LLM Provider</SelectItem>
 															</SelectContent>
 														</Select>
 													</div>
-												)}
-												<Button type="button" variant="ghost" size="sm" onClick={() => removeFallback(idx)} className="h-9 px-2">
-													<Trash2 className="h-4 w-4" />
-												</Button>
+													<div className="flex-1">
+														{fbType === "service" ? (
+															<Select
+																value={fb.provider}
+																onValueChange={(val) =>
+																	updateFallback(idx, {
+																		provider: val,
+																		model: "",
+																		key_id: "",
+																	})
+																}
+															>
+																<SelectTrigger className="h-9 text-sm">
+																	<SelectValue placeholder="Select fallback search provider..." />
+																</SelectTrigger>
+																<SelectContent>
+																	{dedicatedProviders.map((sp) => (
+																		<SelectItem key={sp.name} value={sp.name}>
+																			{sp.name} ({sp.service_type})
+																		</SelectItem>
+																	))}
+																</SelectContent>
+															</Select>
+														) : (
+															<Select
+																value={fb.provider}
+																onValueChange={(val) => {
+																	const llm = llmTargetMap.get(val);
+																	updateFallback(idx, {
+																		provider: val,
+																		model: llm?.models?.[0] || "",
+																		key_id: "",
+																	});
+																}}
+															>
+																<SelectTrigger className="h-9 text-sm">
+																	<SelectValue placeholder="Select fallback LLM provider..." />
+																</SelectTrigger>
+																<SelectContent>
+																	{llmTargets.map((lp) => (
+																		<SelectItem key={lp.provider} value={lp.provider}>
+																			{lp.provider}
+																		</SelectItem>
+																	))}
+																</SelectContent>
+															</Select>
+														)}
+													</div>
+													{fbType === "llm" && (
+														<div className="flex-1">
+															<Select
+																value={fb.model || ""}
+																onValueChange={(val) => updateFallback(idx, { model: val })}
+																disabled={!selectedLLM || selectedLLM.models.length === 0}
+															>
+																<SelectTrigger className="h-9 text-sm">
+																	<SelectValue placeholder="Select search-capable model..." />
+																</SelectTrigger>
+																<SelectContent>
+																	{(selectedLLM?.models || []).map((m) => (
+																		<SelectItem key={m} value={m}>
+																			{m}
+																		</SelectItem>
+																	))}
+																</SelectContent>
+															</Select>
+														</div>
+													)}
+													<Button type="button" variant="ghost" size="sm" onClick={() => removeFallback(idx)} className="h-9 px-2">
+														<Trash2 className="h-4 w-4" />
+													</Button>
+												</div>
+												{renderTargetWarning(fbType, fb.provider, fb.model)}
 											</div>
 										);
 									})

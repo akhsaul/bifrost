@@ -28,13 +28,14 @@ type injectedToolSource interface {
 
 // injectedToolSet is the resolved set of tools injected into one attempt.
 type injectedToolSet struct {
-	tools            []schemas.ChatTool        // function tools named as the model sees them
-	targets          map[string]injectedTarget // model-facing name -> MCP tool, for classifying and running the model's calls
-	mcpNames         map[string]string         // prefixed MCP name -> model-facing name, so MCP auto-injection never declares one twice
-	webSearchName    string                    // model-facing name of the tool replacing native web search, "" when none
-	maxDepth         int                       // model turns the tool loop may run before it stops executing
-	search           *toolsearch.Session       // gateway-run search over the caller's deferred tools, nil when none
-	gatewayWebSearch WebSearchExecutor         // gateway-run web search router when resolved from bifrostInternal or non-search model fallback
+	tools             []schemas.ChatTool        // function tools named as the model sees them
+	targets           map[string]injectedTarget // model-facing name -> MCP tool, for classifying and running the model's calls
+	mcpNames          map[string]string         // prefixed MCP name -> model-facing name, so MCP auto-injection never declares one twice
+	webSearchName     string                    // model-facing name of the tool replacing native web search, "" when none
+	maxDepth          int                       // model turns the tool loop may run before it stops executing
+	search            *toolsearch.Session       // gateway-run search over the caller's deferred tools, nil when none
+	gatewayWebSearch  WebSearchExecutor         // gateway-run web search router when resolved from matched Search Routing Rule or explicit bifrostInternal/web_search
+	matchedSearchRule *schemas.SearchRoutingRule
 }
 
 // injectedTarget is the MCP tool behind one model-facing injected tool name.
@@ -55,6 +56,18 @@ func (s *injectedToolSet) isInjected(name string) bool {
 	}
 	_, ok := s.targets[name]
 	return ok
+}
+
+func (s *injectedToolSet) isOnlyGatewayWebSearch(calls []schemas.ChatAssistantMessageToolCall) bool {
+	if s == nil || s.gatewayWebSearch == nil || s.webSearchName == "" || len(calls) == 0 {
+		return false
+	}
+	for _, c := range calls {
+		if c.Function.Name == nil || *c.Function.Name != s.webSearchName {
+			return false
+		}
+	}
+	return true
 }
 
 // duplicates reports whether a client tool named name must be dropped: it carries an
@@ -133,10 +146,10 @@ func resolveInjectedTools(ctx context.Context, src injectedToolSource, config *s
 }
 
 // isNativeWebSearchType reports whether a tool type is a provider-hosted web search:
-// Anthropic's versioned web_search_*, OpenAI's web_search and web_search_preview*, and
-// OpenRouter's openrouter:web_search.
+// Anthropic's versioned web_search_*, OpenAI's web_search and web_search_preview*,
+// Gemini's google_search / google_search_retrieval, and OpenRouter's openrouter:web_search.
 func isNativeWebSearchType(t string) bool {
-	return strings.HasPrefix(t, "web_search") || t == schemas.ResponsesToolTypeOpenRouterPrefix+"web_search"
+	return search.IsNativeWebSearchToolType(t)
 }
 
 // nativeToolName is the name a tool choice uses to pin a native web search tool.
@@ -163,7 +176,7 @@ func applyInjectedToolsChat(r *schemas.BifrostChatRequest, set *injectedToolSet)
 	replaced := map[string]struct{}{}
 	tools := make([]schemas.ChatTool, 0, len(params.Tools)+len(set.tools))
 	for _, tool := range params.Tools {
-		if set.webSearchName != "" && isNativeWebSearchType(string(tool.Type)) {
+		if set.webSearchName != "" && search.IsNativeWebSearchChatTool(&tool) {
 			replaced[nativeToolName(tool.Name)] = struct{}{}
 			continue
 		}
@@ -366,7 +379,7 @@ func applyInjectedToolsResponses(r *schemas.BifrostResponsesRequest, set *inject
 	replaced := map[string]struct{}{}
 	tools := make([]schemas.ResponsesTool, 0, len(params.Tools)+len(set.tools))
 	for _, tool := range params.Tools {
-		if set.webSearchName != "" && isNativeWebSearchType(string(tool.Type)) {
+		if set.webSearchName != "" && search.IsNativeWebSearchResponsesTool(&tool) {
 			var name string
 			if tool.Name != nil {
 				name = *tool.Name
@@ -468,6 +481,30 @@ func runInjectedChatLoop(
 			prependChatText(resp, priorText)
 			return resp, nil
 		}
+		if len(client) > 0 && set.isOnlyGatewayWebSearch(injected) {
+			results := executeInjectedCalls(injected, exec)
+			pending := make([]search.PendingWebSearchCall, 0, len(injected))
+			for i, call := range injected {
+				if i < len(results) && results[i] != nil {
+					pending = append(pending, search.PendingWebSearchCall{
+						Call:   call,
+						Result: results[i],
+					})
+				}
+			}
+			clientIDs := make([]string, 0, len(client))
+			for _, c := range client {
+				if c.ID != nil && *c.ID != "" {
+					clientIDs = append(clientIDs, *c.ID)
+				}
+			}
+			set.gatewayWebSearch.StorePendingMultiTool(clientIDs, pending)
+			withoutInjectedCalls(resp, 0, client)
+			stripInjectedCallsFromOtherChoices(resp, set)
+			resp.Usage = schemas.MergeBifrostLLMUsage(usage, resp.Usage)
+			prependChatText(resp, priorText)
+			return resp, nil
+		}
 		usage = schemas.MergeBifrostLLMUsage(usage, resp.Usage)
 		if text := chatMessageText(msg); text != "" {
 			priorText = append(priorText, text)
@@ -508,12 +545,38 @@ func runInjectedResponsesLoop(
 			return nil, bifrostErr
 		}
 		var injected []schemas.ChatAssistantMessageToolCall
+		var clientIDs []string
 		for _, item := range resp.Output {
 			if call, ok := injectedResponsesCall(item, set); ok {
 				injected = append(injected, call)
+			} else if isFunctionCall(item) && item.CallID != nil && *item.CallID != "" {
+				clientIDs = append(clientIDs, *item.CallID)
 			}
 		}
 		if len(injected) == 0 || depth >= set.maxDepth {
+			output := make([]schemas.ResponsesMessage, 0, len(priorItems)+len(resp.Output))
+			output = append(output, priorItems...)
+			for _, item := range resp.Output {
+				if _, ok := injectedResponsesCall(item, set); !ok {
+					output = append(output, item)
+				}
+			}
+			resp.Output = output
+			resp.Usage = schemas.MergeBifrostLLMUsage(usage, resp.Usage.ToBifrostLLMUsage()).ToResponsesResponseUsage()
+			return resp, nil
+		}
+		if len(clientIDs) > 0 && set.isOnlyGatewayWebSearch(injected) {
+			results := executeInjectedCalls(injected, exec)
+			pending := make([]search.PendingWebSearchCall, 0, len(injected))
+			for i, call := range injected {
+				if i < len(results) && results[i] != nil {
+					pending = append(pending, search.PendingWebSearchCall{
+						Call:   call,
+						Result: results[i],
+					})
+				}
+			}
+			set.gatewayWebSearch.StorePendingMultiTool(clientIDs, pending)
 			output := make([]schemas.ResponsesMessage, 0, len(priorItems)+len(resp.Output))
 			output = append(output, priorItems...)
 			for _, item := range resp.Output {
@@ -750,8 +813,8 @@ func (bifrost *Bifrost) injectedToolsForAttempt(ctx *schemas.BifrostContext, con
 	return withGatewayToolSearch(set, req, baseProvider, canonicalModel)
 }
 
-func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exec WebSearchExecutor, config *schemas.ProviderConfig, req *schemas.BifrostRequest, baseProvider schemas.ModelProvider, model string) *injectedToolSet {
-	if exec == nil || !exec.HasEnabledProviders() {
+func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exec WebSearchExecutor, config *schemas.ProviderConfig, req *schemas.BifrostRequest, _ schemas.ModelProvider, _ string) *injectedToolSet {
+	if exec == nil {
 		return set
 	}
 	switch req.RequestType {
@@ -762,9 +825,19 @@ func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exe
 	if set != nil && set.webSearchName != "" {
 		return set
 	}
-	// Check if the provider explicitly configured bifrostInternal/web_search in injected_tools
-	// (when MCPManager did not resolve it), OR if the request asks for native web search on a
-	// provider/model that does not natively support server-side web search.
+	if ctx != nil {
+		if inSearch, _ := ctx.Value(schemas.BifrostContextKeyInGatewayWebSearch).(bool); inSearch {
+			return set
+		}
+	}
+
+	var matchedRule *schemas.SearchRoutingRule
+	if ctx != nil {
+		matchedRule, _ = ctx.Value(schemas.BifrostContextKeyMatchedSearchRule).(*schemas.SearchRoutingRule)
+	}
+
+	// Only activate gateway web search when a Search Routing Rule matched the request,
+	// OR when bifrostInternal/web_search is explicitly configured on the provider with enabled providers.
 	explicitConfigured := false
 	toolName := schemas.InjectedToolNameWebSearch
 	if config != nil {
@@ -778,13 +851,8 @@ func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exe
 			}
 		}
 	}
-	if !explicitConfigured && (!requestAsksForNativeWebSearch(req) || providerSupportsNativeWebSearch(baseProvider, model)) {
+	if matchedRule == nil && (!explicitConfigured || !exec.HasEnabledProviders()) {
 		return set
-	}
-	if ctx != nil {
-		if inSearch, _ := ctx.Value(schemas.BifrostContextKeyInGatewayWebSearch).(bool); inSearch {
-			return set
-		}
 	}
 	if set == nil {
 		set = &injectedToolSet{
@@ -799,41 +867,9 @@ func withGatewayWebSearch(ctx *schemas.BifrostContext, set *injectedToolSet, exe
 	}
 	set.webSearchName = toolName
 	set.gatewayWebSearch = exec
+	set.matchedSearchRule = matchedRule
 	set.tools = append(set.tools, tool)
 	return set
-}
-
-func requestAsksForNativeWebSearch(req *schemas.BifrostRequest) bool {
-	if req == nil {
-		return false
-	}
-	if req.ChatRequest != nil && req.ChatRequest.Params != nil {
-		if req.ChatRequest.Params.WebSearchOptions != nil {
-			return true
-		}
-		for _, t := range req.ChatRequest.Params.Tools {
-			if isNativeWebSearchType(string(t.Type)) {
-				return true
-			}
-		}
-	}
-	if req.ResponsesRequest != nil && req.ResponsesRequest.Params != nil {
-		for _, t := range req.ResponsesRequest.Params.Tools {
-			if isNativeWebSearchType(string(t.Type)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func providerSupportsNativeWebSearch(baseProvider schemas.ModelProvider, _ string) bool {
-	switch baseProvider {
-	case schemas.OpenAI, schemas.Anthropic, schemas.Gemini, schemas.Vertex, schemas.Azure, schemas.Perplexity, schemas.XAI, schemas.OpenRouter, schemas.OpenRouterFree, schemas.Antigravity:
-		return true
-	default:
-		return false
-	}
 }
 
 // withGatewayToolSearch adds the gateway tool search to set when the attempt needs it.
@@ -899,7 +935,7 @@ func (bifrost *Bifrost) executeInjectedCall(ctx *schemas.BifrostContext, set *in
 		return set.search.Execute(call)
 	}
 	if set.gatewayWebSearch != nil && call.Function.Name != nil && *call.Function.Name == set.webSearchName {
-		return set.gatewayWebSearch.ExecuteToolCall(ctx, call)
+		return set.gatewayWebSearch.ExecuteToolCallWithRule(ctx, set.matchedSearchRule, call)
 	}
 	toolCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
 	toolCtx.SetValue(schemas.BifrostContextKeyMCPLogID, uuid.New().String())
@@ -1024,4 +1060,153 @@ func hasTypedInput(req *schemas.BifrostRequest) bool {
 		return len(req.ChatRequest.Input) > 0
 	}
 	return false
+}
+
+// splicePendingMultiToolResults checks whether req carries follow-up tool results for a
+// prior multi-tool turn that stripped web_search calls. On non-tool requests it exits with
+// zero allocations. When pending web_search calls match, it copies the Input slice and
+// appends both the assistant web_search tool calls and their completed tool result messages
+// alongside the client's tool results so the LLM sees all results together.
+func splicePendingMultiToolResults(exec WebSearchExecutor, req *schemas.BifrostRequest) {
+	if exec == nil || req == nil {
+		return
+	}
+	switch req.RequestType {
+	case schemas.ChatCompletionRequest, schemas.ChatCompletionStreamRequest:
+		if req.ChatRequest == nil || len(req.ChatRequest.Input) < 2 {
+			return
+		}
+		input := req.ChatRequest.Input
+		// Fast zero-alloc check: scan from the end for tool messages after the last assistant message.
+		lastAssistantIdx := -1
+		hasToolMsg := false
+		for i := len(input) - 1; i >= 0; i-- {
+			if input[i].Role == schemas.ChatMessageRoleAssistant {
+				lastAssistantIdx = i
+				break
+			}
+			if input[i].Role == schemas.ChatMessageRoleTool {
+				hasToolMsg = true
+			}
+		}
+		if !hasToolMsg || lastAssistantIdx < 0 {
+			return
+		}
+		var callIDs []string
+		lastToolIdx := lastAssistantIdx
+		for i := lastAssistantIdx + 1; i < len(input); i++ {
+			if input[i].Role == schemas.ChatMessageRoleTool {
+				lastToolIdx = i
+				if input[i].ChatToolMessage != nil && input[i].ChatToolMessage.ToolCallID != nil && *input[i].ChatToolMessage.ToolCallID != "" {
+					callIDs = append(callIDs, *input[i].ChatToolMessage.ToolCallID)
+				}
+			}
+		}
+		if len(callIDs) == 0 {
+			return
+		}
+		pending := exec.ConsumePendingMultiTool(callIDs)
+		if len(pending) == 0 {
+			return
+		}
+
+		cpReq := *req.ChatRequest
+		newInput := make([]schemas.ChatMessage, 0, len(input)+len(pending))
+		for i := range input {
+			msg := input[i]
+			if i == lastAssistantIdx {
+				var existingCalls []schemas.ChatAssistantMessageToolCall
+				var fields schemas.ChatAssistantMessage
+				if msg.ChatAssistantMessage != nil {
+					fields = *msg.ChatAssistantMessage
+					existingCalls = append(existingCalls, fields.ToolCalls...)
+				}
+				for _, p := range pending {
+					existingCalls = append(existingCalls, p.Call)
+				}
+				fields.ToolCalls = existingCalls
+				msg.ChatAssistantMessage = &fields
+			}
+			newInput = append(newInput, msg)
+			if i == lastToolIdx {
+				for _, p := range pending {
+					if p.Result != nil {
+						newInput = append(newInput, *p.Result)
+					}
+				}
+			}
+		}
+		cpReq.Input = newInput
+		req.ChatRequest = &cpReq
+
+	case schemas.ResponsesRequest, schemas.ResponsesStreamRequest:
+		if req.ResponsesRequest == nil || len(req.ResponsesRequest.Input) == 0 {
+			return
+		}
+		input := req.ResponsesRequest.Input
+		hasOutput := false
+		for i := len(input) - 1; i >= 0; i-- {
+			if input[i].Type != nil && *input[i].Type == schemas.ResponsesMessageTypeFunctionCallOutput {
+				hasOutput = true
+				break
+			}
+		}
+		if !hasOutput {
+			return
+		}
+		var callIDs []string
+		lastCallIdx := -1
+		lastOutputIdx := -1
+		for i := range input {
+			if input[i].Type == nil {
+				continue
+			}
+			switch *input[i].Type {
+			case schemas.ResponsesMessageTypeFunctionCall:
+				lastCallIdx = i
+			case schemas.ResponsesMessageTypeFunctionCallOutput:
+				lastOutputIdx = i
+				if input[i].ResponsesToolMessage != nil && input[i].CallID != nil && *input[i].CallID != "" {
+					callIDs = append(callIDs, *input[i].CallID)
+				}
+			}
+		}
+		if len(callIDs) == 0 || lastOutputIdx < 0 {
+			return
+		}
+		pending := exec.ConsumePendingMultiTool(callIDs)
+		if len(pending) == 0 {
+			return
+		}
+
+		cpReq := *req.ResponsesRequest
+		newInput := make([]schemas.ResponsesMessage, 0, len(input)+len(pending)*2)
+		callInsertIdx := lastCallIdx
+		for i := range input {
+			newInput = append(newInput, input[i])
+			if i == callInsertIdx {
+				for _, p := range pending {
+					fnCallType := schemas.ResponsesMessageTypeFunctionCall
+					args := p.Call.Function.Arguments
+					newInput = append(newInput, schemas.ResponsesMessage{
+						Type: &fnCallType,
+						ResponsesToolMessage: &schemas.ResponsesToolMessage{
+							CallID:    p.Call.ID,
+							Name:      p.Call.Function.Name,
+							Arguments: &args,
+						},
+					})
+				}
+			}
+			if i == lastOutputIdx {
+				for _, p := range pending {
+					if p.Result != nil {
+						newInput = append(newInput, p.Result.ToResponsesMessages()...)
+					}
+				}
+			}
+		}
+		cpReq.Input = newInput
+		req.ResponsesRequest = &cpReq
+	}
 }

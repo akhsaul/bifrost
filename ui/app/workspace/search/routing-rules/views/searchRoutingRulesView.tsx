@@ -18,15 +18,16 @@ import { useDebouncedValue } from "@/hooks/useDebounce";
 import { getErrorMessage } from "@/lib/store";
 import {
 	useDeleteSearchRoutingRuleMutation,
+	useGetSearchProvidersQuery,
 	useGetSearchRoutingRulesQuery,
 	useUpdateSearchRoutingRuleMutation,
 } from "@/lib/store/apis/searchApi";
-import { SearchRoutingRule } from "@/lib/types/search";
+import { SearchProviderConfig, SearchRoutingRule } from "@/lib/types/search";
 import { getScopeLabel } from "@/lib/utils/labels";
 import { getPriorityBadgeClass, truncateCELExpression } from "@/lib/utils/routingRules";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Edit, Globe, Network, Plus, Search, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, ArrowRight, Edit, Globe, Network, Plus, Search, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { SearchRoutingRuleSheet } from "./searchRoutingRuleSheet";
 
@@ -41,8 +42,17 @@ export function SearchRoutingRulesView() {
 		{ limit: 50, offset: 0, search: debouncedSearch || undefined },
 		{ pollingInterval: 5000 },
 	);
+	const { data: providersData } = useGetSearchProvidersQuery();
 	const [updateRule] = useUpdateSearchRoutingRuleMutation();
 	const [deleteRule, { isLoading: isDeleting }] = useDeleteSearchRoutingRuleMutation();
+
+	const providerMap = useMemo(() => {
+		const map = new Map<string, SearchProviderConfig>();
+		for (const p of providersData?.providers ?? []) {
+			map.set(p.name, p);
+		}
+		return map;
+	}, [providersData]);
 
 	const rules = data?.rules ?? [];
 
@@ -79,10 +89,24 @@ export function SearchRoutingRulesView() {
 		}
 	};
 
+	const hasDisabledOrMissingTarget = (rule: SearchRoutingRule): boolean => {
+		for (const t of rule.targets || []) {
+			const isLLM = t.target_type === "llm" || (!!t.model && !providerMap.has(t.provider));
+			if (!isLLM) {
+				const sp = providerMap.get(t.provider);
+				if (!sp || sp.enabled === false) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
 	return (
 		<div className="flex flex-col gap-4 overflow-y-auto">
 			<PageTitle>
-				Manage search routing rules and fallback chains across Tavily, Exa, Brave, and LLM Search Providers (e.g. 3.8 Flash)
+				Rule-driven web search routing across Dedicated Search Providers (Exa, Tavily, Brave) and LLM Model Providers. Requests pass through
+				untouched unless an enabled rule matches.
 			</PageTitle>
 
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -137,8 +161,8 @@ export function SearchRoutingRulesView() {
 										<Network className="text-muted-foreground h-8 w-8" />
 										<p className="text-sm font-medium">No Search Routing Rules Configured</p>
 										<p className="text-muted-foreground text-xs">
-											Create a routing rule to prioritize your search services (e.g. Tavily → Exa → Gemini 3.8 Flash) so requests
-											automatically fail over when rate-limited or out of budget without restarting any client or agent.
+											Without an enabled Search Routing Rule, web search requests pass through to their original provider or proxy
+											untouched. Create a rule to intercept and route matching web search requests.
 										</p>
 										<Button size="sm" onClick={handleCreate} className="mt-2 gap-1.5">
 											<Plus className="h-4 w-4" />
@@ -148,70 +172,88 @@ export function SearchRoutingRulesView() {
 								</TableCell>
 							</TableRow>
 						) : (
-							rules.map((rule) => (
-								<TableRow
-									key={rule.id}
-									className="cursor-pointer"
-									onClick={() => handleEdit(rule)}
-									data-testid={`search-routing-rule-row-${rule.id}`}
-								>
-									<TableCell>
-										<Badge variant="outline" className={getPriorityBadgeClass()}>
-											{rule.priority}
-										</Badge>
-									</TableCell>
-									<TableCell className="font-medium">
-										<div>{rule.name}</div>
-										{rule.description && <div className="text-muted-foreground text-xs">{rule.description}</div>}
-									</TableCell>
-									<TableCell>
-										<Badge variant="secondary" className="text-xs">
-											{getScopeLabel(rule.scope)}
-										</Badge>
-									</TableCell>
-									<TableCell>
-										{rule.cel_expression?.trim() ? (
-											<code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{truncateCELExpression(rule.cel_expression)}</code>
-										) : (
-											<span className="text-muted-foreground text-xs">All search requests</span>
-										)}
-									</TableCell>
-									<TableCell>
-										<div className="flex flex-wrap items-center gap-1.5">
-											{(rule.targets || []).map((t, i) => (
-												<Badge key={`t-${i}`} variant="secondary" className="font-mono text-xs">
-													{t.provider}
-													{t.model ? `/${t.model}` : ""}
-												</Badge>
-											))}
-											{(rule.fallbacks || []).length > 0 && (
-												<>
-													<ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
-													{(rule.fallbacks || []).map((fb, i) => (
-														<Badge key={`fb-${i}`} variant="outline" className="font-mono text-xs">
-															{fb.provider}
-															{fb.model ? `/${fb.model}` : ""}
-														</Badge>
-													))}
-												</>
+							rules.map((rule) => {
+								const targetWarning = hasDisabledOrMissingTarget(rule);
+								return (
+									<TableRow
+										key={rule.id}
+										className="cursor-pointer"
+										onClick={() => handleEdit(rule)}
+										data-testid={`search-routing-rule-row-${rule.id}`}
+									>
+										<TableCell>
+											<Badge variant="outline" className={getPriorityBadgeClass()}>
+												{rule.priority}
+											</Badge>
+										</TableCell>
+										<TableCell className="font-medium">
+											<div className="flex items-center gap-1.5">
+												<span>{rule.name}</span>
+												{targetWarning && (
+													<span title="One or more target providers are disabled or missing">
+														<AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+													</span>
+												)}
+											</div>
+											{rule.description && <div className="text-muted-foreground text-xs">{rule.description}</div>}
+										</TableCell>
+										<TableCell>
+											<Badge variant="secondary" className="text-xs">
+												{getScopeLabel(rule.scope)}
+											</Badge>
+										</TableCell>
+										<TableCell>
+											{rule.cel_expression?.trim() ? (
+												<code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{truncateCELExpression(rule.cel_expression)}</code>
+											) : (
+												<span className="text-muted-foreground text-xs">All search requests</span>
 											)}
-										</div>
-									</TableCell>
-									<TableCell onClick={(e) => e.stopPropagation()}>
-										<Switch checked={rule.enabled !== false} onCheckedChange={(checked) => handleToggleEnabled(rule, checked)} />
-									</TableCell>
-									<TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-										<div className="flex items-center justify-end gap-1">
-											<Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEdit(rule)}>
-												<Edit className="h-4 w-4" />
-											</Button>
-											<Button variant="ghost" size="icon" className="text-destructive h-8 w-8" onClick={() => setDeleteTarget(rule.id)}>
-												<Trash2 className="h-4 w-4" />
-											</Button>
-										</div>
-									</TableCell>
-								</TableRow>
-							))
+										</TableCell>
+										<TableCell>
+											<div className="flex flex-wrap items-center gap-1.5">
+												{(rule.targets || []).map((t, i) => {
+													const isLLM = t.target_type === "llm" || !!t.model;
+													return (
+														<Badge key={`t-${i}`} variant="secondary" className="gap-1 font-mono text-xs">
+															<span className="text-muted-foreground text-[10px]">{isLLM ? "LLM" : "SVC"}</span>
+															{t.provider}
+															{t.model ? `/${t.model}` : ""}
+														</Badge>
+													);
+												})}
+												{(rule.fallbacks || []).length > 0 && (
+													<>
+														<ArrowRight className="text-muted-foreground h-3.5 w-3.5" />
+														{(rule.fallbacks || []).map((fb, i) => {
+															const isLLM = fb.target_type === "llm" || !!fb.model;
+															return (
+																<Badge key={`fb-${i}`} variant="outline" className="gap-1 font-mono text-xs">
+																	<span className="text-muted-foreground text-[10px]">{isLLM ? "LLM" : "SVC"}</span>
+																	{fb.provider}
+																	{fb.model ? `/${fb.model}` : ""}
+																</Badge>
+															);
+														})}
+													</>
+												)}
+											</div>
+										</TableCell>
+										<TableCell onClick={(e) => e.stopPropagation()}>
+											<Switch checked={rule.enabled !== false} onCheckedChange={(checked) => handleToggleEnabled(rule, checked)} />
+										</TableCell>
+										<TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+											<div className="flex items-center justify-end gap-1">
+												<Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEdit(rule)}>
+													<Edit className="h-4 w-4" />
+												</Button>
+												<Button variant="ghost" size="icon" className="text-destructive h-8 w-8" onClick={() => setDeleteTarget(rule.id)}>
+													<Trash2 className="h-4 w-4" />
+												</Button>
+											</div>
+										</TableCell>
+									</TableRow>
+								);
+							})
 						)}
 					</TableBody>
 				</Table>

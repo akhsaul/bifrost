@@ -23,13 +23,19 @@ const (
 	SearchServiceBrave  SearchServiceType = "brave"
 )
 
+const (
+	SearchTargetTypeService = "service"
+	SearchTargetTypeLLM     = "llm"
+)
+
 // SearchKey represents one API key configured on a service-type SearchProviderConfig.
 type SearchKey struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Value   SecretVar `json:"value"`
-	Weight  float64   `json:"weight"`
-	Enabled *bool     `json:"enabled,omitempty"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Value    SecretVar `json:"value"`
+	Weight   float64   `json:"weight"`
+	Priority int       `json:"priority,omitempty"`
+	Enabled  *bool     `json:"enabled,omitempty"`
 }
 
 // EnabledValue returns true unless Enabled is explicitly false.
@@ -78,19 +84,28 @@ type SearchRateLimitConfig struct {
 
 // SearchProviderConfig describes a configured search provider in Bifrost.
 type SearchProviderConfig struct {
-	Name        string                 `json:"name"`                   // Unique identifier (e.g. "tavily", "exa", "gemini-search")
-	Description string                 `json:"description,omitempty"`  // Optional human-readable description
-	Type        SearchProviderType     `json:"type"`                   // "llm" or "service"
-	Enabled     *bool                  `json:"enabled,omitempty"`      // nil or true = active
-	ServiceType SearchServiceType      `json:"service_type,omitempty"` // "tavily" | "exa" | "brave" when Type == "service"
-	BaseURL     string                 `json:"base_url,omitempty"`     // Optional custom base URL for service providers
-	Keys        []SearchKey            `json:"keys,omitempty"`         // API keys when Type == "service"
-	LLMProvider ModelProvider          `json:"llm_provider,omitempty"` // Bifrost provider name when Type == "llm"
-	Models      []string               `json:"models,omitempty"`       // Search-capable models on LLMProvider when Type == "llm"
-	Budget      *SearchBudgetConfig    `json:"budget,omitempty"`       // Optional spend cap
-	RateLimit   *SearchRateLimitConfig `json:"rate_limit,omitempty"`   // Optional request rate cap
-	CreatedAt   time.Time              `json:"created_at,omitempty"`
-	UpdatedAt   time.Time              `json:"updated_at,omitempty"`
+	Name           string                 `json:"name"`                      // Unique identifier (e.g. "tavily", "exa", "gemini-search")
+	Description    string                 `json:"description,omitempty"`     // Optional human-readable description
+	Type           SearchProviderType     `json:"type"`                      // "service" (legacy "llm" tolerated on read only)
+	Enabled        *bool                  `json:"enabled,omitempty"`         // nil or true = active
+	ServiceType    SearchServiceType      `json:"service_type,omitempty"`    // "tavily" | "exa" | "brave" when Type == "service"
+	BaseURL        string                 `json:"base_url,omitempty"`        // Optional custom base URL for service providers
+	TimeoutSeconds int                    `json:"timeout_seconds,omitempty"` // Per-provider HTTP timeout in seconds (default 30, range 1-300)
+	Keys           []SearchKey            `json:"keys,omitempty"`            // API keys when Type == "service"
+	LLMProvider    ModelProvider          `json:"llm_provider,omitempty"`    // Bifrost provider name when Type == "llm"
+	Models         []string               `json:"models,omitempty"`          // Search-capable models on LLMProvider when Type == "llm"
+	Budget         *SearchBudgetConfig    `json:"budget,omitempty"`          // Optional spend cap
+	RateLimit      *SearchRateLimitConfig `json:"rate_limit,omitempty"`      // Optional request rate cap
+	CreatedAt      time.Time              `json:"created_at,omitempty"`
+	UpdatedAt      time.Time              `json:"updated_at,omitempty"`
+}
+
+// EffectiveTimeoutSeconds returns TimeoutSeconds when configured (> 0) or the default 30 seconds.
+func (c *SearchProviderConfig) EffectiveTimeoutSeconds() int {
+	if c == nil || c.TimeoutSeconds <= 0 {
+		return 30
+	}
+	return c.TimeoutSeconds
 }
 
 // EnabledValue returns true unless Enabled is explicitly false.
@@ -188,12 +203,18 @@ func (c *SearchProviderConfig) Validate() error {
 		if len(c.Keys) == 0 {
 			return fmt.Errorf("at least one API key is required when type is 'service'")
 		}
+		if c.TimeoutSeconds < 0 || c.TimeoutSeconds > 300 {
+			return fmt.Errorf("timeout_seconds must be between 1 and 300")
+		}
 		for i := range c.Keys {
 			if strings.TrimSpace(c.Keys[i].Name) == "" {
 				return fmt.Errorf("key %d name is required", i+1)
 			}
 			if c.Keys[i].Weight <= 0 {
 				c.Keys[i].Weight = 1
+			}
+			if c.Keys[i].Priority < 0 {
+				return fmt.Errorf("key %d priority must be >= 0", i+1)
 			}
 		}
 	default:
@@ -220,18 +241,44 @@ func (c *SearchProviderConfig) Validate() error {
 
 // SearchRoutingTarget is one candidate target inside a SearchRoutingRule.
 type SearchRoutingTarget struct {
-	Provider string  `json:"provider"`           // SearchProviderConfig.Name
-	Model    string  `json:"model,omitempty"`    // Model name when target is an LLM search provider
-	KeyID    string  `json:"key_id,omitempty"`   // Optional key pin for service search providers
-	Weight   float64 `json:"weight"`             // Probability weight for weighted/adaptive strategies
-	Priority int     `json:"priority,omitempty"` // Rank (>= 1, lower = higher precedence) for priority strategy
+	TargetType string  `json:"target_type,omitempty"` // "service" | "llm" (inferred if omitted)
+	Provider   string  `json:"provider"`              // SearchProviderConfig.Name or ModelProvider name
+	Model      string  `json:"model,omitempty"`       // Model name when target is an LLM search provider
+	KeyID      string  `json:"key_id,omitempty"`      // Optional key pin for service or LLM providers
+	Weight     float64 `json:"weight"`                // Probability weight for weighted/adaptive strategies
+	Priority   int     `json:"priority,omitempty"`    // Rank (>= 1, lower = higher precedence) for priority strategy
+}
+
+// EffectiveTargetType returns TargetType normalized to lowercase, or "" when unspecified.
+func (t SearchRoutingTarget) EffectiveTargetType() string {
+	switch strings.ToLower(strings.TrimSpace(t.TargetType)) {
+	case SearchTargetTypeService:
+		return SearchTargetTypeService
+	case SearchTargetTypeLLM:
+		return SearchTargetTypeLLM
+	default:
+		return ""
+	}
 }
 
 // SearchRoutingFallback is one fallback entry in a SearchRoutingRule's fallback chain.
 type SearchRoutingFallback struct {
-	Provider string `json:"provider"`         // SearchProviderConfig.Name
-	Model    string `json:"model,omitempty"`  // Optional model name for LLM search providers
-	KeyID    string `json:"key_id,omitempty"` // Optional key pin for service search providers
+	TargetType string `json:"target_type,omitempty"` // "service" | "llm" (inferred if omitted)
+	Provider   string `json:"provider"`              // SearchProviderConfig.Name or ModelProvider name
+	Model      string `json:"model,omitempty"`       // Optional model name for LLM search providers
+	KeyID      string `json:"key_id,omitempty"`      // Optional key pin for service or LLM providers
+}
+
+// EffectiveTargetType returns TargetType normalized to lowercase, or "" when unspecified.
+func (f SearchRoutingFallback) EffectiveTargetType() string {
+	switch strings.ToLower(strings.TrimSpace(f.TargetType)) {
+	case SearchTargetTypeService:
+		return SearchTargetTypeService
+	case SearchTargetTypeLLM:
+		return SearchTargetTypeLLM
+	default:
+		return ""
+	}
 }
 
 // SearchRoutingRule defines a rule for routing search requests across search providers.

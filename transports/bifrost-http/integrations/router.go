@@ -70,6 +70,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/bedrock"
 	"github.com/maximhq/bifrost/core/providers/gemini"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/core/search"
 	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/framework/modelcatalog"
@@ -651,6 +652,12 @@ type GenericRouter struct {
 	proxyEngine       *proxy.Engine
 	blockEngine       *proxy.BlockEngine
 	proxyLogWriter    *proxy.ProxyLogWriter
+	searchManager     *search.Manager
+}
+
+// SetSearchManager injects the rule-driven web search manager for proxy search interception.
+func (g *GenericRouter) SetSearchManager(mgr *search.Manager) {
+	g.searchManager = mgr
 }
 
 // SetProxyEngine sets the proxy engine for testing or custom configuration.
@@ -1109,6 +1116,41 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 		return true
 	}
 
+	isStreaming := strings.Contains(path, "streamGenerateContent") || passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString()))
+
+	// Rule-driven web search check: only intercepts when a Search Routing Rule matches.
+	// If no Search Routing Rule matches (or no rules are enabled), falls through untouched.
+	var matchedSearchRule *schemas.SearchRoutingRule
+	if g.searchManager != nil && g.searchManager.HasEnabledRules() {
+		if intent := search.DetectProxyWebSearchIntent(body); intent != search.WebSearchIntentNone {
+			searchCtx, searchCancel := lib.ConvertToBifrostContext(ctx, g.handlerStore)
+			if g.accessResolver != nil {
+				_, _ = g.accessResolver.ResolveAccess(searchCtx)
+			}
+			searchProv, searchModel := search.NormalizeProviderModel(string(schemas.Antigravity), clientModel)
+			searchReq := &schemas.BifrostSearchRequest{
+				Provider: searchProv,
+				Model:    searchModel,
+				Query:    search.ExtractSearchQueryFromProxyBody(body),
+			}
+			evalIn := &search.SearchEvalInput{
+				RequestType:   "proxy",
+				RequestPath:   path,
+				RequestMethod: string(ctx.Method()),
+				Stream:        isStreaming,
+				HasOtherTools: intent == search.WebSearchIntentMultiTool,
+			}
+			if rule := g.searchManager.MatchSearchRule(searchCtx, searchReq, evalIn); rule != nil {
+				if intent == search.WebSearchIntentPure {
+					g.executeAntigravitySearchShortCircuit(ctx, searchCtx, searchCancel, rule, searchReq, path, isStreaming, meta)
+					return true
+				}
+				matchedSearchRule = rule
+			}
+			searchCancel()
+		}
+	}
+
 	engine := g.getProxyEngine()
 	if engine == nil || !engine.HasEnabledRules() {
 		msg := "no proxy rule matched for /antigravity inference request"
@@ -1164,13 +1206,14 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 
 	bifrostCtx.SetValue(schemas.BifrostContextKeyIsProxyRequest, true)
 	bifrostCtx.SetValue(schemas.BifrostContextKeyProxyRuleMatched, true)
+	if matchedSearchRule != nil {
+		bifrostCtx.SetValue(schemas.BifrostContextKeyMatchedSearchRule, matchedSearchRule)
+	}
 	proxyLogMeta := buildRouterProxyLogMeta(meta, path, proxy.DispositionRouted, decision.MatchedRuleID, decision.MatchedRuleName, nil)
 	bifrostCtx.SetValue(schemas.BifrostContextKeyProxyLogMeta, proxyLogMeta)
 	if decision.TargetKeyID != "" {
 		bifrostCtx.SetValue(schemas.BifrostContextKeyRoutingPinnedAPIKeyID, decision.TargetKeyID)
 	}
-
-	isStreaming := strings.Contains(path, "streamGenerateContent") || passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString()))
 
 	if g.passthroughCfg.TransformBody != nil {
 		body = g.passthroughCfg.TransformBody(body)
@@ -4867,6 +4910,41 @@ func (g *GenericRouter) handlePassthrough(ctx *fasthttp.RequestCtx) {
 	}
 	isStreaming := cfg.streams(string(ctx.Method()), path, bodyStream || passthroughQueryStreams(string(ctx.Method()), string(ctx.URI().QueryString())))
 
+	// Rule-driven web search check for raw passthrough proxy paths:
+	// strictly gated behind a matching Search Routing Rule; unmatched requests pass through untouched.
+	if g.searchManager != nil && g.searchManager.HasEnabledRules() {
+		if intent := search.DetectProxyWebSearchIntent(body); intent == search.WebSearchIntentPure {
+			if g.accessResolver != nil {
+				_, _ = g.accessResolver.ResolveAccess(bifrostCtx)
+			}
+			searchProv, searchModel := search.NormalizeProviderModel(string(provider), resolvedModel)
+			searchReq := &schemas.BifrostSearchRequest{
+				Provider: searchProv,
+				Model:    searchModel,
+				Query:    search.ExtractSearchQueryFromProxyBody(body),
+			}
+			evalIn := &search.SearchEvalInput{
+				RequestType:   "proxy",
+				RequestPath:   path,
+				RequestMethod: string(ctx.Method()),
+				Stream:        isStreaming,
+				HasOtherTools: false,
+			}
+			if rule := g.searchManager.MatchSearchRule(bifrostCtx, searchReq, evalIn); rule != nil {
+				if provider == schemas.Antigravity || cfg.Provider == schemas.Antigravity || baseProvider == schemas.Gemini {
+					var logMeta antigravityProxyLogMeta
+					if antigravityMeta != nil {
+						logMeta = *antigravityMeta
+					}
+					g.executeAntigravitySearchShortCircuit(ctx, bifrostCtx, cancel, rule, searchReq, path, isStreaming, logMeta)
+					return
+				}
+				g.executePassthroughSearchShortCircuit(ctx, bifrostCtx, cancel, rule, searchReq, isStreaming)
+				return
+			}
+		}
+	}
+
 	passthroughReq := &schemas.BifrostPassthroughRequest{
 		Method:       string(ctx.Method()),
 		Path:         path,
@@ -5442,4 +5520,97 @@ func responsesResponseForConverter(ctx *schemas.BifrostContext, resp *schemas.Bi
 	assembled := *resp
 	assembled.ExtraFields.RawResponse = nil
 	return &assembled
+}
+
+func (g *GenericRouter) executeAntigravitySearchShortCircuit(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	cancel context.CancelFunc,
+	rule *schemas.SearchRoutingRule,
+	searchReq *schemas.BifrostSearchRequest,
+	path string,
+	isStreaming bool,
+	meta antigravityProxyLogMeta,
+) {
+	defer cancel()
+	searchCtx, sCancel := schemas.NewBifrostContextWithCancel(bifrostCtx)
+	defer sCancel()
+	searchCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+
+	searchResp, bifrostErr := g.searchManager.ExecuteSearchWithRule(searchCtx, rule, searchReq)
+	if bifrostErr != nil {
+		g.sendError(ctx, bifrostCtx, geminiErrorConverter, bifrostErr)
+		errText := ""
+		if bifrostErr.Error != nil {
+			errText = bifrostErr.Error.Message
+		}
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionError, proxy.LogStatusError, ctx.Response.StatusCode(), isStreaming, searchReq.Provider, searchReq.Model, &rule.ID, &rule.Name, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), errText)
+		return
+	}
+
+	if !isStreaming {
+		resp := search.FormatSearchAsResponsesResponse(searchResp, nil)
+		g.sendSuccess(ctx, bifrostCtx, geminiErrorConverter, proxy.ToAntigravityGenerateContentResponse(resp), nil)
+		g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionRouted, proxy.LogStatusSuccess, ctx.Response.StatusCode(), false, searchResp.Provider, searchResp.Model, &rule.ID, &rule.Name, nil, nil, ctx.Response.Body(), int64(len(ctx.Response.Body())), "")
+		return
+	}
+
+	chunks := search.FormatSearchAsResponsesStreamChunks(searchResp, nil)
+	streamCh := search.StreamChunksToChannel(bifrostCtx, chunks)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	ctx.Response.Header.Set("Cache-Control", "no-cache")
+	ctx.Response.Header.Set("Connection", "keep-alive")
+	ctx.Response.Header.Set("X-Accel-Buffering", "no")
+	var buf bytes.Buffer
+	bw := bufio.NewWriter(&buf)
+	_ = proxy.StreamBifrostResponsesToAntigravitySSE(bw, streamCh, searchReq.Model, g.logger)
+	_ = bw.Flush()
+	ctx.SetBody(buf.Bytes())
+	g.recordAntigravityProxyLog(bifrostCtx, meta, path, proxy.DispositionRouted, proxy.LogStatusSuccess, ctx.Response.StatusCode(), true, searchResp.Provider, searchResp.Model, &rule.ID, &rule.Name, nil, nil, buf.Bytes(), int64(buf.Len()), "")
+}
+
+func (g *GenericRouter) executePassthroughSearchShortCircuit(
+	ctx *fasthttp.RequestCtx,
+	bifrostCtx *schemas.BifrostContext,
+	cancel context.CancelFunc,
+	rule *schemas.SearchRoutingRule,
+	searchReq *schemas.BifrostSearchRequest,
+	isStreaming bool,
+) {
+	defer cancel()
+	searchCtx, sCancel := schemas.NewBifrostContextWithCancel(bifrostCtx)
+	defer sCancel()
+	searchCtx.SetValue(schemas.BifrostContextKeyInGatewayWebSearch, true)
+
+	errConv := func(_ *schemas.BifrostContext, err *schemas.BifrostError) interface{} {
+		return err
+	}
+	searchResp, bifrostErr := g.searchManager.ExecuteSearchWithRule(searchCtx, rule, searchReq)
+	if bifrostErr != nil {
+		g.sendError(ctx, bifrostCtx, errConv, bifrostErr)
+		return
+	}
+
+	if !isStreaming {
+		chatResp := search.FormatSearchAsChatResponse(searchResp, nil)
+		g.sendSuccess(ctx, bifrostCtx, errConv, chatResp, nil)
+		return
+	}
+
+	chunks := search.FormatSearchAsChatStreamChunks(searchResp, nil)
+	ctx.SetStatusCode(fasthttp.StatusOK)
+	ctx.SetContentType("text/event-stream")
+	ctx.Response.Header.Set("Cache-Control", "no-cache")
+	ctx.Response.Header.Set("Connection", "keep-alive")
+	var buf bytes.Buffer
+	for _, chunk := range chunks {
+		if b, err := sonic.Marshal(chunk); err == nil {
+			buf.WriteString("data: ")
+			buf.Write(b)
+			buf.WriteString("\n\n")
+		}
+	}
+	buf.WriteString("data: [DONE]\n\n")
+	ctx.SetBody(buf.Bytes())
 }

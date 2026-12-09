@@ -3,12 +3,14 @@ import { RuleGroupType } from "react-querybuilder";
 export type SearchProviderType = "llm" | "service";
 export type SearchServiceType = "tavily" | "exa" | "brave";
 export type SearchRoutingStrategy = "priority" | "weighted" | "adaptive";
+export type SearchTargetType = "service" | "llm";
 
 export interface SearchKey {
 	id?: string;
 	name: string;
 	value: string;
 	weight: number;
+	priority?: number;
 	enabled?: boolean;
 }
 
@@ -34,6 +36,7 @@ export interface SearchProviderConfig {
 	enabled?: boolean;
 	service_type?: SearchServiceType;
 	base_url?: string;
+	timeout_seconds?: number;
 	keys?: SearchKey[];
 	llm_provider?: string;
 	models?: string[];
@@ -49,7 +52,28 @@ export interface GetSearchProvidersResponse {
 	total_count: number;
 }
 
+export interface SearchLLMTargetKey {
+	id: string;
+	name: string;
+}
+
+export interface SearchLLMTargetProvider {
+	provider: string;
+	models: string[];
+	keys: SearchLLMTargetKey[];
+}
+
+export interface GetSearchLLMTargetsResponse {
+	providers: SearchLLMTargetProvider[];
+}
+
+export interface ValidateSearchCELResponse {
+	valid: boolean;
+	error?: string;
+}
+
 export interface SearchRoutingTarget {
+	target_type?: SearchTargetType;
 	provider: string;
 	model?: string;
 	key_id?: string;
@@ -58,6 +82,7 @@ export interface SearchRoutingTarget {
 }
 
 export interface SearchRoutingFallback {
+	target_type?: SearchTargetType;
 	provider: string;
 	model?: string;
 	key_id?: string;

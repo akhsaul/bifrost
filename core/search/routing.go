@@ -3,16 +3,17 @@ package search
 import (
 	"fmt"
 	"math/rand/v2"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/cel-go/cel"
 	"github.com/maximhq/bifrost/core/schemas"
 )
 
 type searchCandidate struct {
+	targetType    string
 	provider      string
 	model         string
 	keyID         string
@@ -20,74 +21,34 @@ type searchCandidate struct {
 	matchedRule   string
 }
 
-type searchEvalContext struct {
-	query          string
-	provider       string
-	model          string
-	searchDepth    string
-	topic          string
-	timeRange      string
-	country        string
-	virtualKeyID   string
-	virtualKeyName string
-	teamID         string
-	teamName       string
-	customerID     string
-	customerName   string
-	userID         string
-	headers        map[string]string
-	params         map[string]string
+type compiledSearchRule struct {
+	rule    schemas.SearchRoutingRule
+	program cel.Program
 }
 
-func extractEvalContext(ctx *schemas.BifrostContext, req *schemas.BifrostSearchRequest) searchEvalContext {
-	ec := searchEvalContext{
-		query:       req.Query,
-		provider:    req.Provider,
-		model:       req.Model,
-		searchDepth: req.SearchDepth,
-		topic:       req.Topic,
-		timeRange:   req.TimeRange,
-		country:     req.Country,
+func compileSearchRule(rule schemas.SearchRoutingRule) (compiledSearchRule, error) {
+	prg, err := compileSearchCEL(rule.CelExpression)
+	if err != nil {
+		return compiledSearchRule{}, err
 	}
-	if ctx == nil {
-		return ec
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceVirtualKeyID).(string); ok {
-		ec.virtualKeyID = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceVirtualKeyName).(string); ok {
-		ec.virtualKeyName = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceTeamID).(string); ok {
-		ec.teamID = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceTeamName).(string); ok {
-		ec.teamName = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceCustomerID).(string); ok {
-		ec.customerID = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyGovernanceCustomerName).(string); ok {
-		ec.customerName = v
-	}
-	if v, ok := ctx.Value(schemas.BifrostContextKeyUserID).(string); ok {
-		ec.userID = v
-	}
-	if hdrs, ok := ctx.Value(schemas.BifrostContextKeyExtraHeaders).(map[string][]string); ok {
-		ec.headers = make(map[string]string, len(hdrs))
-		for k, vals := range hdrs {
-			if len(vals) > 0 {
-				ec.headers[strings.ToLower(k)] = vals[0]
-			}
-		}
-	}
-	if params, ok := ctx.Value(schemas.BifrostContextKey("params")).(map[string]string); ok {
-		ec.params = params
-	}
-	return ec
+	return compiledSearchRule{
+		rule:    rule,
+		program: prg,
+	}, nil
 }
 
-func ruleMatchesScope(rule schemas.SearchRoutingRule, ec searchEvalContext) bool {
+// evaluateSearchCEL compiles and evaluates expr against ec.
+// Used primarily by unit tests; production rule evaluation uses pre-compiled programs.
+func evaluateSearchCEL(expr string, ec SearchEvalContext) bool {
+	prg, err := compileSearchCEL(expr)
+	if err != nil {
+		return false
+	}
+	matched, err := evalCompiledCEL(prg, ec.ToCELVars())
+	return err == nil && matched
+}
+
+func ruleMatchesScope(rule schemas.SearchRoutingRule, ec SearchEvalContext) bool {
 	scopeID := ""
 	if rule.ScopeID != nil {
 		scopeID = strings.TrimSpace(*rule.ScopeID)
@@ -96,13 +57,13 @@ func ruleMatchesScope(rule schemas.SearchRoutingRule, ec searchEvalContext) bool
 	case "", "global":
 		return true
 	case "virtual_key":
-		return scopeID != "" && (ec.virtualKeyID == scopeID || ec.virtualKeyName == scopeID)
+		return scopeID != "" && (ec.VirtualKeyID == scopeID || ec.VirtualKeyName == scopeID)
 	case "team":
-		return scopeID != "" && (ec.teamID == scopeID || ec.teamName == scopeID)
+		return scopeID != "" && (ec.TeamID == scopeID || ec.TeamName == scopeID)
 	case "customer":
-		return scopeID != "" && (ec.customerID == scopeID || ec.customerName == scopeID)
+		return scopeID != "" && (ec.CustomerID == scopeID || ec.CustomerName == scopeID)
 	case "user":
-		return scopeID != "" && ec.userID == scopeID
+		return scopeID != "" && ec.UserID == scopeID
 	default:
 		return false
 	}
@@ -121,218 +82,6 @@ func scopeRank(scope string) int {
 	default:
 		return 4
 	}
-}
-
-var (
-	reEqString     = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\s*(==|!=)\s*"((?:[^"\\]|\\.)*)"\s*$`)
-	reStringMethod = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\.(matches|contains|startsWith|endsWith)\("((?:[^"\\]|\\.)*)"\)\s*$`)
-	reInList       = regexp.MustCompile(`^\s*([a-zA-Z0-9_.\[\]"'-]+)\s+in\s+\[(.*)\]\s*$`)
-	reKeyInMap     = regexp.MustCompile(`^\s*"((?:[^"\\]|\\.)*)"\s+in\s+(headers|params)\s*$`)
-	reHeaderLookup = regexp.MustCompile(`^headers\["([^"]+)"\]$`)
-	reParamLookup  = regexp.MustCompile(`^params\["([^"]+)"\]$`)
-	reQuotedItem   = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
-)
-
-func unescapeCELString(s string) string {
-	s = strings.ReplaceAll(s, `\"`, `"`)
-	s = strings.ReplaceAll(s, `\\`, `\`)
-	s = strings.ReplaceAll(s, `\n`, "\n")
-	s = strings.ReplaceAll(s, `\r`, "\r")
-	return s
-}
-
-func resolveEvalField(field string, ec searchEvalContext) string {
-	field = strings.TrimSpace(field)
-	switch field {
-	case "query":
-		return ec.query
-	case "provider":
-		return ec.provider
-	case "model":
-		return ec.model
-	case "search_depth":
-		return ec.searchDepth
-	case "topic":
-		return ec.topic
-	case "time_range":
-		return ec.timeRange
-	case "country":
-		return ec.country
-	case "virtual_key":
-		return ec.virtualKeyID
-	case "team":
-		return ec.teamID
-	case "customer":
-		return ec.customerID
-	case "user":
-		return ec.userID
-	}
-	if m := reHeaderLookup.FindStringSubmatch(field); len(m) == 2 {
-		if ec.headers != nil {
-			return ec.headers[strings.ToLower(m[1])]
-		}
-	}
-	if m := reParamLookup.FindStringSubmatch(field); len(m) == 2 {
-		if ec.params != nil {
-			return ec.params[m[1]]
-		}
-	}
-	return ""
-}
-
-func stripOuterParens(expr string) (string, bool) {
-	expr = strings.TrimSpace(expr)
-	if len(expr) < 2 || expr[0] != '(' || expr[len(expr)-1] != ')' {
-		return expr, false
-	}
-	depth := 0
-	inQuotes := false
-	for i := 0; i < len(expr); i++ {
-		ch := expr[i]
-		if ch == '"' && (i == 0 || expr[i-1] != '\\') {
-			inQuotes = !inQuotes
-			continue
-		}
-		if inQuotes {
-			continue
-		}
-		if ch == '(' {
-			depth++
-		} else if ch == ')' {
-			depth--
-			if depth == 0 && i < len(expr)-1 {
-				return expr, false
-			}
-		}
-	}
-	if depth == 0 {
-		return strings.TrimSpace(expr[1 : len(expr)-1]), true
-	}
-	return expr, false
-}
-
-// evaluateSearchCEL evaluates the rule's CEL expression against the search context.
-// Empty or "true" expressions match all requests.
-func evaluateSearchCEL(expr string, ec searchEvalContext) bool {
-	expr = strings.TrimSpace(expr)
-	for {
-		stripped, ok := stripOuterParens(expr)
-		if !ok {
-			break
-		}
-		expr = stripped
-	}
-	if expr == "" || expr == "true" {
-		return true
-	}
-	if expr == "false" {
-		return false
-	}
-	// Support logical OR (||) and AND (&&) composition from the rule builder.
-	if parts := splitTopLevel(expr, "||"); len(parts) > 1 {
-		for _, p := range parts {
-			if evaluateSearchCEL(p, ec) {
-				return true
-			}
-		}
-		return false
-	}
-	if parts := splitTopLevel(expr, "&&"); len(parts) > 1 {
-		for _, p := range parts {
-			if !evaluateSearchCEL(p, ec) {
-				return false
-			}
-		}
-		return true
-	}
-	if strings.HasPrefix(expr, "!(") && strings.HasSuffix(expr, ")") {
-		inner := strings.TrimSpace(expr[1:])
-		if _, ok := stripOuterParens(inner); ok {
-			return !evaluateSearchCEL(inner, ec)
-		}
-	}
-	if m := reKeyInMap.FindStringSubmatch(expr); len(m) == 3 {
-		key := unescapeCELString(m[1])
-		switch m[2] {
-		case "headers":
-			if ec.headers == nil {
-				return false
-			}
-			_, ok := ec.headers[strings.ToLower(key)]
-			return ok
-		case "params":
-			if ec.params == nil {
-				return false
-			}
-			_, ok := ec.params[key]
-			return ok
-		}
-	}
-	if m := reInList.FindStringSubmatch(expr); len(m) == 3 {
-		actual := resolveEvalField(m[1], ec)
-		items := reQuotedItem.FindAllStringSubmatch(m[2], -1)
-		for _, item := range items {
-			if actual == unescapeCELString(item[1]) {
-				return true
-			}
-		}
-		return false
-	}
-	if m := reEqString.FindStringSubmatch(expr); len(m) == 4 {
-		actual := resolveEvalField(m[1], ec)
-		expected := unescapeCELString(m[3])
-		if m[2] == "==" {
-			return actual == expected
-		}
-		return actual != expected
-	}
-	if m := reStringMethod.FindStringSubmatch(expr); len(m) == 4 {
-		actual := resolveEvalField(m[1], ec)
-		arg := unescapeCELString(m[3])
-		switch m[2] {
-		case "matches":
-			matched, err := regexp.MatchString(arg, actual)
-			return err == nil && matched
-		case "contains":
-			return strings.Contains(strings.ToLower(actual), strings.ToLower(arg))
-		case "startsWith":
-			return strings.HasPrefix(strings.ToLower(actual), strings.ToLower(arg))
-		case "endsWith":
-			return strings.HasSuffix(strings.ToLower(actual), strings.ToLower(arg))
-		}
-	}
-	return true
-}
-
-func splitTopLevel(s, sep string) []string {
-	var out []string
-	depth := 0
-	inQuotes := false
-	start := 0
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch == '"' && (i == 0 || s[i-1] != '\\') {
-			inQuotes = !inQuotes
-			continue
-		}
-		if inQuotes {
-			continue
-		}
-		if ch == '(' {
-			depth++
-		} else if ch == ')' && depth > 0 {
-			depth--
-		} else if depth == 0 && strings.HasPrefix(s[i:], sep) {
-			out = append(out, s[start:i])
-			i += len(sep) - 1
-			start = i + 1
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	out = append(out, s[start:])
-	return out
 }
 
 func orderRuleTargets(rule schemas.SearchRoutingRule) []schemas.SearchRoutingTarget {

@@ -3229,6 +3229,9 @@ func (s *BifrostHTTPServer) RegisterInferenceRoutes(ctx context.Context, middlew
 	if s.proxyLogWriter != nil {
 		s.IntegrationHandler.SetProxyLogWriter(s.proxyLogWriter)
 	}
+	if s.SearchHandler != nil {
+		s.IntegrationHandler.SetSearchManager(s.SearchHandler.Manager())
+	}
 	if s.forwardProxy != nil {
 		fpMiddleware := lib.ChainMiddlewares(s.forwardProxy.Handle, middlewares...)
 		s.Router.ANY("/antigravity/proxy", fpMiddleware)
