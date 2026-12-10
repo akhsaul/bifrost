@@ -406,19 +406,29 @@ func normalizeRoutingTargets(targets []RoutingTarget, strategy string) []Routing
 //     priority order.
 func validateRoutingTargets(targets []RoutingTarget, strategy string) error {
 	seen := make(map[string]struct{}, len(targets))
+	seenPriorities := make(map[int]struct{}, len(targets))
+	seenGroupPriorities := make(map[string]map[int]struct{})
 	providerWeightCounted := make(map[string]struct{})
 	total := 0.0
 	for _, t := range targets {
 		if strategy == "priority" {
+			var prio int
 			if t.Priority != nil {
 				if *t.Priority < 1 {
 					return fmt.Errorf("target priority must be an integer >= 1, got %d", *t.Priority)
 				}
+				prio = *t.Priority
 			} else if t.Weight < 1 || t.Weight != math.Trunc(t.Weight) {
 				// Legacy shape: priority rank encoded in weight. A value that is
 				// not a positive integer can never be a rank.
 				return fmt.Errorf("target priority must be an integer >= 1 (set the priority field), got weight %v", t.Weight)
+			} else {
+				prio = int(t.Weight)
 			}
+			if _, exists := seenPriorities[prio]; exists {
+				return fmt.Errorf("duplicate target priority: %d (each target in a priority rule must have a unique priority)", prio)
+			}
+			seenPriorities[prio] = struct{}{}
 		} else if !(t.Weight > 0) {
 			return fmt.Errorf("each target weight must be greater than 0, got %v", t.Weight)
 		}
@@ -449,8 +459,20 @@ func validateRoutingTargets(targets []RoutingTarget, strategy string) error {
 		seen[key] = struct{}{}
 
 		if strategy == "group_adaptive" {
-			// In group_adaptive, weight is per provider card. Count each distinct provider key once.
+			// In group_adaptive, weight is per provider card. Count each distinct provider+key card once.
 			provKey := provider + "|" + keyID
+			if t.Priority != nil {
+				if *t.Priority < 1 {
+					return fmt.Errorf("target model priority must be an integer >= 1, got %d", *t.Priority)
+				}
+				if seenGroupPriorities[provKey] == nil {
+					seenGroupPriorities[provKey] = make(map[int]struct{})
+				}
+				if _, exists := seenGroupPriorities[provKey][*t.Priority]; exists {
+					return fmt.Errorf("duplicate model priority %d for provider=%q key_id=%q", *t.Priority, provider, keyID)
+				}
+				seenGroupPriorities[provKey][*t.Priority] = struct{}{}
+			}
 			if _, counted := providerWeightCounted[provKey]; !counted {
 				providerWeightCounted[provKey] = struct{}{}
 				total += t.Weight

@@ -58,6 +58,8 @@ func New(config Config, store Store, catalog *modelcatalog.ModelCatalog, configS
 		cs = configStore[0]
 	}
 
+	config.Enabled = true
+
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Plugin{
 		config:             config,
@@ -77,10 +79,7 @@ func New(config Config, store Store, catalog *modelcatalog.ModelCatalog, configS
 	p.snapshot.Store(initialSnap)
 
 	p.refreshPoolsFromConfigStore()
-
-	if config.Enabled {
-		p.startTuningWorker()
-	}
+	p.startTuningWorker()
 
 	return p, nil
 }
@@ -593,7 +592,11 @@ func (p *Plugin) SelectOptimalTargetWithBaseWeights(candidates []CandidateTarget
 
 	statsMap := make(map[TargetID]TargetStats, len(candidates))
 	for _, c := range candidates {
-		statsMap[c.TargetID] = p.store.GetStats(p.ctx, c.TargetID, window)
+		stats := p.store.GetStats(p.ctx, c.TargetID, window)
+		if stats.TotalRequests == 0 && c.TargetID.Model == "" && c.TargetID.KeyID != "" {
+			stats = p.store.GetStats(p.ctx, TargetID{Provider: c.TargetID.Provider}, window)
+		}
+		statsMap[c.TargetID] = stats
 	}
 
 	weights := ComputeDynamicWeightsWithBaseWeights(candidates, statsMap, p.config)
@@ -705,41 +708,54 @@ func (p *Plugin) GroupAdaptiveTargetSelector() func(ruleID string, targets []con
 			return targets[0], nil, true
 		}
 
-		// 1. Group targets by provider, preserving original order of appearance
-		providerOrder := make([]string, 0)
-		providerTargets := make(map[string][]configstoreTables.TableRoutingTarget)
+		// 1. Group targets by (provider, key_id) card, preserving original order of appearance
+		type groupKey struct {
+			provider string
+			keyID    string
+		}
+		groupOrder := make([]groupKey, 0)
+		groupTargets := make(map[groupKey][]configstoreTables.TableRoutingTarget)
 		for _, t := range targets {
 			prov := ""
 			if t.Provider != nil {
 				prov = *t.Provider
 			}
-			if _, exists := providerTargets[prov]; !exists {
-				providerOrder = append(providerOrder, prov)
+			keyID := ""
+			if t.KeyID != nil {
+				keyID = strings.TrimSpace(*t.KeyID)
 			}
-			providerTargets[prov] = append(providerTargets[prov], t)
+			gk := groupKey{provider: prov, keyID: keyID}
+			if _, exists := groupTargets[gk]; !exists {
+				groupOrder = append(groupOrder, gk)
+			}
+			groupTargets[gk] = append(groupTargets[gk], t)
 		}
 
-		if len(providerOrder) == 0 {
+		if len(groupOrder) == 0 {
 			return configstoreTables.TableRoutingTarget{}, nil, false
 		}
 
-		// 2. Provider selection via provider-level EWMA combined with provider base weight
-		selectedProvider := providerOrder[0]
-		if len(providerOrder) > 1 {
+		// 2. Provider card selection via EWMA combined with card base weight
+		selectedGroup := groupOrder[0]
+		if len(groupOrder) > 1 {
 			window := p.config.WindowSize.D()
 			if window <= 0 {
 				window = 5 * time.Minute
 			}
 
-			providerCandidates := make([]CandidateTarget, len(providerOrder))
-			statsMap := make(map[TargetID]TargetStats, len(providerOrder))
+			providerCandidates := make([]CandidateTarget, len(groupOrder))
+			statsMap := make(map[TargetID]TargetStats, len(groupOrder))
 
-			for i, prov := range providerOrder {
-				targetID := TargetID{Provider: schemas.ModelProvider(prov)}
-				statsMap[targetID] = p.store.GetStats(p.ctx, targetID, window)
+			for i, gk := range groupOrder {
+				targetID := TargetID{Provider: schemas.ModelProvider(gk.provider), KeyID: gk.keyID}
+				stats := p.store.GetStats(p.ctx, targetID, window)
+				if stats.TotalRequests == 0 && gk.keyID != "" {
+					stats = p.store.GetStats(p.ctx, TargetID{Provider: schemas.ModelProvider(gk.provider)}, window)
+				}
+				statsMap[targetID] = stats
 
-				// Base weight comes from the targets for this provider (first target's weight or max)
-				baseW := providerTargets[prov][0].Weight
+				// Base weight comes from the targets for this provider card
+				baseW := groupTargets[gk][0].Weight
 				if baseW <= 0 {
 					baseW = 1.0
 				}
@@ -755,15 +771,18 @@ func (p *Plugin) GroupAdaptiveTargetSelector() func(ruleID string, targets []con
 				r := rand.Float64()
 				for _, tw := range weights {
 					if r <= tw.CumWeight {
-						selectedProvider = string(tw.TargetID.Provider)
+						selectedGroup = groupKey{
+							provider: string(tw.TargetID.Provider),
+							keyID:    tw.TargetID.KeyID,
+						}
 						break
 					}
 				}
 			}
 		}
 
-		// 3. Sequential model rotation within the selected provider based on Priority (1 -> 2 -> 1)
-		candidateTargets := providerTargets[selectedProvider]
+		// 3. Sequential model rotation within the selected provider card based on Priority (1 -> 2 -> 1)
+		candidateTargets := groupTargets[selectedGroup]
 		if len(candidateTargets) == 0 {
 			return targets[0], nil, true
 		}
@@ -794,7 +813,10 @@ func (p *Plugin) GroupAdaptiveTargetSelector() func(ruleID string, targets []con
 			effectiveRuleID = "default-group-rule"
 		}
 
-		rotKey := fmt.Sprintf("%s:%s", effectiveRuleID, selectedProvider)
+		rotKey := fmt.Sprintf("%s:%s", effectiveRuleID, selectedGroup.provider)
+		if selectedGroup.keyID != "" {
+			rotKey = fmt.Sprintf("%s:%s:%s", effectiveRuleID, selectedGroup.provider, selectedGroup.keyID)
+		}
 		val, _ := p.rotations.LoadOrStore(rotKey, new(atomic.Uint64))
 		counter := val.(*atomic.Uint64)
 		idx := counter.Add(1) - 1
@@ -807,7 +829,7 @@ func (p *Plugin) GroupAdaptiveTargetSelector() func(ruleID string, targets []con
 		for i := 1; i < len(sortedTargets); i++ {
 			fbIdx := (selectedIdx + i) % len(sortedTargets)
 			fbTarget := sortedTargets[fbIdx]
-			prov := selectedProvider
+			prov := selectedGroup.provider
 			if fbTarget.Provider != nil && *fbTarget.Provider != "" {
 				prov = *fbTarget.Provider
 			}
@@ -1049,7 +1071,9 @@ func (p *Plugin) GetConfig() Config {
 }
 
 // UpdateConfig safely updates the configuration and triggers an immediate weight recalculation.
+// Adaptive routing is always-on, so Enabled is forced to true regardless of caller input.
 func (p *Plugin) UpdateConfig(cfg Config) {
+	cfg.Enabled = true
 	p.mu.Lock()
 	p.config = cfg
 	p.mu.Unlock()

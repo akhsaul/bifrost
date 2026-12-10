@@ -813,3 +813,82 @@ func TestRoutingTargetTTFTTimeoutValidation(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, update(t, id, `{"targets":`+targets(`,"ttft_timeout_ms":0`)+`}`))
 	require.Nil(t, stored(t, id), "0 on update must clear the deadline")
 }
+
+func TestValidateRoutingTargets_PriorityAndGroupAdaptive(t *testing.T) {
+	pOpenAI := "openai"
+	pAnthropic := "anthropic"
+	mGPT4 := "gpt-4o"
+	mGPT4Mini := "gpt-4o-mini"
+	k1 := "key-1"
+	k2 := "key-2"
+	p1 := 1
+	p2 := 2
+
+	t.Run("priority rejects duplicate dedicated priority", func(t *testing.T) {
+		err := validateRoutingTargets([]RoutingTarget{
+			{Provider: &pOpenAI, Priority: &p2, Weight: 1},
+			{Provider: &pAnthropic, Priority: &p2, Weight: 1},
+		}, "priority")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "duplicate target priority: 2")
+	})
+
+	t.Run("priority rejects duplicate legacy rank weight", func(t *testing.T) {
+		err := validateRoutingTargets([]RoutingTarget{
+			{Provider: &pOpenAI, Weight: 1},
+			{Provider: &pAnthropic, Weight: 1},
+		}, "priority")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "duplicate target priority: 1")
+	})
+
+	t.Run("priority accepts distinct ranks", func(t *testing.T) {
+		err := validateRoutingTargets([]RoutingTarget{
+			{Provider: &pOpenAI, Priority: &p1, Weight: 1},
+			{Provider: &pAnthropic, Priority: &p2, Weight: 1},
+		}, "priority")
+		require.NoError(t, err)
+	})
+
+	t.Run("group_adaptive rejects duplicate model priority within same card", func(t *testing.T) {
+		normalized := normalizeRoutingTargets([]RoutingTarget{
+			{
+				Provider: &pOpenAI,
+				KeyID:    &k1,
+				Weight:   1.0,
+				Models: []TargetModelItem{
+					{Model: mGPT4, Priority: 2},
+					{Model: mGPT4Mini, Priority: 2},
+				},
+			},
+		}, "group_adaptive")
+		err := validateRoutingTargets(normalized, "group_adaptive")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "duplicate model priority 2")
+	})
+
+	t.Run("group_adaptive accepts same provider with distinct key_id cards and independent model priorities", func(t *testing.T) {
+		normalized := normalizeRoutingTargets([]RoutingTarget{
+			{
+				Provider: &pOpenAI,
+				KeyID:    &k1,
+				Weight:   0.6,
+				Models: []TargetModelItem{
+					{Model: mGPT4, Priority: 1},
+					{Model: mGPT4Mini, Priority: 2},
+				},
+			},
+			{
+				Provider: &pOpenAI,
+				KeyID:    &k2,
+				Weight:   0.4,
+				Models: []TargetModelItem{
+					{Model: mGPT4, Priority: 1},
+					{Model: mGPT4Mini, Priority: 2},
+				},
+			},
+		}, "group_adaptive")
+		err := validateRoutingTargets(normalized, "group_adaptive")
+		require.NoError(t, err)
+	})
+}

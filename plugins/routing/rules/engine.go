@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -524,7 +525,7 @@ func (re *Engine) EvaluateRules(ctx *schemas.BifrostContext, routingCtx *Evaluat
 					continue
 				}
 
-				selectedTarget, inProviderFallbacks, ok := selectRuleTarget(rule, routingCtx)
+				selectedTarget, strategyFallbacks, ok := selectRuleTarget(rule, routingCtx)
 				if !ok {
 					re.logger.Debug("[Engine] Rule %s matched but has no valid targets (empty list or all-negative weights), skipping — note: all-zero weights use uniform selection and would not reach here", rule.Name)
 					ctx.AppendRoutingEngineLog(logEngineName, schemas.LogLevelError, fmt.Sprintf("Rule '%s' [%s] → matched but no valid targets (empty or all-negative weights), skipping", rule.Name, rule.CelExpression))
@@ -546,17 +547,46 @@ func (re *Engine) EvaluateRules(ctx *schemas.BifrostContext, routingCtx *Evaluat
 
 				keyID := ""
 				if selectedTarget.KeyID != nil {
-					keyID = *selectedTarget.KeyID
+					keyID = strings.TrimSpace(*selectedTarget.KeyID)
 				}
 
-				combinedFallbacks := make([]configstoreTables.RoutingFallback, 0, len(inProviderFallbacks)+len(rule.Fallbacks))
-				for _, fbStr := range inProviderFallbacks {
-					fbProvider, fbModel := schemas.ParseModelString(fbStr, "")
-					combinedFallbacks = append(combinedFallbacks, configstoreTables.RoutingFallback{
-						Fallback: schemas.Fallback{Provider: fbProvider, Model: fbModel},
-					})
+				// Inherit currentProvider for any strategy-generated fallback that omitted Provider,
+				// and deduplicate exact (Provider, effectiveModel, KeyID) routes against the primary
+				// target and earlier fallbacks so an already-failed route/key is not retried redundantly.
+				seenRoutes := make(map[string]struct{}, 1+len(strategyFallbacks)+len(rule.Fallbacks))
+				routeKey := func(prov, mdl, kid string) string {
+					return prov + "\x00" + mdl + "\x00" + kid
 				}
-				combinedFallbacks = append(combinedFallbacks, rule.Fallbacks...)
+				seenRoutes[routeKey(strings.TrimSpace(provider), strings.TrimSpace(model), keyID)] = struct{}{}
+
+				combinedFallbacks := make([]configstoreTables.RoutingFallback, 0, len(strategyFallbacks)+len(rule.Fallbacks))
+				appendDedupedFallback := func(fb configstoreTables.RoutingFallback, inheritProvider bool) {
+					resolved := fb.Resolved()
+					fbProv := strings.TrimSpace(string(resolved.Provider))
+					if inheritProvider && fbProv == "" {
+						fbProv = strings.TrimSpace(string(currentProvider))
+						fb.Provider = schemas.ModelProvider(fbProv)
+					}
+					fbModel := strings.TrimSpace(resolved.Model)
+					if fbModel == "" {
+						fbModel = strings.TrimSpace(currentModel)
+					}
+					fbKeyID := strings.TrimSpace(resolved.KeyID)
+					if fbProv != "" {
+						rk := routeKey(fbProv, fbModel, fbKeyID)
+						if _, dup := seenRoutes[rk]; dup {
+							return
+						}
+						seenRoutes[rk] = struct{}{}
+					}
+					combinedFallbacks = append(combinedFallbacks, fb)
+				}
+				for _, fb := range strategyFallbacks {
+					appendDedupedFallback(fb, true)
+				}
+				for _, fb := range rule.Fallbacks {
+					appendDedupedFallback(fb, false)
+				}
 
 				stepDecision = &Decision{
 					Provider:        provider,
@@ -616,29 +646,112 @@ func (re *Engine) EvaluateRules(ctx *schemas.BifrostContext, routingCtx *Evaluat
 	return finalDecision, nil
 }
 
-func selectRuleTarget(rule Rule, routingCtx *EvaluationContext) (RuleTarget, []string, bool) {
+func selectRuleTarget(rule Rule, routingCtx *EvaluationContext) (RuleTarget, []configstoreTables.RoutingFallback, bool) {
 	if len(rule.Targets) == 0 {
 		return RuleTarget{}, nil, false
 	}
 	switch {
-	case rule.Strategy == "group_adaptive" && routingCtx.GroupAdaptiveTargetSelector != nil:
-		picked, fallbacks, ok := routingCtx.GroupAdaptiveTargetSelector(rule.ID, ruleTargetsToRoutingTargets(rule.Targets))
-		if !ok {
-			return RuleTarget{}, nil, false
+	case rule.Strategy == "group_adaptive":
+		if routingCtx.GroupAdaptiveTargetSelector != nil {
+			if picked, fallbacks, ok := routingCtx.GroupAdaptiveTargetSelector(rule.ID, ruleTargetsToRoutingTargets(rule.Targets)); ok {
+				pickedKeyID := ""
+				if picked.KeyID != nil {
+					pickedKeyID = strings.TrimSpace(*picked.KeyID)
+				}
+				strategyFallbacks := make([]configstoreTables.RoutingFallback, 0, len(fallbacks))
+				for _, fbStr := range fallbacks {
+					fbProvider, fbModel := schemas.ParseModelString(fbStr, "")
+					fb := configstoreTables.RoutingFallback{
+						Fallback: schemas.Fallback{Provider: fbProvider, Model: fbModel},
+					}
+					// Preserve KeyID from matching target rows. When the selected card is keyed
+					// (or multiple cards share the same model), prefer matches with the selected card's KeyID.
+					var matchedKeyID string
+					matches := 0
+					for _, t := range rule.Targets {
+						tProv := ""
+						if t.Provider != nil {
+							tProv = *t.Provider
+						}
+						tModel := ""
+						if t.Model != nil {
+							tModel = *t.Model
+						}
+						tKeyID := ""
+						if t.KeyID != nil {
+							tKeyID = strings.TrimSpace(*t.KeyID)
+						}
+						if tProv == string(fbProvider) && tModel == fbModel && (pickedKeyID == "" || tKeyID == pickedKeyID) {
+							matches++
+							matchedKeyID = tKeyID
+						}
+					}
+					if pickedKeyID != "" && matches > 0 {
+						fb.KeyID = pickedKeyID
+					} else if matches == 1 && matchedKeyID != "" {
+						fb.KeyID = matchedKeyID
+					}
+					strategyFallbacks = append(strategyFallbacks, fb)
+				}
+				return matchSelectedRuleTarget(rule.Targets, picked), strategyFallbacks, true
+			}
 		}
-		return matchSelectedRuleTarget(rule.Targets, picked), fallbacks, true
-	case rule.Strategy == "adaptive" && routingCtx.AdaptiveTargetSelector != nil:
-		picked, ok := routingCtx.AdaptiveTargetSelector(ruleTargetsToRoutingTargets(rule.Targets))
-		if !ok {
-			return RuleTarget{}, nil, false
+		return degradeGroupAdaptiveTarget(rule.Targets)
+	case rule.Strategy == "adaptive":
+		if routingCtx.AdaptiveTargetSelector != nil {
+			if picked, ok := routingCtx.AdaptiveTargetSelector(ruleTargetsToRoutingTargets(rule.Targets)); ok {
+				return matchSelectedRuleTarget(rule.Targets, picked), nil, true
+			}
 		}
-		return matchSelectedRuleTarget(rule.Targets, picked), nil, true
+		picked, ok := pickWeighted(rule.Targets, func(t RuleTarget) float64 { return t.Weight })
+		return picked, nil, ok
 	case rule.Strategy == "priority":
 		return selectPriorityRuleTarget(rule.Targets)
 	default:
 		picked, ok := pickWeighted(rule.Targets, func(t RuleTarget) float64 { return t.Weight })
 		return picked, nil, ok
 	}
+}
+
+// degradeGroupAdaptiveTarget falls back to weighted provider-card selection and priority-ordered
+// in-card fallbacks when adaptive routing is disabled or returns no selection.
+func degradeGroupAdaptiveTarget(targets []RuleTarget) (RuleTarget, []configstoreTables.RoutingFallback, bool) {
+	if len(targets) == 0 {
+		return RuleTarget{}, nil, false
+	}
+	type targetGroup struct {
+		key     string
+		weight  float64
+		targets []RuleTarget
+	}
+	groupIndex := make(map[string]int)
+	groups := make([]targetGroup, 0)
+	for _, t := range targets {
+		prov := ""
+		if t.Provider != nil {
+			prov = *t.Provider
+		}
+		keyID := ""
+		if t.KeyID != nil {
+			keyID = strings.TrimSpace(*t.KeyID)
+		}
+		gKey := prov + "|" + keyID
+		if idx, exists := groupIndex[gKey]; exists {
+			groups[idx].targets = append(groups[idx].targets, t)
+		} else {
+			groupIndex[gKey] = len(groups)
+			groups = append(groups, targetGroup{
+				key:     gKey,
+				weight:  t.Weight,
+				targets: []RuleTarget{t},
+			})
+		}
+	}
+	chosen, ok := pickWeighted(groups, func(g targetGroup) float64 { return g.weight })
+	if !ok {
+		return RuleTarget{}, nil, false
+	}
+	return selectPriorityRuleTarget(chosen.targets)
 }
 
 func ruleTargetsToRoutingTargets(targets []RuleTarget) []configstoreTables.TableRoutingTarget {
@@ -666,7 +779,10 @@ func matchSelectedRuleTarget(candidates []RuleTarget, picked configstoreTables.T
 	return RuleTarget{TableRoutingTarget: picked}
 }
 
-func selectPriorityRuleTarget(targets []RuleTarget) (RuleTarget, []string, bool) {
+// selectPriorityRuleTarget stably sorts targets by priority ascending (lower integer = higher
+// precedence), returning the highest-priority target as primary and remaining targets in ascending
+// priority order as structured fallbacks (preserving KeyID pins).
+func selectPriorityRuleTarget(targets []RuleTarget) (RuleTarget, []configstoreTables.RoutingFallback, bool) {
 	if len(targets) == 0 {
 		return RuleTarget{}, nil, false
 	}
@@ -679,15 +795,39 @@ func selectPriorityRuleTarget(targets []RuleTarget) (RuleTarget, []string, bool)
 		}
 		return math.MaxInt32
 	}
-	best := targets[0]
-	bestPriority := targetPriority(best)
-	for _, t := range targets[1:] {
-		if p := targetPriority(t); p < bestPriority {
-			best = t
-			bestPriority = p
-		}
+	if len(targets) == 1 {
+		return targets[0], nil, true
 	}
-	return best, nil, true
+
+	sorted := make([]RuleTarget, len(targets))
+	copy(sorted, targets)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return targetPriority(sorted[i]) < targetPriority(sorted[j])
+	})
+
+	fallbacks := make([]configstoreTables.RoutingFallback, 0, len(sorted)-1)
+	for _, t := range sorted[1:] {
+		var prov string
+		if t.Provider != nil {
+			prov = strings.TrimSpace(*t.Provider)
+		}
+		var mdl string
+		if t.Model != nil {
+			mdl = strings.TrimSpace(*t.Model)
+		}
+		var keyID string
+		if t.KeyID != nil {
+			keyID = strings.TrimSpace(*t.KeyID)
+		}
+		fallbacks = append(fallbacks, configstoreTables.RoutingFallback{
+			Fallback: schemas.Fallback{
+				Provider: schemas.ModelProvider(prov),
+				Model:    mdl,
+				KeyID:    keyID,
+			},
+		})
+	}
+	return sorted[0], fallbacks, true
 }
 
 // selectWeightedTarget picks one routing rule target by weight; see pickWeighted.

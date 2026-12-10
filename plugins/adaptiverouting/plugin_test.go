@@ -900,7 +900,7 @@ func TestAdaptiveRouting_RefreshPoolsIncludesAndPrunesProxyRules(t *testing.T) {
 		},
 	}
 
-	plugin, err := New(Config{Enabled: false}, nil, nil, cs)
+	plugin, err := New(Config{TuningInterval: schemas.Duration(time.Hour)}, nil, nil, cs)
 	require.NoError(t, err)
 	defer func() { _ = plugin.Cleanup() }()
 
@@ -927,4 +927,70 @@ func TestAdaptiveRouting_RefreshPoolsIncludesAndPrunesProxyRules(t *testing.T) {
 	plugin.poolsMu.RUnlock()
 	assert.False(t, hasDisabled)
 	assert.False(t, hasRemoved)
+}
+
+func TestAdaptiveRouting_AlwaysEnabled(t *testing.T) {
+	plugin, err := New(Config{Enabled: false, TuningInterval: schemas.Duration(time.Hour)}, nil, nil)
+	require.NoError(t, err)
+	defer func() { _ = plugin.Cleanup() }()
+
+	assert.True(t, plugin.GetConfig().Enabled, "New must force Enabled=true")
+
+	cfg := DefaultConfig()
+	cfg.Enabled = false
+	plugin.UpdateConfig(cfg)
+	assert.True(t, plugin.GetConfig().Enabled, "UpdateConfig must keep Enabled=true")
+}
+
+func TestAdaptiveRouting_GroupAdaptiveKeyedCardsAndEmptyModelStatsFallback(t *testing.T) {
+	config := DefaultConfig()
+	plugin, err := New(config, nil, nil)
+	require.NoError(t, err)
+	defer func() { _ = plugin.Cleanup() }()
+
+	// 1. Provider-only EWMA recorded by PostLLMHook (model!="" recorded at provider level):
+	// AdaptiveTargetSelector targets that omit Model and pin KeyID should fall back to provider stats.
+	for i := 0; i < 15; i++ {
+		plugin.GetStore().RecordMetric(context.Background(), TargetID{Provider: schemas.ModelProvider("antigravity")}, 20*time.Millisecond, 10*time.Millisecond, 200, false)
+		plugin.GetStore().RecordMetric(context.Background(), TargetID{Provider: schemas.ModelProvider("zed")}, 900*time.Millisecond, 700*time.Millisecond, 200, false)
+	}
+
+	adaptiveSelector := plugin.AdaptiveTargetSelector()
+	adaptiveTargets := []configstoreTables.TableRoutingTarget{
+		{RuleID: "adapt-nomodel", Provider: schemas.Ptr("antigravity"), KeyID: schemas.Ptr("ag-key-1"), Weight: 0.5},
+		{RuleID: "adapt-nomodel", Provider: schemas.Ptr("zed"), KeyID: schemas.Ptr("zed-key-1"), Weight: 0.5},
+	}
+	agWins := 0
+	for i := 0; i < 100; i++ {
+		picked, ok := adaptiveSelector(adaptiveTargets)
+		require.True(t, ok)
+		if *picked.Provider == "antigravity" {
+			agWins++
+		}
+	}
+	assert.Greater(t, agWins, 70, "antigravity with 20ms provider stats must beat 900ms zed even when target omits Model")
+
+	// 2. GroupAdaptiveTargetSelector groups by (provider, key_id) card and rotates each card independently.
+	for i := 0; i < 15; i++ {
+		plugin.GetStore().RecordMetric(context.Background(), TargetID{Provider: schemas.ModelProvider("openrouter"), KeyID: "key-fast"}, 15*time.Millisecond, 10*time.Millisecond, 200, false)
+		plugin.GetStore().RecordMetric(context.Background(), TargetID{Provider: schemas.ModelProvider("openrouter"), KeyID: "key-slow"}, 900*time.Millisecond, 700*time.Millisecond, 200, false)
+	}
+
+	prio1, prio2 := 1, 2
+	groupTargets := []configstoreTables.TableRoutingTarget{
+		{RuleID: "group-keyed", Provider: schemas.Ptr("openrouter"), Model: schemas.Ptr("fast-m1"), KeyID: schemas.Ptr("key-fast"), Priority: &prio1, Weight: 0.5},
+		{RuleID: "group-keyed", Provider: schemas.Ptr("openrouter"), Model: schemas.Ptr("fast-m2"), KeyID: schemas.Ptr("key-fast"), Priority: &prio2, Weight: 0.5},
+		{RuleID: "group-keyed", Provider: schemas.Ptr("openrouter"), Model: schemas.Ptr("slow-m1"), KeyID: schemas.Ptr("key-slow"), Priority: &prio1, Weight: 0.5},
+		{RuleID: "group-keyed", Provider: schemas.Ptr("openrouter"), Model: schemas.Ptr("slow-m2"), KeyID: schemas.Ptr("key-slow"), Priority: &prio2, Weight: 0.5},
+	}
+	groupSelector := plugin.GroupAdaptiveTargetSelector()
+	fastCardWins := 0
+	for i := 0; i < 100; i++ {
+		picked, _, ok := groupSelector("group-keyed", groupTargets)
+		require.True(t, ok)
+		if picked.KeyID != nil && *picked.KeyID == "key-fast" {
+			fastCardWins++
+		}
+	}
+	assert.Greater(t, fastCardWins, 70, "key-fast card must be selected independently over key-slow card on same provider")
 }

@@ -560,3 +560,108 @@ func TestProxyHandler_PriorityConflictReturns409(t *testing.T) {
 	assert.Equal(t, reloadsBefore, reloader.reloads)
 	_ = firstRule
 }
+
+func TestProxyHandler_StrategyTargetPriorityValidation(t *testing.T) {
+	store := newMockProxyConfigStore()
+	reloader := &mockProxyReloader{}
+	handler, err := NewProxyHandler(store, reloader, nil)
+	require.NoError(t, err)
+
+	// Duplicate target priority on create returns 400
+	dupPrioCtx := &fasthttp.RequestCtx{}
+	dupPrioCtx.Request.SetBody([]byte(`{
+		"name": "Dup Priority Targets",
+		"strategy": "priority",
+		"cel_expression": "true",
+		"targets": [
+			{"provider": "openai", "priority": 2, "weight": 1},
+			{"provider": "anthropic", "priority": 2, "weight": 1}
+		]
+	}`))
+	handler.createProxyRule(dupPrioCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, dupPrioCtx.Response.StatusCode())
+	assert.Contains(t, string(dupPrioCtx.Response.Body()), "duplicate target priority: 2")
+
+	// Valid distinct priorities create successfully
+	okCtx := &fasthttp.RequestCtx{}
+	okCtx.Request.SetBody([]byte(`{
+		"name": "Valid Priority Targets",
+		"strategy": "priority",
+		"priority": 1,
+		"cel_expression": "true",
+		"targets": [
+			{"provider": "openai", "priority": 1, "weight": 1},
+			{"provider": "anthropic", "priority": 2, "weight": 1}
+		]
+	}`))
+	handler.createProxyRule(okCtx)
+	require.Equal(t, fasthttp.StatusCreated, okCtx.Response.StatusCode(), string(okCtx.Response.Body()))
+	var created configstoreTables.TableProxyRule
+	require.NoError(t, sonic.Unmarshal(okCtx.Response.Body(), &created))
+
+	// Duplicate target priority on update returns 400
+	updDupCtx := &fasthttp.RequestCtx{}
+	updDupCtx.SetUserValue("rule_id", created.ID)
+	updDupCtx.Request.SetBody([]byte(`{
+		"targets": [
+			{"provider": "openai", "priority": 1, "weight": 1},
+			{"provider": "anthropic", "priority": 1, "weight": 1}
+		]
+	}`))
+	handler.updateProxyRule(updDupCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, updDupCtx.Response.StatusCode())
+	assert.Contains(t, string(updDupCtx.Response.Body()), "duplicate target priority: 1")
+
+	// Group adaptive duplicate model priority inside one card returns 400
+	dupGroupCtx := &fasthttp.RequestCtx{}
+	dupGroupCtx.Request.SetBody([]byte(`{
+		"name": "Dup Group Model Prio",
+		"strategy": "group_adaptive",
+		"priority": 2,
+		"cel_expression": "true",
+		"targets": [
+			{
+				"provider": "openai",
+				"weight": 1.0,
+				"models": [
+					{"model": "gpt-4o", "priority": 1},
+					{"model": "gpt-4o-mini", "priority": 1}
+				]
+			}
+		]
+	}`))
+	handler.createProxyRule(dupGroupCtx)
+	assert.Equal(t, fasthttp.StatusBadRequest, dupGroupCtx.Response.StatusCode())
+	assert.Contains(t, string(dupGroupCtx.Response.Body()), "duplicate model priority 1")
+
+	// Group adaptive with two key-scoped cards for same provider sums cleanly to 1.0
+	okGroupCtx := &fasthttp.RequestCtx{}
+	okGroupCtx.Request.SetBody([]byte(`{
+		"name": "Valid Group Cards",
+		"strategy": "group_adaptive",
+		"priority": 3,
+		"cel_expression": "true",
+		"targets": [
+			{
+				"provider": "openai",
+				"key_id": "key-1",
+				"weight": 0.6,
+				"models": [
+					{"model": "gpt-4o", "priority": 1},
+					{"model": "gpt-4o-mini", "priority": 2}
+				]
+			},
+			{
+				"provider": "openai",
+				"key_id": "key-2",
+				"weight": 0.4,
+				"models": [
+					{"model": "gpt-4o", "priority": 1},
+					{"model": "gpt-4o-mini", "priority": 2}
+				]
+			}
+		]
+	}`))
+	handler.createProxyRule(okGroupCtx)
+	require.Equal(t, fasthttp.StatusCreated, okGroupCtx.Response.StatusCode(), string(okGroupCtx.Response.Body()))
+}

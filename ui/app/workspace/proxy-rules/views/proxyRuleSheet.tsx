@@ -56,7 +56,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useForm } from "react-hook-form";
 import { RuleGroupType } from "react-querybuilder";
 import { toast } from "sonner";
-import { resolveProxyRuleTargets, toProxyTargetFormData } from "../proxyRules.utils";
+import { computeProxyTotalWeight, getNextTargetPriority, resolveProxyRuleTargets, toProxyTargetFormData, validateProxyTargets } from "../proxyRules.utils";
 
 interface ProxyRuleDialogProps {
 	open: boolean;
@@ -276,14 +276,29 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 	};
 
 	const addTarget = () => {
-		setTargets((prev) => [
-			...prev,
-			{
-				...DEFAULT_PROXY_TARGET,
-				weight: 0,
-				priority: prev.length + 1,
-			},
-		]);
+		const currentStrategy = watch("strategy") || "weighted";
+		setTargets((prev) => {
+			const nextPriority = getNextTargetPriority(prev);
+			if (currentStrategy === "priority") {
+				return [
+					...prev,
+					{
+						...DEFAULT_PROXY_TARGET,
+						weight: 1,
+						priority: nextPriority,
+					},
+				];
+			}
+			const remaining = 1 - computeProxyTotalWeight(prev, currentStrategy);
+			return [
+				...prev,
+				{
+					...DEFAULT_PROXY_TARGET,
+					weight: Math.max(0, parseFloat(remaining.toFixed(4))),
+					priority: nextPriority,
+				},
+			];
+		});
 	};
 
 	const removeTarget = (index: number) => {
@@ -299,11 +314,16 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 			prev.map((t, i) => {
 				if (i !== index) return t;
 				const existingMap = new Map((t.models || []).map((m) => [m.model, m.priority]));
-				const nextModels: TargetModelItem[] = modelNames.map((m, idx) => ({
-					model: m,
-					priority: existingMap.get(m) ?? idx + 1,
-				}));
-				return { ...t, models: nextModels };
+				let nextPriority = (t.models || []).reduce((max, m) => Math.max(max, m.priority || 0), 0) + 1;
+				const nextModels: TargetModelItem[] = modelNames.map((m) => {
+					const existingPrio = existingMap.get(m);
+					if (existingPrio !== undefined) {
+						return { model: m, priority: existingPrio };
+					}
+					return { model: m, priority: nextPriority++ };
+				});
+				nextModels.sort((a, b) => a.priority - b.priority);
+				return { ...t, models: nextModels, model: nextModels[0]?.model || "" };
 			}),
 		);
 	};
@@ -343,7 +363,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 		);
 	};
 
-	const totalWeight = targets.reduce((sum, t) => sum + (t.weight || 0), 0);
+	const totalWeight = computeProxyTotalWeight(targets, strategy);
 
 	const onSubmit = async (data: ProxyRuleFormData) => {
 		setCelError(null);
@@ -357,30 +377,11 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 			toast.error("scope_id is required when scope is not global");
 			return;
 		}
-		if (targets.length === 0) {
-			toast.error("At least one target is required");
-			return;
-		}
-
 		const currentStrategy = data.strategy || "weighted";
-		if (currentStrategy === "priority") {
-			for (const t of targets) {
-				if (t.priority == null || !Number.isInteger(t.priority) || t.priority < 1) {
-					toast.error("Each target priority must be an integer >= 1");
-					return;
-				}
-			}
-		} else {
-			for (const t of targets) {
-				if (t.weight <= 0) {
-					toast.error("Each target weight must be greater than 0");
-					return;
-				}
-			}
-			if (Math.abs(totalWeight - 1) > 0.001) {
-				toast.error(`Target weights must sum to 1 (currently ${totalWeight.toFixed(4)})`);
-				return;
-			}
+		const targetError = validateProxyTargets(targets, currentStrategy);
+		if (targetError) {
+			toast.error(targetError);
+			return;
 		}
 
 		const payloadTargets: ProxyTarget[] = targets.map((t) => {
@@ -620,9 +621,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 									<Sparkles className="text-primary h-4 w-4" />
 									<div>
 										<h4 className="text-sm font-semibold">Routing Targets</h4>
-										<p className="text-muted-foreground text-xs">
-											Leave provider or model blank to retain the incoming Antigravity value.
-										</p>
+										<p className="text-muted-foreground text-xs">Leave provider or model blank to retain the incoming Antigravity value.</p>
 									</div>
 								</div>
 								<div className="flex items-center gap-2">
@@ -799,8 +798,16 @@ function ProxyTargetRow({
 							type="number"
 							min={1}
 							step={1}
-							value={target.priority ?? index + 1}
-							onChange={(e) => onUpdate(index, "priority", Number.parseInt(e.target.value, 10) || 1)}
+							value={target.priority ?? ""}
+							onChange={(e) => {
+								const raw = e.target.value;
+								if (raw === "") {
+									onUpdate(index, "priority", undefined);
+									return;
+								}
+								const parsed = Number.parseInt(raw, 10);
+								onUpdate(index, "priority", Number.isNaN(parsed) ? undefined : parsed);
+							}}
 							className="h-8 w-20 text-xs"
 						/>
 					) : (

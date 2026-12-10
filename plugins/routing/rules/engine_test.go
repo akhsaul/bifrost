@@ -430,12 +430,18 @@ func TestEvaluateRoutingRules_PriorityStrategy(t *testing.T) {
 	}
 
 	// Run repeatedly: priority selection is deterministic, unlike weighted random.
+	// Lower-priority targets must be preserved in ascending priority order as fallbacks.
+	wantFallbacks := []configstoreTables.RoutingFallback{
+		{Fallback: schemas.Fallback{Provider: "azure", Model: "gpt-4-turbo"}},
+		{Fallback: schemas.Fallback{Provider: "groq", Model: "llama"}},
+	}
 	for i := 0; i < 20; i++ {
 		decision, err := engine.EvaluateRoutingRules(bgCtx, routingCtx)
 		require.NoError(t, err)
 		require.NotNil(t, decision)
 		assert.Equal(t, "openai", decision.Provider, "priority-1 target must always win (run %d)", i)
 		assert.Equal(t, "gpt-4o", decision.Model)
+		assert.Equal(t, wantFallbacks, decision.Fallbacks)
 	}
 }
 
@@ -471,11 +477,15 @@ func TestEvaluateRoutingRules_PriorityStrategyTieBrokenByOrder(t *testing.T) {
 		QueryParams: map[string]string{},
 	}
 
+	wantTieFallbacks := []configstoreTables.RoutingFallback{
+		{Fallback: schemas.Fallback{Provider: "openai", Model: "gpt-4o"}},
+	}
 	for i := 0; i < 20; i++ {
 		decision, err := engine.EvaluateRoutingRules(bgCtx, routingCtx)
 		require.NoError(t, err)
 		require.NotNil(t, decision)
 		assert.Equal(t, "azure", decision.Provider, "first declared target must win on tie (run %d)", i)
+		assert.Equal(t, wantTieFallbacks, decision.Fallbacks)
 	}
 }
 
@@ -519,13 +529,77 @@ func TestEvaluateRoutingRules_DedicatedTargetPriority(t *testing.T) {
 	}
 
 	// Run repeatedly: priority selection is deterministic, unlike weighted random.
+	wantDedicatedFallbacks := []configstoreTables.RoutingFallback{
+		{Fallback: schemas.Fallback{Provider: "azure", Model: "gpt-4-turbo"}},
+		{Fallback: schemas.Fallback{Provider: "groq", Model: "llama"}},
+	}
 	for i := 0; i < 20; i++ {
 		decision, err := engine.EvaluateRoutingRules(bgCtx, routingCtx)
 		require.NoError(t, err)
 		require.NotNil(t, decision)
 		assert.Equal(t, "openai", decision.Provider, "target with Priority=1 must always win (run %d)", i)
 		assert.Equal(t, "gpt-4o", decision.Model)
+		assert.Equal(t, wantDedicatedFallbacks, decision.Fallbacks)
 	}
+}
+
+// TestEvaluateRoutingRules_PriorityStrategyFallbacksAndDeduplication verifies that
+// strategy="priority" emits lower-priority targets ahead of explicit rule.Fallbacks,
+// preserves KeyID pins across targets sharing a provider, inherits currentProvider when
+// omitted, and deduplicates exact (Provider, effectiveModel, KeyID) duplicates.
+func TestEvaluateRoutingRules_PriorityStrategyFallbacksAndDeduplication(t *testing.T) {
+	store, err := newTestRuleStore()
+	require.NoError(t, err)
+	bgCtx := schemas.NewBifrostContext(context.Background(), time.Now())
+
+	engine, err := NewEngine(store, NewMockGovernanceStore(), NewMockLogger(), schemas.Ptr(10))
+	require.NoError(t, err)
+
+	prio1, prio2, prio3, prio4 := 1, 2, 3, 4
+	rule := &configstoreTables.TableRoutingRule{
+		ID:            "prio-key-pins",
+		Name:          "Priority Same-Provider Key Pins",
+		CelExpression: "true",
+		Strategy:      "priority",
+		Targets: []configstoreTables.TableRoutingTarget{
+			{Provider: bifrost.Ptr("antigravity"), Model: nil, KeyID: bifrost.Ptr("key-3"), Priority: &prio3, Weight: 1.0},
+			// Duplicate of prio-1 (omitted provider inherits currentProvider=antigravity, omitted model=gemini-2.5-pro)
+			{Provider: nil, Model: nil, KeyID: bifrost.Ptr("key-1"), Priority: &prio4, Weight: 1.0},
+			{Provider: bifrost.Ptr("antigravity"), Model: nil, KeyID: bifrost.Ptr("key-2"), Priority: &prio2, Weight: 1.0},
+			{Provider: bifrost.Ptr("antigravity"), Model: bifrost.Ptr("gemini-2.5-pro"), KeyID: bifrost.Ptr("key-1"), Priority: &prio1, Weight: 1.0},
+		},
+		ParsedFallbacks: []configstoreTables.RoutingFallback{
+			// Duplicate of prio-2 (same provider, effective model, and key_id) -> must be deduped
+			{Fallback: schemas.Fallback{Provider: "antigravity", Model: "gemini-2.5-pro", KeyID: "key-2"}},
+			// Auto-key fallback on same provider (KeyID: "") -> must be preserved after priority targets
+			{Fallback: schemas.Fallback{Provider: "antigravity", Model: ""}},
+			{Fallback: schemas.Fallback{Provider: "openai", Model: "gpt-4o"}},
+		},
+		Enabled:  bifrost.Ptr(true),
+		Scope:    "global",
+		Priority: 0,
+	}
+	require.NoError(t, store.UpsertRule(context.Background(), rule))
+
+	routingCtx := &EvaluationContext{
+		Provider:    schemas.Antigravity,
+		Model:       "gemini-2.5-pro",
+		Headers:     map[string]string{},
+		QueryParams: map[string]string{},
+	}
+
+	decision, err := engine.EvaluateRoutingRules(bgCtx, routingCtx)
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	assert.Equal(t, "antigravity", decision.Provider)
+	assert.Equal(t, "gemini-2.5-pro", decision.Model)
+	assert.Equal(t, "key-1", decision.KeyID)
+	assert.Equal(t, []configstoreTables.RoutingFallback{
+		{Fallback: schemas.Fallback{Provider: "antigravity", Model: "", KeyID: "key-2"}},
+		{Fallback: schemas.Fallback{Provider: "antigravity", Model: "", KeyID: "key-3"}},
+		{Fallback: schemas.Fallback{Provider: "antigravity", Model: ""}},
+		{Fallback: schemas.Fallback{Provider: "openai", Model: "gpt-4o"}},
+	}, decision.Fallbacks)
 }
 
 // TestEvaluateRoutingRules_GroupAdaptiveStrategy tests that strategy="group_adaptive"
@@ -2760,4 +2834,78 @@ func TestEvaluateRules_NilGovernanceStoreAndProxyRuleFields(t *testing.T) {
 	require.Error(t, ValidateProxyCELExpression(""))
 	require.Error(t, ValidateProxyCELExpression("agent"))
 	require.NoError(t, ValidateProxyCELExpression(`agent == "subagent" && path.contains("generateContent")`))
+}
+
+func TestEvaluateRoutingRules_AdaptiveAndGroupAdaptiveDegradation(t *testing.T) {
+	store, err := newTestRuleStore()
+	require.NoError(t, err)
+	bgCtx := schemas.NewBifrostContext(context.Background(), time.Now())
+	engine, err := NewEngine(store, NewMockGovernanceStore(), NewMockLogger(), schemas.Ptr(10))
+	require.NoError(t, err)
+
+	prio1, prio2 := 1, 2
+	adaptiveRule := &configstoreTables.TableRoutingRule{
+		ID:            "adapt-degrade-1",
+		Name:          "Adaptive Degrade",
+		CelExpression: `model == "adapt"`,
+		Strategy:      "adaptive",
+		Targets: []configstoreTables.TableRoutingTarget{
+			{Provider: bifrost.Ptr("openai"), Model: bifrost.Ptr("gpt-4o"), Weight: 1.0},
+			{Provider: bifrost.Ptr("anthropic"), Model: bifrost.Ptr("claude-sonnet-4"), Weight: 0.0},
+		},
+		Enabled:  bifrost.Ptr(true),
+		Scope:    "global",
+		Priority: 1,
+	}
+	groupRule := &configstoreTables.TableRoutingRule{
+		ID:            "group-degrade-1",
+		Name:          "Group Adaptive Degrade",
+		CelExpression: `model == "group"`,
+		Strategy:      "group_adaptive",
+		Targets: []configstoreTables.TableRoutingTarget{
+			{Provider: bifrost.Ptr("openrouter"), Model: bifrost.Ptr("qwen-fast"), KeyID: bifrost.Ptr("key-1"), Priority: &prio2, Weight: 1.0},
+			{Provider: bifrost.Ptr("openrouter"), Model: bifrost.Ptr("qwen-primary"), KeyID: bifrost.Ptr("key-1"), Priority: &prio1, Weight: 1.0},
+			{Provider: bifrost.Ptr("deepinfra"), Model: bifrost.Ptr("llama"), Priority: &prio1, Weight: 0.0},
+		},
+		Enabled:  bifrost.Ptr(true),
+		Scope:    "global",
+		Priority: 2,
+	}
+	require.NoError(t, store.UpsertRule(context.Background(), adaptiveRule))
+	require.NoError(t, store.UpsertRule(context.Background(), groupRule))
+
+	// Adaptive selector returning ok=false must degrade to weighted selection
+	decision, err := engine.EvaluateRoutingRules(bgCtx, &EvaluationContext{
+		Provider: schemas.OpenAI,
+		Model:    "adapt",
+		AdaptiveTargetSelector: func([]configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, bool) {
+			return configstoreTables.TableRoutingTarget{}, false
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	assert.Equal(t, "openai", decision.Provider)
+	assert.Equal(t, "gpt-4o", decision.Model)
+
+	// GroupAdaptive selector nil and ok=false must degrade to card-weighted selection + priority fallbacks
+	for _, selector := range []func(string, []configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, []string, bool){
+		nil,
+		func(string, []configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, []string, bool) {
+			return configstoreTables.TableRoutingTarget{}, nil, false
+		},
+	} {
+		gDecision, err := engine.EvaluateRoutingRules(bgCtx, &EvaluationContext{
+			Provider:                    schemas.OpenAI,
+			Model:                       "group",
+			GroupAdaptiveTargetSelector: selector,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, gDecision)
+		assert.Equal(t, "openrouter", gDecision.Provider)
+		assert.Equal(t, "qwen-primary", gDecision.Model)
+		assert.Equal(t, "key-1", gDecision.KeyID)
+		assert.Equal(t, []configstoreTables.RoutingFallback{
+			{Fallback: schemas.Fallback{Provider: "openrouter", Model: "qwen-fast", KeyID: "key-1"}},
+		}, gDecision.Fallbacks)
+	}
 }

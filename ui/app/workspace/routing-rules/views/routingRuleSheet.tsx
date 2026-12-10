@@ -291,20 +291,21 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 
 	const addTarget = () => {
 		const currentStrategy = watch("strategy") || "weighted";
-		if (currentStrategy === "priority") {
-			// Priority strategy: default a new target to one after the current max priority rank.
-			const maxPriority = targets.reduce((max, t) => Math.max(max, t.priority || 0), 0);
-			setTargets((prev) => [...prev, { ...DEFAULT_ROUTING_TARGET, weight: 1, priority: maxPriority + 1 }]);
-			return;
-		}
-		const remaining = 1 - targets.reduce((sum, t) => sum + (t.weight || 0), 0);
-		setTargets((prev) => [
-			...prev,
-			{
-				...DEFAULT_ROUTING_TARGET,
-				weight: Math.max(0, parseFloat(remaining.toFixed(4))),
-			},
-		]);
+		setTargets((prev) => {
+			const maxPriority = prev.reduce((max, t) => Math.max(max, Number.isInteger(t.priority) ? (t.priority ?? 0) : 0), 0);
+			if (currentStrategy === "priority") {
+				return [...prev, { ...DEFAULT_ROUTING_TARGET, weight: 1, priority: maxPriority + 1 }];
+			}
+			const remaining = 1 - prev.reduce((sum, t) => sum + (t.weight || 0), 0);
+			return [
+				...prev,
+				{
+					...DEFAULT_ROUTING_TARGET,
+					weight: Math.max(0, parseFloat(remaining.toFixed(4))),
+					priority: maxPriority + 1,
+				},
+			];
+		});
 	};
 
 	const removeTarget = (index: number) => {
@@ -320,9 +321,10 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 			prev.map((t, i) => {
 				if (i !== index) return t;
 				const existing = t.models || [];
-				const next: TargetModelItem[] = models.map((m, idx) => {
+				let nextPriority = existing.reduce((max, m) => Math.max(max, m.priority || 0), 0) + 1;
+				const next: TargetModelItem[] = models.map((m) => {
 					const found = existing.find((e) => e.model === m);
-					return found ? found : { model: m, priority: idx + 1 };
+					return found ? found : { model: m, priority: nextPriority++ };
 				});
 				next.sort((a, b) => a.priority - b.priority);
 				return { ...t, models: next, model: next[0]?.model || "" };
@@ -349,7 +351,9 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 			prev.map((t, i) => {
 				if (i !== index || !t.models) return t;
 				const updated = t.models.map((m) => (m.model === model ? { ...m, priority } : m));
-				updated.sort((a, b) => a.priority - b.priority);
+				if (updated.every((m) => m.priority >= 1)) {
+					updated.sort((a, b) => a.priority - b.priority);
+				}
 				return { ...t, models: updated };
 			}),
 		);
@@ -369,7 +373,22 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 		);
 	};
 
-	const totalWeight = targets.reduce((sum, t) => sum + (t.weight || 0), 0);
+	const watchedStrategy = watch("strategy") || "weighted";
+	const totalWeight = (() => {
+		if (watchedStrategy !== "group_adaptive") {
+			return targets.reduce((sum, t) => sum + (t.weight || 0), 0);
+		}
+		const seenCards = new Set<string>();
+		let total = 0;
+		for (const target of targets) {
+			const cardKey = `${(target.provider || "").trim().toLowerCase()}|${(target.key_id || "").trim()}`;
+			if (!seenCards.has(cardKey)) {
+				seenCards.add(cardKey);
+				total += target.weight || 0;
+			}
+		}
+		return total;
+	})();
 
 	const onSubmit = (data: RoutingRuleFormData) => {
 		setCelError(null);
@@ -380,20 +399,30 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 			return;
 		}
 
-		// Validate targets — semantics depend on strategy: priority uses the dedicated
-		// integer priority rank (lower number = higher precedence, must be ≥ 1),
-		// weighted/adaptive use probability weights that must sum to 1.
+		// Validate targets — semantics depend on strategy: priority uses unique integer
+		// priority ranks (lower number = higher precedence, >= 1), weighted/adaptive use
+		// weights that sum to 1, group_adaptive sums distinct card weights to 1 with unique
+		// model priorities per card.
 		if (targets.length === 0) {
 			toast.error(t("routing.atLeastOneTarget"));
 			return;
 		}
 		const currentStrategy = data.strategy || "weighted";
+		const seenPriorities = new Set<number>();
+		const seenIdentities = new Set<string>();
+		const seenGroupModelPriorities = new Map<string, Set<number>>();
+
 		if (currentStrategy === "priority") {
 			for (const target of targets) {
 				if (target.priority == null || !Number.isInteger(target.priority) || target.priority < 1) {
 					toast.error("Each target priority must be an integer ≥ 1 (lower number = higher priority)");
 					return;
 				}
+				if (seenPriorities.has(target.priority)) {
+					toast.error(`Duplicate target priority ${target.priority}. Each target must have a unique priority.`);
+					return;
+				}
+				seenPriorities.add(target.priority);
 			}
 		} else {
 			for (const target of targets) {
@@ -403,11 +432,48 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 				}
 			}
 			// group_adaptive: weight is per provider card, so sum distinct card weights
-			const effectiveTotal =
-				currentStrategy === "group_adaptive" ? targets.reduce((sum, target) => sum + (target.weight || 0), 0) : totalWeight;
+			const effectiveTotal = totalWeight;
 			if (Math.abs(effectiveTotal - 1) > 0.001) {
 				toast.error(t("routing.weightsMustSum", { total: effectiveTotal.toFixed(4) }));
 				return;
+			}
+		}
+
+		for (const target of targets) {
+			const provider = (target.provider || "").trim().toLowerCase();
+			const keyID = (target.key_id || "").trim();
+			const cardKey = `${provider}|${keyID}`;
+
+			if (currentStrategy === "group_adaptive" && target.models && target.models.length > 0) {
+				let cardPrios = seenGroupModelPriorities.get(cardKey);
+				if (!cardPrios) {
+					cardPrios = new Set<number>();
+					seenGroupModelPriorities.set(cardKey, cardPrios);
+				}
+				for (const item of target.models) {
+					if (!Number.isInteger(item.priority) || item.priority < 1) {
+						toast.error("Each model priority must be an integer ≥ 1");
+						return;
+					}
+					if (cardPrios.has(item.priority)) {
+						toast.error(`Duplicate model priority ${item.priority} for provider "${target.provider || "(incoming)"}"`);
+						return;
+					}
+					cardPrios.add(item.priority);
+					const identity = `${provider}|${(item.model || "").trim().toLowerCase()}|${keyID}`;
+					if (seenIdentities.has(identity)) {
+						toast.error(`Duplicate target entry for provider "${target.provider || "(incoming)"}", model "${item.model || "(incoming)"}"`);
+						return;
+					}
+					seenIdentities.add(identity);
+				}
+			} else {
+				const identity = `${provider}|${(target.model || "").trim().toLowerCase()}|${keyID}`;
+				if (seenIdentities.has(identity)) {
+					toast.error(`Duplicate target entry for provider "${target.provider || "(incoming)"}", model "${target.model || "(incoming)"}"`);
+					return;
+				}
+				seenIdentities.add(identity);
 			}
 		}
 
@@ -1019,8 +1085,16 @@ function TargetRow({
 								type="number"
 								min={1}
 								step={1}
-								value={target.priority ?? index + 1}
-								onChange={(e) => onUpdate(index, "priority", Number.parseInt(e.target.value, 10) || 1)}
+								value={target.priority ?? ""}
+								onChange={(e) => {
+									const raw = e.target.value;
+									if (raw === "") {
+										onUpdate(index, "priority", undefined);
+										return;
+									}
+									const parsed = Number.parseInt(raw, 10);
+									onUpdate(index, "priority", Number.isNaN(parsed) ? undefined : parsed);
+								}}
 								className="h-8 w-24 text-sm"
 								data-testid={`routing-target-${index}-priority-input`}
 							/>
@@ -1162,10 +1236,17 @@ function TargetRow({
 									<Input
 										type="number"
 										min={1}
-										value={item.priority}
+										value={item.priority > 0 ? item.priority : ""}
 										onChange={(e) => {
-											const prio = parseInt(e.target.value, 10) || 1;
-											onSetModelPriority?.(index, item.model, prio);
+											const raw = e.target.value;
+											if (raw === "") {
+												onSetModelPriority?.(index, item.model, 0);
+												return;
+											}
+											const parsed = Number.parseInt(raw, 10);
+											if (!Number.isNaN(parsed)) {
+												onSetModelPriority?.(index, item.model, parsed);
+											}
 										}}
 										className="h-6 w-14 text-center text-xs"
 									/>
