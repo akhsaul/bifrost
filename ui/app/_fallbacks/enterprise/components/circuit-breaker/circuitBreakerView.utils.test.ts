@@ -242,11 +242,6 @@ describe("circuitBreakerView utilities", () => {
 			],
 		});
 		expect(groups).toHaveLength(2);
-		expect(groups.flatMap((g) => g.buckets).map((b) => b.bucket_id)).toEqual([
-			"gemini-weekly",
-			"gemini-5h",
-			"3p-weekly",
-			"3p-5h",
-		]);
+		expect(groups.flatMap((g) => g.buckets).map((b) => b.bucket_id)).toEqual(["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]);
 	});
 });

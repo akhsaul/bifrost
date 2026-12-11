@@ -399,7 +399,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			const sp = dedicatedMap.get(providerName);
 			if (!sp) {
 				return (
-					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+					<div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
 						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 						<span>Dedicated search provider &ldquo;{providerName}&rdquo; was not found in /workspace/search/providers.</span>
 					</div>
@@ -407,7 +407,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			}
 			if (sp.enabled === false) {
 				return (
-					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+					<div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
 						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 						<span>Dedicated search provider &ldquo;{providerName}&rdquo; is currently disabled and will be skipped.</span>
 					</div>
@@ -416,7 +416,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			const enabledKeys = (sp.keys || []).filter((k) => k.enabled !== false);
 			if (sp.type === "service" && enabledKeys.length === 0) {
 				return (
-					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+					<div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
 						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 						<span>Dedicated search provider &ldquo;{providerName}&rdquo; has no enabled API keys.</span>
 					</div>
@@ -426,7 +426,7 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			const llmProv = llmTargetMap.get(providerName);
 			if (!llmProv) {
 				return (
-					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+					<div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
 						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 						<span>LLM provider &ldquo;{providerName}&rdquo; has no web-search-capable models configured in /workspace/providers.</span>
 					</div>
@@ -434,9 +434,11 @@ export function SearchRoutingRuleSheet({ open, onOpenChange, editingRule }: Sear
 			}
 			if (modelName && !llmProv.models.includes(modelName)) {
 				return (
-					<div className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+					<div className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
 						<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-						<span>Model &ldquo;{modelName}&rdquo; is not listed as web-search-capable on {providerName}.</span>
+						<span>
+							Model &ldquo;{modelName}&rdquo; is not listed as web-search-capable on {providerName}.
+						</span>
 					</div>
 				);
 			}

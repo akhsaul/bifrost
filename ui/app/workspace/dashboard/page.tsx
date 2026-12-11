@@ -538,9 +538,7 @@ export default function DashboardPage() {
 								</TabsList>
 							</div>
 							<div className="flex shrink-0 flex-wrap items-center gap-2 lg:ml-auto">
-								{activeTab !== "mcp" && (
-									<DashboardSourceSelector value={source} onChange={(next) => void setUrlState({ source: next })} />
-								)}
+								{activeTab !== "mcp" && <DashboardSourceSelector value={source} onChange={(next) => void setUrlState({ source: next })} />}
 								<ExportPopover
 									getData={getDashboardData}
 									activeTab={activeTab}

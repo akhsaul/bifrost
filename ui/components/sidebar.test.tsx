@@ -18,9 +18,7 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/components/ui/popover", () => ({
 	Popover: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 	PopoverTrigger: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-	PopoverContent: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => (
-		<div {...props}>{children}</div>
-	),
+	PopoverContent: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => <div {...props}>{children}</div>,
 }));
 
 import { isSidebarRouteMatch, SidebarNavItem } from "./sidebar";

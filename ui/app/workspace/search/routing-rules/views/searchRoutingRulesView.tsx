@@ -204,7 +204,9 @@ export function SearchRoutingRulesView() {
 										</TableCell>
 										<TableCell>
 											{rule.cel_expression?.trim() ? (
-												<code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{truncateCELExpression(rule.cel_expression)}</code>
+												<code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">
+													{truncateCELExpression(rule.cel_expression)}
+												</code>
 											) : (
 												<span className="text-muted-foreground text-xs">All search requests</span>
 											)}

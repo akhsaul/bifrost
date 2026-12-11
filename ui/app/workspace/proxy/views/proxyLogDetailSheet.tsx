@@ -41,7 +41,9 @@ export function proxyLogToLogEntry(log: ProxyLog): LogEntry {
 		fallback_index: log.fallback_index ?? 0,
 		selected_key_id: log.selected_key_id,
 		selected_key: (log.selected_key ??
-			(log.selected_key_id ? { id: log.selected_key_id, name: log.selected_key_name ?? log.selected_key_id } : undefined)) as LogEntry["selected_key"],
+			(log.selected_key_id
+				? { id: log.selected_key_id, name: log.selected_key_name ?? log.selected_key_id }
+				: undefined)) as LogEntry["selected_key"],
 		virtual_key_id: log.virtual_key_id,
 		virtual_key: log.virtual_key,
 		routing_rule_id: log.routing_rule_id,
@@ -74,9 +76,7 @@ export function proxyLogToLogEntry(log: ProxyLog): LogEntry {
 						prompt_tokens: promptTokens,
 						completion_tokens: completionTokens,
 						total_tokens: totalTokens,
-						...(cachedReadTokens > 0
-							? { prompt_tokens_details: { cached_read_tokens: cachedReadTokens, cached_write_tokens: 0 } }
-							: {}),
+						...(cachedReadTokens > 0 ? { prompt_tokens_details: { cached_read_tokens: cachedReadTokens, cached_write_tokens: 0 } } : {}),
 					}
 				: undefined),
 		cost: log.cost,

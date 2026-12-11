@@ -107,8 +107,42 @@ func TestAdaptiveRoutingHandler_UpdateConfig(t *testing.T) {
 	}
 
 	got := p.GetConfig()
-	if got.ExplorationFloor != 0.1 || got.Penalty429 != 8.0 {
-		t.Errorf("plugin config after update = %+v, want exploration_floor=0.1 penalty_429=8.0", got)
+	if got.ExplorationFloor != 0.1 || got.Penalty429 != 8.0 || !got.Enabled {
+		t.Errorf("plugin config after update = %+v, want enabled=true exploration_floor=0.1 penalty_429=8.0", got)
+	}
+}
+
+func TestAdaptiveRoutingHandler_UpdateConfig_RejectsDisableAndPreservesEnabledOnPartialUpdate(t *testing.T) {
+	p, err := adaptiverouting.New(adaptiverouting.DefaultConfig(), nil, nil)
+	if err != nil {
+		t.Fatalf("failed to create plugin: %v", err)
+	}
+	defer func() { _ = p.Cleanup() }()
+
+	h := NewAdaptiveRoutingHandler(func() *adaptiverouting.Plugin { return p }, nil)
+
+	// Explicit enabled=false must be rejected with 400.
+	disableCtx := &fasthttp.RequestCtx{}
+	disableCtx.Request.Header.SetMethod(fasthttp.MethodPut)
+	disableCtx.Request.SetBody([]byte(`{"enabled":false,"alpha":0.3}`))
+	h.updateConfig(disableCtx)
+	if disableCtx.Response.StatusCode() != fasthttp.StatusBadRequest {
+		t.Fatalf("disable status = %d, want %d; body: %s", disableCtx.Response.StatusCode(), fasthttp.StatusBadRequest, string(disableCtx.Response.Body()))
+	}
+	if !p.GetConfig().Enabled {
+		t.Fatalf("adaptive routing must stay enabled after rejected disable")
+	}
+
+	// Partial payload omitting enabled keeps Enabled=true.
+	partialCtx := &fasthttp.RequestCtx{}
+	partialCtx.Request.Header.SetMethod(fasthttp.MethodPut)
+	partialCtx.Request.SetBody([]byte(`{"alpha":0.35}`))
+	h.updateConfig(partialCtx)
+	if partialCtx.Response.StatusCode() != fasthttp.StatusOK {
+		t.Fatalf("partial status = %d, want %d; body: %s", partialCtx.Response.StatusCode(), fasthttp.StatusOK, string(partialCtx.Response.Body()))
+	}
+	if !p.GetConfig().Enabled || p.GetConfig().Alpha != 0.35 {
+		t.Fatalf("unexpected config after partial update: %+v", p.GetConfig())
 	}
 }
 

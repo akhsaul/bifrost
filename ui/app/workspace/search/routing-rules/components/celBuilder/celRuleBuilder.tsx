@@ -7,11 +7,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CELBuilderMode, CELRuleBuilder as BaseCELRuleBuilder } from "@/components/ui/custom/celBuilder";
-import {
-	SEARCH_CEL_VARIABLES_REFERENCE,
-	convertSearchRuleGroupToCEL,
-	getSearchRoutingFields,
-} from "@/lib/config/celFieldsSearch";
+import { SEARCH_CEL_VARIABLES_REFERENCE, convertSearchRuleGroupToCEL, getSearchRoutingFields } from "@/lib/config/celFieldsSearch";
 import { celOperatorsRouting } from "@/lib/config/celOperatorsRouting";
 import { validateRegexPattern } from "@/lib/utils/celConverterRouting";
 import { BookOpen, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2 } from "lucide-react";
@@ -130,8 +126,8 @@ export function CELRuleBuilder({
 			{showReference && (
 				<div className="bg-muted/30 space-y-3 rounded-md border p-3" data-testid="search-cel-reference-panel">
 					<p className="text-muted-foreground text-xs">
-						All variables below are guaranteed defined with safe defaults (empty string, <code>0</code>, or empty map). Click any example
-						to copy it.
+						All variables below are guaranteed defined with safe defaults (empty string, <code>0</code>, or empty map). Click any example to
+						copy it.
 					</p>
 					{CATEGORIES.map((category) => (
 						<div key={category} className="space-y-1.5">

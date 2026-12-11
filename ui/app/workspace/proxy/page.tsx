@@ -127,14 +127,8 @@ export default function ProxyDashboardPage() {
 	} = useGetProxyLogStatsQuery(queryFilters, queryPollingOpts);
 
 	const { data: volumeHistogram, refetch: refetchVolume } = useGetProxyLogsHistogramQuery(queryFilters, queryPollingOpts);
-	const { data: costHistogram, refetch: refetchCost } = useGetProxyLogsCostHistogramQuery(
-		{ filters: queryFilters },
-		queryPollingOpts,
-	);
-	const { data: latencyHistogram, refetch: refetchLatency } = useGetProxyLogsLatencyHistogramQuery(
-		queryFilters,
-		queryPollingOpts,
-	);
+	const { data: costHistogram, refetch: refetchCost } = useGetProxyLogsCostHistogramQuery({ filters: queryFilters }, queryPollingOpts);
+	const { data: latencyHistogram, refetch: refetchLatency } = useGetProxyLogsLatencyHistogramQuery(queryFilters, queryPollingOpts);
 	const { data: caInfo } = useGetProxyCAInfoQuery();
 
 	const [deleteProxyLogs] = useDeleteProxyLogsMutation();
@@ -324,12 +318,18 @@ export default function ProxyDashboardPage() {
 	const effectiveDetailLog = useMemo(() => {
 		if (!selectedLogId) return null;
 		const fromChains = Object.values(chainChildrenMap).flat();
-		return logs.find((l) => l.id === selectedLogId) ?? fromChains.find((l) => l.id === selectedLogId) ?? ({ id: selectedLogId } as ProxyLog);
+		return (
+			logs.find((l) => l.id === selectedLogId) ?? fromChains.find((l) => l.id === selectedLogId) ?? ({ id: selectedLogId } as ProxyLog)
+		);
 	}, [selectedLogId, logs, chainChildrenMap]);
 
 	return (
 		<div className="flex h-full min-h-0 flex-col gap-3">
-			<Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "logs" | "block-rules")} className="flex min-h-0 flex-1 flex-col gap-3">
+			<Tabs
+				value={activeTab}
+				onValueChange={(v) => setActiveTab(v as "logs" | "block-rules")}
+				className="flex min-h-0 flex-1 flex-col gap-3"
+			>
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="flex items-center gap-3">
 						<div className="flex items-center gap-1.5">
@@ -474,11 +474,7 @@ export default function ProxyDashboardPage() {
 				</TabsContent>
 
 				<TabsContent value="block-rules" className="mt-0 flex-1">
-					<ProxyBlockRulesView
-						canCreate={hasRoutingCreate}
-						canUpdate={hasRoutingUpdate}
-						canDelete={hasRoutingDelete}
-					/>
+					<ProxyBlockRulesView canCreate={hasRoutingCreate} canUpdate={hasRoutingUpdate} canDelete={hasRoutingDelete} />
 				</TabsContent>
 			</Tabs>
 

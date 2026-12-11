@@ -82,8 +82,5 @@ export const circuitBreakerApi = baseApi.injectEndpoints({
 	}),
 });
 
-export const {
-	useGetCircuitBreakerStatusQuery,
-	useRefreshCircuitBreakerUsagesMutation,
-	useResetCircuitBreakerMutation,
-} = circuitBreakerApi;
+export const { useGetCircuitBreakerStatusQuery, useRefreshCircuitBreakerUsagesMutation, useResetCircuitBreakerMutation } =
+	circuitBreakerApi;

@@ -551,10 +551,7 @@ function AppFilter({ filters, onFiltersChange, defaultOpen, source }: FilterComp
 		data: filterData,
 		isUninitialized,
 		isLoading,
-	} = useGetAvailableFilterDataQuery(
-		{ dimensions: ["apps"], ...(source ? { source } : {}) },
-		{ skip: !opened && !hasActive },
-	);
+	} = useGetAvailableFilterDataQuery({ dimensions: ["apps"], ...(source ? { source } : {}) }, { skip: !opened && !hasActive });
 	const availableApps = useMemo(() => (filterData?.apps as string[] | undefined) || [], [filterData]);
 	const items = useMemo(
 		() => [...new Set([...availableApps, ...(filters.apps || [])])].sort().map((name) => ({ key: name, label: name })),

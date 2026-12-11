@@ -23,12 +23,12 @@ const POLLING_INTERVAL = 5000;
 const countTokenRulesTooltip = (
 	<div className="space-y-1.5">
 		<p>
-			Manage dedicated CEL routing rules for <code>POST /v1/count_tokens</code> requests and Turn-1{" "}
-			<code>total_tokens</code> evaluation in Routing and Proxy Rules.
+			Manage dedicated CEL routing rules for <code>POST /v1/count_tokens</code> requests and Turn-1 <code>total_tokens</code> evaluation in
+			Routing and Proxy Rules.
 		</p>
 		<p className="text-xs">
-			Conditions match the original incoming client <code>model</code>, <code>provider</code>, and <code>headers</code>{" "}
-			before routing target rewrites (unless an earlier <code>chain_rule</code> already rewrote them).
+			Conditions match the original incoming client <code>model</code>, <code>provider</code>, and <code>headers</code> before routing
+			target rewrites (unless an earlier <code>chain_rule</code> already rewrote them).
 		</p>
 	</div>
 );

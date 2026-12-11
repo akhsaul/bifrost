@@ -4,11 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getLocale } from "@/lib/i18n";
-import type {
-	ProxyCostHistogramResponse,
-	ProxyLatencyHistogramResponse,
-	ProxyLogsHistogramResponse,
-} from "@/lib/types/proxyControl";
+import type { ProxyCostHistogramResponse, ProxyLatencyHistogramResponse, ProxyLogsHistogramResponse } from "@/lib/types/proxyControl";
 import { formatCurrencyNumber } from "@/lib/utils/numbers";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
@@ -69,9 +65,7 @@ export function ProxyVolumeChart({
 							if (!isOpen) onOpenChange(true);
 						}}
 						className={`rounded px-2 py-0.5 text-xs font-medium capitalize transition-colors ${
-							chartMode === mode
-								? "bg-primary text-primary-foreground"
-								: "text-muted-foreground hover:bg-muted hover:text-foreground"
+							chartMode === mode ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
 						}`}
 					>
 						{mode}
@@ -97,9 +91,7 @@ export function ProxyVolumeChart({
 					<Collapsible open={isOpen} onOpenChange={onOpenChange}>
 						<div className="flex items-center justify-between">
 							<CollapsibleTrigger className="flex items-center gap-2 hover:opacity-80">
-								<ChevronDown
-									className={`text-muted-foreground h-4 w-4 transition-transform duration-200 ${isOpen ? "" : "-rotate-90"}`}
-								/>
+								<ChevronDown className={`text-muted-foreground h-4 w-4 transition-transform duration-200 ${isOpen ? "" : "-rotate-90"}`} />
 								<span className="text-muted-foreground text-sm font-medium">
 									{chartMode === "cost" ? "Cost Over Time (USD)" : "Latency Percentiles (ms)"}
 								</span>
@@ -127,11 +119,14 @@ export function ProxyVolumeChart({
 												width={48}
 												tickFormatter={(v) => formatCurrencyNumber(Number(v))}
 											/>
-											<Tooltip
-												formatter={(value) => formatCurrencyNumber(Number(value ?? 0))}
-												labelClassName="text-xs"
+											<Tooltip formatter={(value) => formatCurrencyNumber(Number(value ?? 0))} labelClassName="text-xs" />
+											<Bar
+												dataKey="total_cost"
+												name="Total Cost"
+												fill={CHART_COLORS.cost}
+												radius={[2, 2, 0, 0]}
+												isAnimationActive={false}
 											/>
-											<Bar dataKey="total_cost" name="Total Cost" fill={CHART_COLORS.cost} radius={[2, 2, 0, 0]} isAnimationActive={false} />
 										</BarChart>
 									</ResponsiveContainer>
 								) : (
@@ -152,10 +147,7 @@ export function ProxyVolumeChart({
 												width={44}
 												tickFormatter={(v) => `${Math.round(Number(v))}ms`}
 											/>
-											<Tooltip
-												formatter={(value) => `${Number(value ?? 0).toFixed(1)} ms`}
-												labelClassName="text-xs"
-											/>
+											<Tooltip formatter={(value) => `${Number(value ?? 0).toFixed(1)} ms`} labelClassName="text-xs" />
 											<Line
 												type="monotone"
 												dataKey="avg_latency"

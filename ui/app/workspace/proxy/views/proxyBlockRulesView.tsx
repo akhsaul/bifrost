@@ -13,12 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import {
-	getErrorMessage,
-	useDeleteProxyBlockRuleMutation,
-	useGetProxyBlockRulesQuery,
-	useUpdateProxyBlockRuleMutation,
-} from "@/lib/store";
+import { getErrorMessage, useDeleteProxyBlockRuleMutation, useGetProxyBlockRulesQuery, useUpdateProxyBlockRuleMutation } from "@/lib/store";
 import type { ProxyBlockRule } from "@/lib/types/proxyControl";
 import { Pencil, Plus, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -112,8 +107,8 @@ export function ProxyBlockRulesView({ canCreate = true, canUpdate = true, canDel
 						<ShieldCheck className="text-muted-foreground mb-2.5 h-9 w-9" />
 						<h3 className="text-sm font-medium">Blocklist is empty (Default Allow)</h3>
 						<p className="text-muted-foreground mt-1 max-w-md text-xs">
-							No domains or endpoints are currently blocked. Use &ldquo;New Block Rule&rdquo; or quick-block any row from
-							the Live Traffic table.
+							No domains or endpoints are currently blocked. Use &ldquo;New Block Rule&rdquo; or quick-block any row from the Live Traffic
+							table.
 						</p>
 					</CardContent>
 				</Card>
@@ -146,7 +141,7 @@ export function ProxyBlockRulesView({ canCreate = true, canUpdate = true, canDel
 										</TableCell>
 										<TableCell className="font-mono text-xs">{rule.priority}</TableCell>
 										<TableCell>
-											<div className="font-medium text-xs">{rule.name}</div>
+											<div className="text-xs font-medium">{rule.name}</div>
 											{rule.description && (
 												<div className="text-muted-foreground max-w-[240px] truncate text-[11px]">{rule.description}</div>
 											)}
@@ -214,8 +209,8 @@ export function ProxyBlockRulesView({ canCreate = true, canUpdate = true, canDel
 					<AlertDialogHeader>
 						<AlertDialogTitle>Delete Block Rule</AlertDialogTitle>
 						<AlertDialogDescription>
-							Are you sure you want to delete <span className="font-medium">{deleteTarget?.name}</span>? Matching
-							traffic will immediately resume forwarding.
+							Are you sure you want to delete <span className="font-medium">{deleteTarget?.name}</span>? Matching traffic will immediately
+							resume forwarding.
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					<AlertDialogFooter>

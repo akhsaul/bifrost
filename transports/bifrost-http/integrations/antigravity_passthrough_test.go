@@ -24,6 +24,7 @@ import (
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/maximhq/bifrost/framework/tracing"
+	"github.com/maximhq/bifrost/plugins/circuitbreaker"
 	"github.com/maximhq/bifrost/plugins/logging"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
@@ -1464,4 +1465,199 @@ func BenchmarkHandlePassthrough_AntigravityNonProxyFastPath(b *testing.B) {
 		ctx.Response.Reset()
 		openAIRouter.handlePassthrough(&ctx)
 	}
+}
+
+type antigravityMultiKeyAccount struct {
+	baseURL string
+	keys    []schemas.Key
+}
+
+func (a antigravityMultiKeyAccount) GetConfiguredProviders() ([]schemas.ModelProvider, error) {
+	return []schemas.ModelProvider{schemas.Antigravity}, nil
+}
+
+func (a antigravityMultiKeyAccount) GetKeysForProvider(_ context.Context, provider schemas.ModelProvider) ([]schemas.Key, error) {
+	if provider == schemas.Antigravity {
+		return a.keys, nil
+	}
+	return nil, nil
+}
+
+func (a antigravityMultiKeyAccount) GetConfigForProvider(provider schemas.ModelProvider) (*schemas.ProviderConfig, error) {
+	if provider == schemas.Antigravity {
+		return &schemas.ProviderConfig{
+			NetworkConfig: schemas.NetworkConfig{
+				BaseURL:            a.baseURL,
+				InsecureSkipVerify: true,
+				MaxRetries:         0,
+			},
+		}, nil
+	}
+	return &schemas.ProviderConfig{}, nil
+}
+
+func TestAntigravityProxy_PriorityOrderAndFallbackExecution(t *testing.T) {
+	var mu sync.Mutex
+	var seenTokens []string
+	exhaustedTokens := map[string]bool{"Bearer token-1": true}
+	streamMode := false
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seenTokens = append(seenTokens, auth)
+		exhausted := exhaustedTokens[auth]
+		isStream := streamMode
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if exhausted {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"message":"You have exhausted your capacity on this model. Your quota will reset after 4h59m.","status":"RESOURCE_EXHAUSTED"}}`))
+			return
+		}
+		if isStream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"stream-ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`))
+	}))
+	defer upstream.Close()
+
+	cbPlugin, err := circuitbreaker.New(circuitbreaker.Config{
+		DefaultCooldown: schemas.Duration(5 * time.Hour),
+	}, nil)
+	require.NoError(t, err)
+
+	keys := []schemas.Key{
+		{
+			ID: "ag-key-1", Name: "ag-key-1", Models: schemas.WhiteList{"*"}, Weight: 1,
+			AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+				ProjectID:   schemas.NewSecretVar("proj-1"),
+				AccessToken: schemas.NewSecretVar("token-1"),
+			},
+		},
+		{
+			ID: "ag-key-2", Name: "ag-key-2", Models: schemas.WhiteList{"*"}, Weight: 1,
+			AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+				ProjectID:   schemas.NewSecretVar("proj-2"),
+				AccessToken: schemas.NewSecretVar("token-2"),
+			},
+		},
+		{
+			ID: "ag-key-3", Name: "ag-key-3", Models: schemas.WhiteList{"*"}, Weight: 1,
+			AntigravityKeyConfig: &schemas.AntigravityKeyConfig{
+				ProjectID:   schemas.NewSecretVar("proj-3"),
+				AccessToken: schemas.NewSecretVar("token-3"),
+			},
+		},
+	}
+
+	client, err := bifrost.Init(context.Background(), schemas.BifrostConfig{
+		Account:       antigravityMultiKeyAccount{baseURL: upstream.URL, keys: keys},
+		LLMPlugins:    []schemas.LLMPlugin{cbPlugin},
+		KeyPoolFilter: cbPlugin.KeyPoolFilter(),
+		Logger:        bifrost.NewDefaultLogger(schemas.LogLevelError),
+	})
+	require.NoError(t, err)
+	defer client.Shutdown()
+
+	p1, p2 := 1, 2
+	rules := []configstoreTables.TableProxyRule{
+		{
+			ID:            "rule-ag-priority",
+			Name:          "Antigravity Priority Order",
+			Enabled:       bifrost.Ptr(true),
+			Priority:      1,
+			Strategy:      "priority",
+			CelExpression: `true`,
+			Targets: []configstoreTables.TableProxyTarget{
+				{ID: "t1", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("ag-key-1"), Priority: &p1, Weight: 1},
+				{ID: "t2", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("ag-key-2"), Priority: &p2, Weight: 1},
+			},
+			ParsedFallbacks: []configstoreTables.RoutingFallback{
+				{Fallback: schemas.Fallback{Provider: schemas.Antigravity}}, // Auto key
+			},
+		},
+	}
+	engine, err := proxy.NewEngine(&mockProxyRuleProvider{rules: rules}, nil)
+	require.NoError(t, err)
+
+	agRouter := NewAntigravityPassthroughRouter(client, &mockHandlerStore{
+		availableProviders: []schemas.ModelProvider{schemas.Antigravity},
+	}, nil, &testLogger{})
+	agRouter.SetProxyEngine(engine)
+
+	r := router.New()
+	agRouter.RegisterRoutes(r)
+
+	sendProxyReq := func(uri string) *fasthttp.RequestCtx {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetRequestURI(uri)
+		ctx.Request.Header.SetContentType("application/json")
+		ctx.Request.SetBodyString(`{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+		r.Handler(ctx)
+		return ctx
+	}
+
+	t.Run("priority 1 429 fails over to priority 2 and trips circuit breaker", func(t *testing.T) {
+		mu.Lock()
+		seenTokens = nil
+		mu.Unlock()
+
+		ctx := sendProxyReq("/antigravity/v1internal:generateContent")
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+		mu.Lock()
+		assert.Equal(t, []string{"Bearer token-1", "Bearer token-2"}, seenTokens)
+		mu.Unlock()
+		assert.True(t, cbPlugin.GetStore().IsTripped("ag-key-1", schemas.Antigravity, "gemini-2.5-flash", time.Now()))
+	})
+
+	t.Run("subsequent request skips tripped priority 1 upstream and uses priority 2 directly", func(t *testing.T) {
+		mu.Lock()
+		seenTokens = nil
+		mu.Unlock()
+
+		ctx := sendProxyReq("/antigravity/v1internal:generateContent")
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+		mu.Lock()
+		assert.Equal(t, []string{"Bearer token-2"}, seenTokens)
+		mu.Unlock()
+	})
+
+	t.Run("when priority 1 and priority 2 are both exhausted, explicit antigravity auto fallback uses healthy key 3", func(t *testing.T) {
+		mu.Lock()
+		seenTokens = nil
+		exhaustedTokens["Bearer token-2"] = true
+		mu.Unlock()
+
+		ctx := sendProxyReq("/antigravity/v1internal:generateContent")
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
+		mu.Lock()
+		// token-1 was skipped via circuit breaker; token-2 returned 429 and tripped; auto fallback used token-3.
+		assert.Contains(t, seenTokens, "Bearer token-2")
+		assert.Contains(t, seenTokens, "Bearer token-3")
+		assert.NotContains(t, seenTokens, "Bearer token-1")
+		mu.Unlock()
+	})
+
+	t.Run("streaming request with tripped priority 1 and 2 falls back to healthy key 3 via auto fallback", func(t *testing.T) {
+		mu.Lock()
+		seenTokens = nil
+		streamMode = true
+		mu.Unlock()
+
+		ctx := sendProxyReq("/antigravity/v1internal:streamGenerateContent?alt=sse")
+		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+		bs := ctx.Response.BodyStream()
+		require.NotNil(t, bs)
+		rawSSE, err := io.ReadAll(bs)
+		require.NoError(t, err)
+		assert.Contains(t, string(rawSSE), "stream-ok")
+		mu.Lock()
+		assert.Equal(t, []string{"Bearer token-3"}, seenTokens)
+		mu.Unlock()
+	})
 }

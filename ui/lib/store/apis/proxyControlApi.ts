@@ -122,10 +122,7 @@ export const proxyControlApi = baseApi.injectEndpoints({
 			},
 			providesTags: ["ProxyLogs"],
 		}),
-		getProxyLogsCostHistogram: builder.query<
-			ProxyCostHistogramResponse,
-			{ filters: ProxyLogFilters; bucketSizeSeconds?: number }
-		>({
+		getProxyLogsCostHistogram: builder.query<ProxyCostHistogramResponse, { filters: ProxyLogFilters; bucketSizeSeconds?: number }>({
 			query: ({ filters, bucketSizeSeconds }) => {
 				const qs = buildProxyLogQuery(filters);
 				const extra = bucketSizeSeconds ? `bucket_size=${bucketSizeSeconds}` : "";

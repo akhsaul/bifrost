@@ -11224,3 +11224,111 @@ func TestExecuteRequestWithPoolRetries_BoundedRateLimitGrantsAndNativeErrorReten
 		}
 	})
 }
+
+// TestPinnedKeySuppressedByKeyPoolFilterFailsFastAndFallsBack verifies that when a pinned key
+// (e.g. a priority-1 routing/proxy target) is suppressed by KeyPoolFilter (circuit breaker),
+// Bifrost fails fast with 503 no_eligible_keys without calling upstream and immediately advances
+// to the next fallback (either another pinned key or an unpinned auto-selected key pool).
+func TestPinnedKeySuppressedByKeyPoolFilterFailsFastAndFallsBack(t *testing.T) {
+	var seenKeys []string
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seenKeys = append(seenKeys, auth)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer upstream.Close()
+
+	account := NewMockAccount()
+	account.AddProviderWithBaseURL(schemas.OpenAI, 1, 1, upstream.URL)
+	account.configs[schemas.OpenAI].NetworkConfig.MaxRetries = 0
+	account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{
+		{ID: "key-1", Name: "Key 1", Value: *schemas.NewSecretVar("sk-1"), Models: schemas.WhiteList{"*"}, Weight: 1},
+		{ID: "key-2", Name: "Key 2", Value: *schemas.NewSecretVar("sk-2"), Models: schemas.WhiteList{"*"}, Weight: 1},
+	})
+
+	client, err := Init(context.Background(), schemas.BifrostConfig{
+		Account: account,
+		Logger:  NewDefaultLogger(schemas.LogLevelError),
+		KeyPoolFilter: func(_ *schemas.BifrostContext, _ schemas.ModelProvider, _ string, keys []schemas.Key) ([]schemas.Key, error) {
+			out := make([]schemas.Key, 0, len(keys))
+			for _, k := range keys {
+				if k.ID != "key-1" {
+					out = append(out, k)
+				}
+			}
+			return out, nil
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(client.Shutdown)
+
+	t.Run("pinned tripped key with no fallbacks fails fast with 503 and zero upstream calls", func(t *testing.T) {
+		mu.Lock()
+		seenKeys = nil
+		mu.Unlock()
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyAPIKeyID, "key-1")
+		_, bifrostErr := client.ChatCompletionRequest(ctx, &schemas.BifrostChatRequest{
+			Provider: schemas.OpenAI,
+			Model:    "gpt-4o",
+			Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+		})
+		require.NotNil(t, bifrostErr)
+		require.NotNil(t, bifrostErr.StatusCode)
+		assert.Equal(t, 503, *bifrostErr.StatusCode)
+		require.NotNil(t, bifrostErr.Type)
+		assert.Equal(t, "no_eligible_keys", *bifrostErr.Type)
+		mu.Lock()
+		assert.Empty(t, seenKeys)
+		mu.Unlock()
+	})
+
+	t.Run("pinned tripped key falls back to next pinned key without calling upstream for key-1", func(t *testing.T) {
+		mu.Lock()
+		seenKeys = nil
+		mu.Unlock()
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyAPIKeyID, "key-1")
+		resp, bifrostErr := client.ChatCompletionRequest(ctx, &schemas.BifrostChatRequest{
+			Provider: schemas.OpenAI,
+			Model:    "gpt-4o",
+			Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+			Fallbacks: []schemas.Fallback{
+				{Provider: schemas.OpenAI, Model: "gpt-4o", KeyID: "key-2"},
+			},
+		})
+		require.Nil(t, bifrostErr)
+		require.NotNil(t, resp)
+		mu.Lock()
+		assert.Equal(t, []string{"Bearer sk-2"}, seenKeys)
+		mu.Unlock()
+	})
+
+	t.Run("pinned tripped key falls back to unpinned auto pool and skips tripped key-1", func(t *testing.T) {
+		mu.Lock()
+		seenKeys = nil
+		mu.Unlock()
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		ctx.SetValue(schemas.BifrostContextKeyAPIKeyID, "key-1")
+		resp, bifrostErr := client.ChatCompletionRequest(ctx, &schemas.BifrostChatRequest{
+			Provider: schemas.OpenAI,
+			Model:    "gpt-4o",
+			Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+			Fallbacks: []schemas.Fallback{
+				{Provider: schemas.OpenAI, Model: "gpt-4o"},
+			},
+		})
+		require.Nil(t, bifrostErr)
+		require.NotNil(t, resp)
+		mu.Lock()
+		assert.Equal(t, []string{"Bearer sk-2"}, seenKeys)
+		mu.Unlock()
+	})
+}

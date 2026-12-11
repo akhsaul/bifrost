@@ -444,11 +444,7 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 						))}
 					</FilterSection>
 
-					<FilterSection
-						title="Disposition"
-						defaultOpen={(filters.dispositions?.length ?? 0) > 0}
-						testId="proxy-disposition-filter-toggle"
-					>
+					<FilterSection title="Disposition" defaultOpen={(filters.dispositions?.length ?? 0) > 0} testId="proxy-disposition-filter-toggle">
 						{DISPOSITION_OPTIONS.map((opt) => (
 							<CheckboxFilterItem
 								key={opt.value}
@@ -460,11 +456,7 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 						))}
 					</FilterSection>
 
-					<FilterSection
-						title="Entry Channel"
-						defaultOpen={(filters.entry_channels?.length ?? 0) > 0}
-						testId="proxy-channel-filter-toggle"
-					>
+					<FilterSection title="Entry Channel" defaultOpen={(filters.entry_channels?.length ?? 0) > 0} testId="proxy-channel-filter-toggle">
 						{CHANNEL_OPTIONS.map((opt) => (
 							<CheckboxFilterItem
 								key={opt.value}
@@ -502,9 +494,7 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 							<Input
 								placeholder="e.g. :streamGenerateContent"
 								value={filters.endpoint_path ?? ""}
-								onChange={(e) =>
-									onFiltersChange({ ...filters, endpoint_path: e.target.value ? e.target.value : undefined })
-								}
+								onChange={(e) => onFiltersChange({ ...filters, endpoint_path: e.target.value ? e.target.value : undefined })}
 								className="h-7 text-xs"
 								data-testid="proxy-endpoint-path-input"
 							/>
@@ -650,35 +640,25 @@ export function ProxyFilterSidebar({ filters, onFiltersChange }: ProxyFilterSide
 
 					<FilterSection
 						title="Cache & Stream"
-						defaultOpen={
-							filters.stream !== undefined ||
-							(filters.cache_hit_types?.length ?? 0) > 0 ||
-							!!filters.missing_cost_only
-						}
+						defaultOpen={filters.stream !== undefined || (filters.cache_hit_types?.length ?? 0) > 0 || !!filters.missing_cost_only}
 						testId="proxy-cache-stream-filter-toggle"
 					>
 						<CheckboxFilterItem
 							label="Streaming only"
 							checked={filters.stream === true}
-							onCheckedChange={() =>
-								onFiltersChange({ ...filters, stream: filters.stream === true ? undefined : true })
-							}
+							onCheckedChange={() => onFiltersChange({ ...filters, stream: filters.stream === true ? undefined : true })}
 							testId="proxy-stream-only-checkbox"
 						/>
 						<CheckboxFilterItem
 							label="Non-streaming only"
 							checked={filters.stream === false}
-							onCheckedChange={() =>
-								onFiltersChange({ ...filters, stream: filters.stream === false ? undefined : false })
-							}
+							onCheckedChange={() => onFiltersChange({ ...filters, stream: filters.stream === false ? undefined : false })}
 							testId="proxy-non-stream-only-checkbox"
 						/>
 						<CheckboxFilterItem
 							label="Missing cost only"
 							checked={filters.missing_cost_only === true}
-							onCheckedChange={() =>
-								onFiltersChange({ ...filters, missing_cost_only: filters.missing_cost_only ? undefined : true })
-							}
+							onCheckedChange={() => onFiltersChange({ ...filters, missing_cost_only: filters.missing_cost_only ? undefined : true })}
 							testId="proxy-missing-cost-checkbox"
 						/>
 						{CACHE_HIT_TYPES.map((hit) => (

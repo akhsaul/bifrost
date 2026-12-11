@@ -8757,8 +8757,17 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 						provKey := provider.GetProviderKey()
 						mdl := model
 						if len(rest) == 0 {
+							_, isDirectKey := req.Context.Value(schemas.BifrostContextKeyDirectKey).(schemas.Key)
+							singlePool := []schemas.Key{fixedKey}
 							keyProvider = func(usedKeyIDs, deadKeyIDs map[string]bool) (schemas.Key, error) {
 								if !deadKeyIDs[fixedKey.ID] {
+									if !isDirectKey && bifrost.keyPoolFilter != nil {
+										if filtered, err := bifrost.keyPoolFilter(req.Context, provKey, mdl, singlePool); err != nil {
+											bifrost.logger.Warn("key pool filter failed for provider %s, using unfiltered key: %v", provKey, err)
+										} else if len(filtered) == 0 {
+											return schemas.Key{}, fmt.Errorf("%w: provider %s", errAllKeysFiltered, provKey)
+										}
+									}
 									return fixedKey, nil
 								}
 								return bifrost.pickFromRotatingPool(req.Context, rest, provKey, mdl, usedKeyIDs, deadKeyIDs)

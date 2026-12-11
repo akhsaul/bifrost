@@ -544,3 +544,42 @@ func TestProxyEngine_TotalTokensWithCountTokenRulesAndTurn2(t *testing.T) {
 		require.Equal(t, int32(1), countCalls.Load())
 	})
 }
+
+func TestProxyEngine_PriorityStrategyTargetFallbacksAndExplicitFallbacks(t *testing.T) {
+	p1, p2, p3 := 1, 2, 3
+	proxyRules := []configstoreTables.TableProxyRule{
+		{
+			ID:            "rule-priority-targets",
+			Name:          "Antigravity Priority Targets",
+			Enabled:       bifrost.Ptr(true),
+			Priority:      1,
+			Strategy:      "priority",
+			CelExpression: `true`,
+			Targets: []configstoreTables.TableProxyTarget{
+				{ID: "t3", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("key-3"), Priority: &p3, Weight: 1},
+				{ID: "t1", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("key-1"), Priority: &p1, Weight: 1},
+				{ID: "t2", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("key-2"), Priority: &p2, Weight: 1},
+			},
+			ParsedFallbacks: []configstoreTables.RoutingFallback{
+				{Fallback: schemas.Fallback{Provider: "antigravity"}},
+			},
+		},
+	}
+
+	engine, err := NewEngine(&mockRuleProvider{rules: proxyRules}, nil)
+	require.NoError(t, err)
+
+	decision, err := engine.Evaluate(context.Background(), &EvaluationContext{
+		Model: "gemini-2.5-flash",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	assert.Equal(t, schemas.Antigravity, decision.TargetProvider)
+	assert.Equal(t, "gemini-2.5-flash", decision.TargetModel)
+	assert.Equal(t, "key-1", decision.TargetKeyID)
+	assert.Equal(t, []configstoreTables.RoutingFallback{
+		{Fallback: schemas.Fallback{Provider: "antigravity", KeyID: "key-2"}},
+		{Fallback: schemas.Fallback{Provider: "antigravity", KeyID: "key-3"}},
+		{Fallback: schemas.Fallback{Provider: "antigravity"}},
+	}, decision.Fallbacks)
+}

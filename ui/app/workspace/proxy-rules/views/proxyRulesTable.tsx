@@ -226,7 +226,9 @@ export function ProxyRulesTable({
 										onClick={() => (onRowClick ? onRowClick(rule) : onEdit(rule))}
 									>
 										<TableCell>
-											<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>{rule.priority}</div>
+											<div className={`inline-block rounded px-2.5 py-1 text-xs font-medium ${getPriorityBadgeClass()}`}>
+												{rule.priority}
+											</div>
 										</TableCell>
 										<TableCell>
 											<div className="flex flex-col">

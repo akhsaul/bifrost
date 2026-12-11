@@ -1172,3 +1172,44 @@ func TestUpdatePlugin_AuditsCommittedUpdateWhenRuntimeStopFails(t *testing.T) {
 	}
 	requireSingleAuditChange(t, ctx, "plugin.updated")
 }
+
+func TestPluginsHandler_AdaptiveRoutingCannotBeDisabledOrDeleted(t *testing.T) {
+	SetLogger(&mockLogger{})
+	store := &auditPluginsStore{capturePluginsStore{existingPlugin: &configstoreTables.TablePlugin{
+		Name:    "bifrost-adaptive-routing",
+		Enabled: true,
+		Config:  map[string]any{},
+	}}}
+	h := &PluginsHandler{pluginsLoader: noopPluginsLoader{}, configStore: store}
+
+	t.Run("create with enabled=false is rejected", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+		ctx.Request.SetBody([]byte(`{"name":"bifrost-adaptive-routing","enabled":false}`))
+		h.createPlugin(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	})
+
+	t.Run("update with enabled=false is rejected", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodPut)
+		ctx.Request.SetBody([]byte(`{"enabled":false}`))
+		ctx.SetUserValue("name", "bifrost-adaptive-routing")
+		h.updatePlugin(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	})
+
+	t.Run("delete is rejected", func(t *testing.T) {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Request.Header.SetMethod(fasthttp.MethodDelete)
+		ctx.SetUserValue("name", "bifrost-adaptive-routing")
+		h.deletePlugin(ctx)
+		if ctx.Response.StatusCode() != fasthttp.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	})
+}

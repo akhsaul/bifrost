@@ -52,30 +52,27 @@ describe("ProxySettingsPage", () => {
 		expect(html).toContain("disabled");
 	});
 
-	it.each(["0", "-1", "abc", "", "   ", "12.5"])(
-		"rejects invalid retention input %j",
-		(invalidVal) => {
-			const res = validateRetentionDays(invalidVal);
-			expect(res.valid).toBe(false);
-			expect(res.error).toBeTruthy();
+	it.each(["0", "-1", "abc", "", "   ", "12.5"])("rejects invalid retention input %j", (invalidVal) => {
+		const res = validateRetentionDays(invalidVal);
+		expect(res.valid).toBe(false);
+		expect(res.error).toBeTruthy();
 
-			const stateA = computeProxySettingsFormState(invalidVal, "30", {
-				proxy_log_retention_days: 30,
-				proxy_stream_generate_retention_days: 30,
-			});
-			expect(stateA.hasValidationErrors).toBe(true);
-			expect(stateA.proxyLogValidation.valid).toBe(false);
-			expect(stateA.streamGenValidation.valid).toBe(true);
+		const stateA = computeProxySettingsFormState(invalidVal, "30", {
+			proxy_log_retention_days: 30,
+			proxy_stream_generate_retention_days: 30,
+		});
+		expect(stateA.hasValidationErrors).toBe(true);
+		expect(stateA.proxyLogValidation.valid).toBe(false);
+		expect(stateA.streamGenValidation.valid).toBe(true);
 
-			const stateB = computeProxySettingsFormState("30", invalidVal, {
-				proxy_log_retention_days: 30,
-				proxy_stream_generate_retention_days: 30,
-			});
-			expect(stateB.hasValidationErrors).toBe(true);
-			expect(stateB.proxyLogValidation.valid).toBe(true);
-			expect(stateB.streamGenValidation.valid).toBe(false);
-		},
-	);
+		const stateB = computeProxySettingsFormState("30", invalidVal, {
+			proxy_log_retention_days: 30,
+			proxy_stream_generate_retention_days: 30,
+		});
+		expect(stateB.hasValidationErrors).toBe(true);
+		expect(stateB.proxyLogValidation.valid).toBe(true);
+		expect(stateB.streamGenValidation.valid).toBe(false);
+	});
 
 	it("marks form clean when unchanged and dirty+valid when modified to valid integers >= 1", () => {
 		const initial = { proxy_log_retention_days: 30, proxy_stream_generate_retention_days: 30 };

@@ -9,40 +9,42 @@ import { ProxyHeaderView } from "./views/proxyHeaderView";
 import { proxyLogToLogEntry } from "./views/proxyLogDetailSheet";
 import { ProxyVolumeChart } from "./views/proxyVolumeChart";
 
-const filterDataCalls = vi.hoisted(() => [] as { args: unknown; options: { skip?: boolean; refetchOnMountOrArgChange?: boolean } | undefined }[]);
+const filterDataCalls = vi.hoisted(
+	() => [] as { args: unknown; options: { skip?: boolean; refetchOnMountOrArgChange?: boolean } | undefined }[],
+);
 
 vi.mock("@/lib/store", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/store")>();
 	return {
 		...actual,
-		useGetProxyLogFilterDataQuery: (
-			args: unknown,
-			options?: { skip?: boolean; refetchOnMountOrArgChange?: boolean },
-		) => (filterDataCalls.push({ args, options }), {
-			data: {
-				target_domains: ["daily-cloudcode-pa.googleapis.com"],
-				http_methods: ["POST", "CONNECT"],
-				entry_channels: ["inference", "passthrough", "forward_proxy"],
-				dispositions: ["routed", "passthrough", "blocked"],
-				block_rules: [],
-				matched_rules: [{ id: "pr-1", name: "Route Flash" }],
-				providers: ["antigravity", "anthropic"],
-				models: ["gemini-2.5-flash", "claude-sonnet-4-5"],
-				aliases: [],
-				selected_keys: [],
-				virtual_keys: [],
-				routing_rules: [],
-				routing_engines: [],
-				stop_reasons: ["STOP"],
-				tool_call_names: [],
-				apps: [],
-				user_agents: [],
-				metadata_keys: { env: ["prod"] },
-			},
-			isLoading: false,
-			isFetching: false,
-			refetch: vi.fn(),
-		}),
+		useGetProxyLogFilterDataQuery: (args: unknown, options?: { skip?: boolean; refetchOnMountOrArgChange?: boolean }) => (
+			filterDataCalls.push({ args, options }),
+			{
+				data: {
+					target_domains: ["daily-cloudcode-pa.googleapis.com"],
+					http_methods: ["POST", "CONNECT"],
+					entry_channels: ["inference", "passthrough", "forward_proxy"],
+					dispositions: ["routed", "passthrough", "blocked"],
+					block_rules: [],
+					matched_rules: [{ id: "pr-1", name: "Route Flash" }],
+					providers: ["antigravity", "anthropic"],
+					models: ["gemini-2.5-flash", "claude-sonnet-4-5"],
+					aliases: [],
+					selected_keys: [],
+					virtual_keys: [],
+					routing_rules: [],
+					routing_engines: [],
+					stop_reasons: ["STOP"],
+					tool_call_names: [],
+					apps: [],
+					user_agents: [],
+					metadata_keys: { env: ["prod"] },
+				},
+				isLoading: false,
+				isFetching: false,
+				refetch: vi.fn(),
+			}
+		),
 		useRecalculateProxyLogCostsMutation: () => [vi.fn(), { isLoading: false }],
 		useCancelProxyRecalculateCostJobMutation: () => [vi.fn(), { isLoading: false }],
 		useGetProxyRecalculateCostStatusQuery: () => ({ data: { status: "idle" } }),
@@ -179,9 +181,7 @@ describe("Antigravity Proxy Logs Dashboard Parity UI", () => {
 
 	it("renders metadata section with a single metadata_keys query and global search input", () => {
 		filterDataCalls.length = 0;
-		const html = renderToStaticMarkup(
-			<ProxyFilterSidebar filters={{ metadata_filters: { env: ["prod"] } }} onFiltersChange={() => {}} />,
-		);
+		const html = renderToStaticMarkup(<ProxyFilterSidebar filters={{ metadata_filters: { env: ["prod"] } }} onFiltersChange={() => {}} />);
 
 		const metaCalls = filterDataCalls.filter((c) => (c.args as { dimensions?: string[] })?.dimensions?.includes("metadata_keys"));
 		expect(metaCalls).toHaveLength(1);

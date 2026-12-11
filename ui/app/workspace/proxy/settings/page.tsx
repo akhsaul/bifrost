@@ -31,12 +31,11 @@ export function computeProxySettingsFormState(
 	const proxyLogValidation = validateRetentionDays(proxyLogDaysInput);
 	const streamGenValidation = validateRetentionDays(streamGenerateDaysInput);
 	const hasValidationErrors = !proxyLogValidation.valid || !streamGenValidation.valid;
-	const isDirty =
-		hasValidationErrors
-			? proxyLogDaysInput.trim() !== String(initialValues.proxy_log_retention_days) ||
-				streamGenerateDaysInput.trim() !== String(initialValues.proxy_stream_generate_retention_days)
-			: proxyLogValidation.value !== initialValues.proxy_log_retention_days ||
-				streamGenValidation.value !== initialValues.proxy_stream_generate_retention_days;
+	const isDirty = hasValidationErrors
+		? proxyLogDaysInput.trim() !== String(initialValues.proxy_log_retention_days) ||
+			streamGenerateDaysInput.trim() !== String(initialValues.proxy_stream_generate_retention_days)
+		: proxyLogValidation.value !== initialValues.proxy_log_retention_days ||
+			streamGenValidation.value !== initialValues.proxy_stream_generate_retention_days;
 	return { proxyLogValidation, streamGenValidation, hasValidationErrors, isDirty };
 }
 
@@ -148,8 +147,8 @@ export default function ProxySettingsPage() {
 								Proxy Log Retention Days (Non-streamGenerate)
 							</Label>
 							<p className="text-muted-foreground text-sm">
-								Number of days to retain Antigravity proxy logs for all endpoints except{" "}
-								<code className="text-xs">streamGenerate</code> (default: 30 days, minimum: 1).
+								Number of days to retain Antigravity proxy logs for all endpoints except <code className="text-xs">streamGenerate</code>{" "}
+								(default: 30 days, minimum: 1).
 							</p>
 							{!proxyLogValidation.valid && (
 								<p className="text-destructive text-xs font-medium" role="alert" data-testid="proxy-log-retention-error">
@@ -179,8 +178,8 @@ export default function ProxySettingsPage() {
 								Stream Generate Log Retention Days
 							</Label>
 							<p className="text-muted-foreground text-sm">
-								Number of days to retain Antigravity proxy logs for <code className="text-xs">streamGenerate</code> endpoints
-								(default: 30 days, minimum: 1).
+								Number of days to retain Antigravity proxy logs for <code className="text-xs">streamGenerate</code> endpoints (default: 30
+								days, minimum: 1).
 							</p>
 							{!streamGenValidation.valid && (
 								<p className="text-destructive text-xs font-medium" role="alert" data-testid="proxy-stream-retention-error">

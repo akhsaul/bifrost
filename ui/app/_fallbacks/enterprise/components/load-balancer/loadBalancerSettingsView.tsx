@@ -13,7 +13,6 @@ export default function LoadBalancerSettingsView() {
 	const { data: currentConfig, isLoading } = useGetAdaptiveRoutingConfigQuery();
 	const [updateConfig, { isLoading: isSaving }] = useUpdateAdaptiveRoutingConfigMutation();
 
-	const [enabled, setEnabled] = useState(true);
 	const [explorationFloor, setExplorationFloor] = useState(5);
 	const [ewmaAlpha, setEwmaAlpha] = useState(20);
 	const [powerK, setPowerK] = useState(15); // 1.5
@@ -23,7 +22,6 @@ export default function LoadBalancerSettingsView() {
 	// Hydrate local state from server config once loaded
 	useEffect(() => {
 		if (!currentConfig) return;
-		setEnabled(currentConfig.enabled);
 		if (currentConfig.exploration_floor !== undefined) {
 			setExplorationFloor(Math.round(currentConfig.exploration_floor * 100));
 		}
@@ -44,7 +42,7 @@ export default function LoadBalancerSettingsView() {
 	const handleSave = async () => {
 		try {
 			await updateConfig({
-				enabled,
+				enabled: true,
 				exploration_floor: explorationFloor / 100,
 				alpha: ewmaAlpha / 100,
 				power_k: powerK / 10,
@@ -88,17 +86,22 @@ export default function LoadBalancerSettingsView() {
 				</Button>
 			</div>
 
-			{/* Master Switch */}
+			{/* Master Status (Always On) */}
 			<Card>
 				<CardHeader className="flex flex-row items-center justify-between space-y-0 pb-4">
 					<div>
-						<CardTitle className="text-sm font-semibold">Enable Adaptive Routing</CardTitle>
+						<div className="flex items-center gap-2">
+							<CardTitle className="text-sm font-semibold">Adaptive Routing</CardTitle>
+							<Badge variant="secondary" className="text-[11px]">
+								Always Active
+							</Badge>
+						</div>
 						<CardDescription className="text-xs">
-							When enabled, routing rules with strategy "adaptive" modulate candidate provider weights dynamically based on real-time
-							metrics.
+							Adaptive routing is always enabled and cannot be disabled. Rules with strategy &quot;adaptive&quot; or
+							&quot;group_adaptive&quot; modulate candidate weights dynamically based on real-time metrics.
 						</CardDescription>
 					</div>
-					<Switch checked={enabled} onCheckedChange={setEnabled} />
+					<Switch checked={true} disabled aria-label="Adaptive routing is always enabled" />
 				</CardHeader>
 			</Card>
 

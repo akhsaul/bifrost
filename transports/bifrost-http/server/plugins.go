@@ -214,6 +214,7 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 				adaptiveCfg = *extraConfig
 			}
 		}
+		adaptiveCfg.Enabled = true
 		return adaptiverouting.New(adaptiveCfg, nil, bifrostConfig.ModelCatalog, bifrostConfig.ConfigStore)
 
 	case circuitbreaker.PluginName:
@@ -418,19 +419,16 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 	s.registerPluginWithStatus(ctx, circuitbreaker.PluginName, nil, cbPluginConfig, false)
 	s.Config.SetPluginOrderInfo(circuitbreaker.PluginName, builtinPlacement, schemas.Ptr(5))
 
-	// 5. Adaptive Routing (default-on in OSS). Runs BEFORE the routing plugin so its
+	// 5. Adaptive Routing (Always On). Runs BEFORE the routing plugin so its
 	// PreRequestHook injects the AdaptiveTargetSelector into the context before routing
-	// rules are evaluated — strategy="adaptive" rules need it at evaluation time.
+	// rules are evaluated — strategy="adaptive" and "group_adaptive" rules rely on it.
 	adaptiveRoutingConfig := s.getPluginConfig(adaptiverouting.PluginName)
 	var adaptivePluginConfig any
 	if adaptiveRoutingConfig != nil {
 		adaptivePluginConfig = adaptiveRoutingConfig.Config
 	}
-	if adaptiveRoutingConfig == nil || adaptiveRoutingConfig.Enabled {
-		s.registerPluginWithStatus(ctx, adaptiverouting.PluginName, nil, adaptivePluginConfig, false)
-	} else {
-		s.markPluginDisabled(adaptiverouting.PluginName)
-	}
+	// Enforce always registered
+	s.registerPluginWithStatus(ctx, adaptiverouting.PluginName, nil, adaptivePluginConfig, false)
 	s.Config.SetPluginOrderInfo(adaptiverouting.PluginName, builtinPlacement, schemas.Ptr(5))
 
 	// 11. Guardrails (OSS regex guardrails; disabled when the enterprise build

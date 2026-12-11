@@ -40,14 +40,7 @@ interface ProxyMetricStripProps {
 
 const FOOTER_NUMBER_FORMAT = { ...COMPACT_NUMBER_FORMAT, maximumFractionDigits: 1 } as const;
 
-export function ProxyMetricStrip({
-	stats,
-	histogram,
-	costHistogram,
-	latencyHistogram,
-	loading,
-	error,
-}: ProxyMetricStripProps) {
+export function ProxyMetricStrip({ stats, histogram, costHistogram, latencyHistogram, loading, error }: ProxyMetricStripProps) {
 	const state = metricsState(stats ? { total_requests: stats.total_requests } : undefined, loading ?? false, error);
 
 	const buckets = useMemo(() => histogram?.buckets ?? [], [histogram]);
@@ -234,9 +227,7 @@ export function ProxyMetricStrip({
 								points={costPoints}
 								bucketSizeSeconds={costHistogram?.bucket_size_seconds}
 								className={muted}
-								rows={(point) => (
-									<MetricTooltipRow name="Cost">{averaged(point, formatCurrencyNumber(point.value))}</MetricTooltipRow>
-								)}
+								rows={(point) => <MetricTooltipRow name="Cost">{averaged(point, formatCurrencyNumber(point.value))}</MetricTooltipRow>}
 							/>
 							<MetricTrailing className={muted}>
 								{costPerRequest > 0 ? `${formatCurrencyNumber(costPerRequest)}/req` : formatBytes(stats?.total_bytes ?? 0)}

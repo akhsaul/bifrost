@@ -135,17 +135,13 @@ export function ProxyBlockRuleSheet({ open, onOpenChange, editingRule, preset }:
 				<SheetHeader>
 					<div className="flex flex-col gap-1">
 						<SheetTitle>{editingRule ? "Edit Block Rule" : "New Block Rule"}</SheetTitle>
-						<SheetDescription>
-							Rules match before proxy routing, passthrough forwarding, or CONNECT tunnel dialing.
-						</SheetDescription>
+						<SheetDescription>Rules match before proxy routing, passthrough forwarding, or CONNECT tunnel dialing.</SheetDescription>
 					</div>
 				</SheetHeader>
 
 				<form onSubmit={handleSubmit} className="mt-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
 					{formError && (
-						<div className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-xs">
-							{formError}
-						</div>
+						<div className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-xs">{formError}</div>
 					)}
 
 					<div className="flex items-center justify-between rounded-md border px-3 py-2">
@@ -233,9 +229,7 @@ export function ProxyBlockRuleSheet({ open, onOpenChange, editingRule, preset }:
 									))}
 								</SelectContent>
 							</Select>
-							<p className="text-muted-foreground text-[11px]">
-								{ACTION_OPTIONS.find((opt) => opt.value === action)?.hint}
-							</p>
+							<p className="text-muted-foreground text-[11px]">{ACTION_OPTIONS.find((opt) => opt.value === action)?.hint}</p>
 						</div>
 						<div className="space-y-1.5">
 							<Label htmlFor="block-rule-priority" className="text-xs">

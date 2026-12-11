@@ -287,7 +287,11 @@ export const logsApi = baseApi.injectEndpoints({
 		>({
 			query: ({ filters, bucketSizeSeconds, source }) => ({
 				url: "/logs/histogram/cost",
-				params: { ...buildFilterParams(filters), ...sourceParams(source), ...(bucketSizeSeconds ? { bucket_size: bucketSizeSeconds } : {}) },
+				params: {
+					...buildFilterParams(filters),
+					...sourceParams(source),
+					...(bucketSizeSeconds ? { bucket_size: bucketSizeSeconds } : {}),
+				},
 			}),
 			providesTags: ["Logs"],
 		}),
@@ -413,7 +417,12 @@ export const logsApi = baseApi.injectEndpoints({
 		>({
 			query: ({ filters, source, limit, all, groupBy }) => ({
 				url: "/logs/rankings",
-				params: { ...buildFilterParams(filters), ...sourceParams(source), ...buildRankingLimitParams(limit, all), ...buildModelGroupByParams(groupBy) },
+				params: {
+					...buildFilterParams(filters),
+					...sourceParams(source),
+					...buildRankingLimitParams(limit, all),
+					...buildModelGroupByParams(groupBy),
+				},
 			}),
 			providesTags: ["Logs"],
 		}),

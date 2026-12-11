@@ -74,11 +74,24 @@ func (h *AdaptiveRoutingHandler) getConfig(ctx *fasthttp.RequestCtx) {
 
 // updateConfig applies and persists a new adaptive routing configuration.
 func (h *AdaptiveRoutingHandler) updateConfig(ctx *fasthttp.RequestCtx) {
+	var raw struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(ctx.PostBody(), &raw); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if raw.Enabled != nil && !*raw.Enabled {
+		SendError(ctx, fasthttp.StatusBadRequest, "adaptive routing is always enabled and cannot be disabled")
+		return
+	}
+
 	var req adaptiverouting.Config
 	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	req.Enabled = true
 
 	p := h.pluginResolver()
 	if p != nil {
@@ -88,7 +101,7 @@ func (h *AdaptiveRoutingHandler) updateConfig(ctx *fasthttp.RequestCtx) {
 	if h.configStore != nil {
 		if err := h.configStore.UpsertPlugin(context.Background(), &configstoreTables.TablePlugin{
 			Name:    adaptiverouting.PluginName,
-			Enabled: req.Enabled,
+			Enabled: true,
 			Config:  req,
 		}); err != nil {
 			logger.Error("failed to persist adaptive routing config: %v", err)

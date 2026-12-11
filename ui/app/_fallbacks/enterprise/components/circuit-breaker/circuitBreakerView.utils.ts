@@ -43,9 +43,7 @@ export function hasValidationRequiredForKey(
 ): boolean {
 	return (
 		Boolean(summaryDescription?.includes("VALIDATION_REQUIRED")) ||
-		trippedEntries.some(
-			(t) => t.provider === provider && t.key_id === keyId && Boolean(t.reason?.includes("VALIDATION_REQUIRED")),
-		) ||
+		trippedEntries.some((t) => t.provider === provider && t.key_id === keyId && Boolean(t.reason?.includes("VALIDATION_REQUIRED"))) ||
 		probeErrors.some((e) => e.provider === provider && e.key_id === keyId && Boolean(e.error?.includes("VALIDATION_REQUIRED")))
 	);
 }

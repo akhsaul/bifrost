@@ -16,6 +16,7 @@ import (
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/plugins"
 	"github.com/maximhq/bifrost/framework/vectorstore"
+	"github.com/maximhq/bifrost/plugins/adaptiverouting"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
@@ -324,6 +325,10 @@ func (h *PluginsHandler) createPlugin(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Plugin name is required")
 		return
 	}
+	if request.Name == adaptiverouting.PluginName && !request.Enabled {
+		SendError(ctx, fasthttp.StatusBadRequest, "Adaptive routing is always enabled and cannot be disabled")
+		return
+	}
 	// Validate placement value
 	if request.Placement != nil && *request.Placement != "" &&
 		*request.Placement != schemas.PluginPlacementPreBuiltin &&
@@ -463,6 +468,10 @@ func (h *PluginsHandler) updatePlugin(ctx *fasthttp.RequestCtx) {
 	if err := json.Unmarshal(ctx.PostBody(), &request); err != nil {
 		logger.Error("failed to unmarshal update plugin request: %v", err)
 		SendError(ctx, 400, "Invalid request body")
+		return
+	}
+	if name == adaptiverouting.PluginName && !request.Enabled {
+		SendError(ctx, fasthttp.StatusBadRequest, "Adaptive routing is always enabled and cannot be disabled")
 		return
 	}
 	// Validate placement value
@@ -659,6 +668,10 @@ func (h *PluginsHandler) deletePlugin(ctx *fasthttp.RequestCtx) {
 	if name == "" {
 		logger.Warn("empty 'name' parameter provided in delete plugin request")
 		SendError(ctx, 400, "Empty 'name' parameter not allowed")
+		return
+	}
+	if name == adaptiverouting.PluginName {
+		SendError(ctx, fasthttp.StatusBadRequest, "Adaptive routing is a built-in always-on plugin and cannot be deleted")
 		return
 	}
 	defer h.lockPlugin(name)()

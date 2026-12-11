@@ -20,17 +20,7 @@ import { cn } from "@/lib/utils";
 import { formatCurrencyNumber, formatCompactNumber } from "@/lib/utils/numbers";
 import type { ColumnDef, ColumnOrderState, ColumnPinningState, SortingState, VisibilityState } from "@tanstack/react-table";
 import { flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
-import {
-	ArrowDown,
-	ArrowUp,
-	ArrowUpDown,
-	ChevronDown,
-	ChevronLeft,
-	ChevronRight,
-	CornerDownRight,
-	Loader2,
-	Trash2,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, CornerDownRight, Loader2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export const PROXY_TABLE_COLUMN_IDS = [
@@ -325,9 +315,7 @@ export function ProxyTrafficTable({
 					</button>
 				),
 				cell: ({ row }) => (
-					<span className="text-muted-foreground font-mono text-xs whitespace-nowrap">
-						{formatTimeShort(row.original.timestamp)}
-					</span>
+					<span className="text-muted-foreground font-mono text-xs whitespace-nowrap">{formatTimeShort(row.original.timestamp)}</span>
 				),
 			},
 			{
@@ -401,9 +389,7 @@ export function ProxyTrafficTable({
 							<span className="truncate text-xs font-medium" title={r.model}>
 								{r.model || "-"}
 							</span>
-							{r.provider && (
-								<span className="text-muted-foreground truncate text-[11px]">{r.provider}</span>
-							)}
+							{r.provider && <span className="text-muted-foreground truncate text-[11px]">{r.provider}</span>}
 						</div>
 					);
 				},
@@ -434,11 +420,7 @@ export function ProxyTrafficTable({
 					const totalTok = r.total_tokens ?? r.token_usage?.total_tokens ?? 0;
 					const childrenTok = r.children_tokens ?? 0;
 					const displayTok = totalTok + (grouped ? childrenTok : 0);
-					return (
-						<span className="font-mono text-xs tabular-nums">
-							{displayTok > 0 ? formatCompactNumber(displayTok) : "-"}
-						</span>
-					);
+					return <span className="font-mono text-xs tabular-nums">{displayTok > 0 ? formatCompactNumber(displayTok) : "-"}</span>;
 				},
 			},
 			{
@@ -458,12 +440,8 @@ export function ProxyTrafficTable({
 				),
 				cell: ({ row }) => {
 					const r = row.original;
-					const totalCost = (r.cost ?? 0) + (grouped ? r.children_cost ?? 0 : 0);
-					return (
-						<span className="font-mono text-xs tabular-nums">
-							{totalCost > 0 ? formatCurrencyNumber(totalCost) : "-"}
-						</span>
-					);
+					const totalCost = (r.cost ?? 0) + (grouped ? (r.children_cost ?? 0) : 0);
+					return <span className="font-mono text-xs tabular-nums">{totalCost > 0 ? formatCurrencyNumber(totalCost) : "-"}</span>;
 				},
 			},
 			{
@@ -483,9 +461,7 @@ export function ProxyTrafficTable({
 				),
 				cell: ({ row }) => (
 					<span className="font-mono text-xs tabular-nums">
-						{row.original.latency !== undefined && row.original.latency !== null
-							? `${row.original.latency.toFixed(0)} ms`
-							: "-"}
+						{row.original.latency !== undefined && row.original.latency !== null ? `${row.original.latency.toFixed(0)} ms` : "-"}
 					</span>
 				),
 			},
@@ -566,10 +542,7 @@ export function ProxyTrafficTable({
 
 	const fixedColumnIds = useMemo(() => new Set<string>(["select", "expand", "actions"]), []);
 	const { headerCellRefs, setHeaderCellRef } = useHeaderCellRefs();
-	const effectivePinning: ColumnPinningState = useMemo(
-		() => columnPinning ?? { left: [], right: [] },
-		[columnPinning],
-	);
+	const effectivePinning: ColumnPinningState = useMemo(() => columnPinning ?? { left: [], right: [] }, [columnPinning]);
 	const pinOffsets = usePinOffsets(headerCellRefs, effectivePinning);
 	const lastLeftPinId = effectivePinning.left?.at(-1);
 	const firstRightPinId = effectivePinning.right?.at(0);
@@ -631,11 +604,7 @@ export function ProxyTrafficTable({
 							{table.getHeaderGroups().map((headerGroup) => (
 								<TableRow key={headerGroup.id}>
 									{headerGroup.headers.map((header) => {
-										const isConfigurable =
-											!!columnEntries &&
-											!!onToggleColumnVisibility &&
-											!!onTogglePin &&
-											!fixedColumnIds.has(header.id);
+										const isConfigurable = !!columnEntries && !!onToggleColumnVisibility && !!onTogglePin && !fixedColumnIds.has(header.id);
 										if (isConfigurable) {
 											return (
 												<DraggableColumnHeader
@@ -686,10 +655,7 @@ export function ProxyTrafficTable({
 										<TableRow
 											key={`${item.id}-${item.__chainChild ? `child-${item.fallback_index ?? 0}` : "root"}`}
 											onClick={() => onSelectLog?.(item)}
-											className={cn(
-												"group/table-row cursor-pointer transition-colors",
-												item.__chainChild && "bg-muted/30",
-											)}
+											className={cn("group/table-row cursor-pointer transition-colors", item.__chainChild && "bg-muted/30")}
 											data-testid={`proxy-log-row-${item.id}`}
 										>
 											{row.getVisibleCells().map((cell) => {
@@ -725,8 +691,8 @@ export function ProxyTrafficTable({
 
 			<div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs" data-testid="proxy-pagination">
 				<div className="text-muted-foreground">
-					Showing {startItem.toLocaleString(getLocale())}–{endItem.toLocaleString(getLocale())} of{" "}
-					{total.toLocaleString(getLocale())} entries
+					Showing {startItem.toLocaleString(getLocale())}–{endItem.toLocaleString(getLocale())} of {total.toLocaleString(getLocale())}{" "}
+					entries
 				</div>
 
 				<div className="flex items-center gap-3">

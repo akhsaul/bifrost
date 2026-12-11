@@ -3,7 +3,10 @@ import { type DashboardData, EMPTY_DASHBOARD_DATA, getCSVSectionsBySource } from
 
 const withVolume = (count: number): DashboardData => ({
 	...EMPTY_DASHBOARD_DATA,
-	histogramData: { buckets: [{ timestamp: "2026-01-01T00:00:00Z", count, success: count, error: 0, cancelled: 0 }], bucket_size_seconds: 3600 },
+	histogramData: {
+		buckets: [{ timestamp: "2026-01-01T00:00:00Z", count, success: count, error: 0, cancelled: 0 }],
+		bucket_size_seconds: 3600,
+	},
 	mcpHistogramData: { buckets: [], bucket_size_seconds: 3600 } as unknown as DashboardData["mcpHistogramData"],
 });
 

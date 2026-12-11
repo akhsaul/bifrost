@@ -171,41 +171,42 @@ export function SearchProviderSheet({ open, onOpenChange, editingProvider }: Sea
 			}
 		}
 
-		const payload: SearchProviderConfig = isLegacyLLM && editingProvider
-			? {
-					...editingProvider,
-					description: description.trim() || undefined,
-					enabled,
-				}
-			: {
-					name: trimmedName,
-					description: description.trim() || undefined,
-					type: "service",
-					enabled,
-					service_type: serviceType,
-					base_url: baseUrl.trim() || undefined,
-					timeout_seconds: parsedTimeout,
-					keys: keys.map((k) => ({
-						...k,
-						name: k.name.trim(),
-						weight: k.weight > 0 ? k.weight : 1,
-						priority: k.priority && k.priority > 0 ? k.priority : 0,
-						enabled: k.enabled !== false,
-					})),
-					budget: budgetEnabled
-						? {
-								max_limit: Number.parseFloat(budgetMaxLimit) || 0,
-								reset_duration: budgetResetDuration,
-								...(costPerSearch.trim() !== "" ? { cost_per_search: Number.parseFloat(costPerSearch) } : {}),
-							}
-						: null,
-					rate_limit: rateLimitEnabled
-						? {
-								request_max_limit: Number.parseInt(requestMaxLimit, 10) || 0,
-								request_reset_duration: requestResetDuration,
-							}
-						: null,
-				};
+		const payload: SearchProviderConfig =
+			isLegacyLLM && editingProvider
+				? {
+						...editingProvider,
+						description: description.trim() || undefined,
+						enabled,
+					}
+				: {
+						name: trimmedName,
+						description: description.trim() || undefined,
+						type: "service",
+						enabled,
+						service_type: serviceType,
+						base_url: baseUrl.trim() || undefined,
+						timeout_seconds: parsedTimeout,
+						keys: keys.map((k) => ({
+							...k,
+							name: k.name.trim(),
+							weight: k.weight > 0 ? k.weight : 1,
+							priority: k.priority && k.priority > 0 ? k.priority : 0,
+							enabled: k.enabled !== false,
+						})),
+						budget: budgetEnabled
+							? {
+									max_limit: Number.parseFloat(budgetMaxLimit) || 0,
+									reset_duration: budgetResetDuration,
+									...(costPerSearch.trim() !== "" ? { cost_per_search: Number.parseFloat(costPerSearch) } : {}),
+								}
+							: null,
+						rate_limit: rateLimitEnabled
+							? {
+									request_max_limit: Number.parseInt(requestMaxLimit, 10) || 0,
+									request_reset_duration: requestResetDuration,
+								}
+							: null,
+					};
 
 		try {
 			if (isEditing && editingProvider) {

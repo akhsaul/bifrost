@@ -152,9 +152,7 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 								{(group.display_name || group.description) && (
 									<div className="flex flex-col gap-0.5">
 										{group.display_name && (
-											<span className="text-foreground text-xs font-semibold tracking-wide uppercase">
-												{group.display_name}
-											</span>
+											<span className="text-foreground text-xs font-semibold tracking-wide uppercase">{group.display_name}</span>
 										)}
 										{group.description && <span className="text-muted-foreground text-[11px]">{group.description}</span>}
 									</div>
@@ -170,15 +168,11 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 													<span className="text-sm font-medium">
 														{bucket.display_name || (isFiveHour ? "5-Hour Sliding Window" : "Weekly Limit")}
 													</span>
-													{resetFormatted && (
-														<span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>
-													)}
+													{resetFormatted && <span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>}
 												</div>
 												<span
 													className={`shrink-0 font-mono text-xs ${
-														isFiveHour
-															? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}`
-															: "text-muted-foreground"
+														isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
 													}`}
 												>
 													{(fraction * 100).toFixed(1)}% Remaining
@@ -365,13 +359,7 @@ export default function CircuitBreakerView() {
 							Reset All
 						</Button>
 					)}
-					<Button
-						variant="outline"
-						size="sm"
-						onClick={() => void runRefresh()}
-						disabled={isBusy}
-						className="flex items-center gap-2"
-					>
+					<Button variant="outline" size="sm" onClick={() => void runRefresh()} disabled={isBusy} className="flex items-center gap-2">
 						<RefreshCw className={`h-4 w-4 ${isBusy ? "animate-spin" : ""}`} />
 						Refresh Usages
 					</Button>
@@ -419,8 +407,8 @@ export default function CircuitBreakerView() {
 				<div className="text-sm">
 					<p className="text-foreground font-medium">Multi-Account & Dual-Cause Cooldown Isolation</p>
 					<p className="text-muted-foreground mt-0.5">
-						Active trips track rate limits (429), quota exhaustion, and credential errors (401) independently across all providers so healthy keys
-						keep serving traffic seamlessly.
+						Active trips track rate limits (429), quota exhaustion, and credential errors (401) independently across all providers so
+						healthy keys keep serving traffic seamlessly.
 					</p>
 				</div>
 			</div>
@@ -483,9 +471,7 @@ export default function CircuitBreakerView() {
 														</span>
 													</div>
 												</TableCell>
-												<TableCell className="font-mono text-xs">
-													{entry.model === "*" ? "All Models (Key-wide)" : entry.model}
-												</TableCell>
+												<TableCell className="font-mono text-xs">{entry.model === "*" ? "All Models (Key-wide)" : entry.model}</TableCell>
 												<TableCell>
 													<div className="flex flex-wrap items-center gap-1">
 														<Badge variant="outline" className={`text-[11px] ${getTripReasonBadgeClass(entry.trip_reason)}`}>
@@ -569,7 +555,11 @@ export default function CircuitBreakerView() {
 					</AlertDialogHeader>
 					<AlertDialogFooter>
 						<AlertDialogCancel disabled={isResetting}>Cancel</AlertDialogCancel>
-						<AlertDialogAction onClick={() => void handleResetAll()} disabled={isResetting} className="bg-destructive hover:bg-destructive/90">
+						<AlertDialogAction
+							onClick={() => void handleResetAll()}
+							disabled={isResetting}
+							className="bg-destructive hover:bg-destructive/90"
+						>
 							{isResetting ? "Resetting..." : "Reset All"}
 						</AlertDialogAction>
 					</AlertDialogFooter>

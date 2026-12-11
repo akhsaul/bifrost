@@ -164,9 +164,7 @@ export function ProxyHeaderView({
 
 	const { content_search: contentSearchFilter, request_id: requestIDFilter } = filters;
 	useEffect(() => {
-		setLocalSearch(
-			formatLogSearchInput({ content_search: contentSearchFilter, request_id: requestIDFilter }, searchModeRef.current),
-		);
+		setLocalSearch(formatLogSearchInput({ content_search: contentSearchFilter, request_id: requestIDFilter }, searchModeRef.current));
 	}, [contentSearchFilter, requestIDFilter]);
 
 	useEffect(() => {
@@ -224,10 +222,10 @@ export function ProxyHeaderView({
 	const [triggerMissingStats, { data: missingStats, isFetching: isCheckingMissing }] = useLazyGetProxyLogStatsQuery();
 	const [startRecalcCost] = useRecalculateProxyLogCostsMutation();
 	const [cancelRecalcJob] = useCancelProxyRecalculateCostJobMutation();
-	const { data: recalcJobStatus } = useGetProxyRecalculateCostStatusQuery(
-		activeRecalcJobId ? { id: activeRecalcJobId } : undefined,
-		{ pollingInterval: 2000, skip: !activeRecalcJobId },
-	);
+	const { data: recalcJobStatus } = useGetProxyRecalculateCostStatusQuery(activeRecalcJobId ? { id: activeRecalcJobId } : undefined, {
+		pollingInterval: 2000,
+		skip: !activeRecalcJobId,
+	});
 
 	useEffect(() => {
 		if (!activeRecalcJobId || !recalcJobStatus) return;
@@ -249,19 +247,16 @@ export function ProxyHeaderView({
 			}
 			return;
 		}
-		toast.loading(
-			`Recalculating costs: ${recalcJobStatus.processed}/${recalcJobStatus.total || "?"} processed...`,
-			{
-				id: PROXY_RECALC_TOAST_ID,
-				action: {
-					label: "Cancel",
-					onClick: () => {
-						const jobId = activeRecalcJobIdRef.current;
-						if (jobId) void cancelRecalcJob({ id: jobId });
-					},
+		toast.loading(`Recalculating costs: ${recalcJobStatus.processed}/${recalcJobStatus.total || "?"} processed...`, {
+			id: PROXY_RECALC_TOAST_ID,
+			action: {
+				label: "Cancel",
+				onClick: () => {
+					const jobId = activeRecalcJobIdRef.current;
+					if (jobId) void cancelRecalcJob({ id: jobId });
 				},
 			},
-		);
+		});
 	}, [activeRecalcJobId, recalcJobStatus, cancelRecalcJob, onRefresh]);
 
 	const handleOpenRecalcDialog = () => {
@@ -281,10 +276,7 @@ export function ProxyHeaderView({
 			if (maybeJob.id) {
 				setActiveRecalcJobId(maybeJob.id);
 			} else {
-				toast.success(
-					`Updated ${res.updated} proxy log(s) (${res.skipped} skipped).`,
-					{ id: PROXY_RECALC_TOAST_ID },
-				);
+				toast.success(`Updated ${res.updated} proxy log(s) (${res.skipped} skipped).`, { id: PROXY_RECALC_TOAST_ID });
 				onRefresh();
 			}
 		} catch (err) {
@@ -468,13 +460,7 @@ export function ProxyHeaderView({
 				)}
 
 				{selectedIds.length > 0 && onBulkDelete && (
-					<Button
-						variant="destructive"
-						size="sm"
-						className="h-7.5"
-						onClick={onBulkDelete}
-						data-testid="proxy-bulk-delete-btn"
-					>
+					<Button variant="destructive" size="sm" className="h-7.5" onClick={onBulkDelete} data-testid="proxy-bulk-delete-btn">
 						<Trash2 className="mr-1 h-3.5 w-3.5" />
 						Delete ({selectedIds.length})
 					</Button>
@@ -482,13 +468,7 @@ export function ProxyHeaderView({
 
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>
-						<Button
-							variant="outline"
-							size="sm"
-							className="h-7.5 w-7.5"
-							aria-label="More actions"
-							data-testid="proxy-more-actions-btn"
-						>
+						<Button variant="outline" size="sm" className="h-7.5 w-7.5" aria-label="More actions" data-testid="proxy-more-actions-btn">
 							<MoreVertical className="h-4 w-4" />
 						</Button>
 					</DropdownMenuTrigger>

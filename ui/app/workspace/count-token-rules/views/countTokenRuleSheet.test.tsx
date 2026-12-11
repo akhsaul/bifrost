@@ -90,9 +90,7 @@ const makeProvider = (name: string, custom_provider_config?: ModelProvider["cust
 });
 
 async function renderSheet(editingRule?: CountTokenRule | null): Promise<string> {
-	const stream = await renderToReadableStream(
-		<CountTokenRuleSheet open={true} onOpenChange={() => {}} editingRule={editingRule} />,
-	);
+	const stream = await renderToReadableStream(<CountTokenRuleSheet open={true} onOpenChange={() => {}} editingRule={editingRule} />);
 	await stream.allReady;
 	return await new Response(stream).text();
 }

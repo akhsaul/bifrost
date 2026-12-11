@@ -127,9 +127,7 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 	const [createRule, { isLoading: isCreating }] = useCreateCountTokenRuleMutation();
 	const [updateRule, { isLoading: isUpdating }] = useUpdateCountTokenRuleMutation();
 
-	const [query, setQuery] = useState<RuleGroupType>(() =>
-		editingRule ? normalizeRoutingRuleGroupQuery(editingRule.query) : defaultQuery,
-	);
+	const [query, setQuery] = useState<RuleGroupType>(() => (editingRule ? normalizeRoutingRuleGroupQuery(editingRule.query) : defaultQuery));
 	const [conditionMode, setConditionMode] = useState<ConditionMode>(() => initialConditionMode(editingRule));
 	const [builderKey, setBuilderKey] = useState(0);
 	const [celError, setCelError] = useState<string | null>(null);
@@ -179,10 +177,7 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 		return [{ value: targetProvider, label: getProviderLabel(targetProvider), iconKey: resolveProviderIconKey(targetProvider) }];
 	}, [targetProvider, configuredNames]);
 
-	const selectedTargetProvider = useMemo(
-		() => providersData.find((p) => p.name === targetProvider),
-		[providersData, targetProvider],
-	);
+	const selectedTargetProvider = useMemo(() => providersData.find((p) => p.name === targetProvider), [providersData, targetProvider]);
 
 	const isTargetProviderUnsupported = useMemo(() => {
 		const trimmed = targetProvider?.trim();
@@ -382,9 +377,9 @@ export function CountTokenRuleSheet({ open, onOpenChange, editingRule, onSuccess
 										Rule Conditions (CEL)
 									</Label>
 									<p className="text-muted-foreground mt-0.5 text-xs">
-										Strictly evaluates against the incoming client <code>model</code>, <code>provider</code>, and{" "}
-										<code>headers</code> on <code>POST /v1/count_tokens</code> and Turn-1 <code>total_tokens</code>{" "}
-										lookups (before routing target rewrites, unless changed by an earlier <code>chain_rule</code>).
+										Strictly evaluates against the incoming client <code>model</code>, <code>provider</code>, and <code>headers</code> on{" "}
+										<code>POST /v1/count_tokens</code> and Turn-1 <code>total_tokens</code> lookups (before routing target rewrites, unless
+										changed by an earlier <code>chain_rule</code>).
 									</p>
 								</div>
 							</div>

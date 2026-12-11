@@ -16,7 +16,15 @@ describe("source panels", () => {
 	});
 
 	it("renders one unified section without stacked subheadings in all mode", () => {
-		const html = renderToStaticMarkup(<SourcePanels source="all" testIdPrefix="p">{(s, i) => <span>{s}-{i}</span>}</SourcePanels>);
+		const html = renderToStaticMarkup(
+			<SourcePanels source="all" testIdPrefix="p">
+				{(s, i) => (
+					<span>
+						{s}-{i}
+					</span>
+				)}
+			</SourcePanels>,
+		);
 		expect(html).toContain("p-all");
 		expect(html).toContain("all-0");
 		expect(html).not.toContain("p-general");

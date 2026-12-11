@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	baseSearchRoutingFields,
-	convertSearchRuleGroupToCEL,
-	SEARCH_CEL_VARIABLES_REFERENCE,
-} from "./celFieldsSearch";
+import { baseSearchRoutingFields, convertSearchRuleGroupToCEL, SEARCH_CEL_VARIABLES_REFERENCE } from "./celFieldsSearch";
 
 describe("celFieldsSearch", () => {
 	it("exposes canonical CEL variables including aliases and governance metadata", () => {

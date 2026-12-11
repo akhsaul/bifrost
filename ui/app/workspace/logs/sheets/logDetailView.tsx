@@ -802,11 +802,7 @@ export function LogDetailView({
 	const complexityRouting = deriveComplexityRouting(log);
 	const queriedFallbackChain = useFallbackChain(log, fallbackChainOverride !== undefined);
 	const fallbackChain =
-		fallbackChainOverride !== undefined
-			? fallbackChainOverride.length > 1
-				? fallbackChainOverride
-				: undefined
-			: queriedFallbackChain;
+		fallbackChainOverride !== undefined ? (fallbackChainOverride.length > 1 ? fallbackChainOverride : undefined) : queriedFallbackChain;
 	// A downstream build can draw its own routing record at the top of the Routing tab.
 	const RoutingPanel = getLogRoutingPanel();
 	const isPassthrough = isPassthroughLog(log);

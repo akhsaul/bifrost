@@ -93,7 +93,9 @@ function ConditionRow({ rule }: { rule: RuleType }) {
 				<Badge variant="outline" className="shrink-0 font-medium">
 					{isKeyVal && keyName ? (
 						<span className="flex items-center gap-1">
-							<span className="text-muted-foreground font-normal">{field === "body" ? "body" : field === "headers" ? "header" : "param"}</span>
+							<span className="text-muted-foreground font-normal">
+								{field === "body" ? "body" : field === "headers" ? "header" : "param"}
+							</span>
 							<span className="font-mono">{keyName}</span>
 						</span>
 					) : (

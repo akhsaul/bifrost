@@ -25,7 +25,10 @@ interface DimensionRankingsTabViewProps {
 }
 
 export const DimensionRankingsTabView = forwardRef<DimensionRankingsTabViewHandle, DimensionRankingsTabViewProps>(
-	function DimensionRankingsTabView({ filters, source = "general", active, dimension, dimensionLabel, testIdPrefix, dataKey, pdfMode }, ref) {
+	function DimensionRankingsTabView(
+		{ filters, source = "general", active, dimension, dimensionLabel, testIdPrefix, dataKey, pdfMode },
+		ref,
+	) {
 		const fetchArg = useMemo(() => ({ filters, dimension, limit: DASHBOARD_RANKINGS_LIMIT, source }), [filters, dimension, source]);
 		// Exports are never truncated: they ask for every ranked entity.
 		const exportArg = useMemo(() => ({ filters, dimension, all: true, source }), [filters, dimension, source]);
