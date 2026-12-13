@@ -739,16 +739,41 @@ func (s *RDBLogStore) FindProxyLog(ctx context.Context, id string) (*ProxyLog, e
 	return &entry, nil
 }
 
+// proxyLogListSelectColumns returns the lightweight metadata projection for list
+// and billing queries. Large payload columns (request/response bodies, raw payloads,
+// headers, histories, tools, params, tool_calls, plugin_logs, error_details) are
+// omitted so SearchProxyLogs avoids reading and JSON-unmarshaling them per row;
+// FindProxyLog (GET /api/proxy/logs/{id}) still loads the full row on demand.
+func proxyLogListSelectColumns() string {
+	return strings.Join([]string{
+		"id", "timestamp", "created_at", "proxy_scope", "entry_channel",
+		"http_method", "target_domain", "endpoint_path", "raw_query",
+		"disposition", "status", "status_code", "stream", "latency",
+		"bytes_in", "bytes_out", "provider", "model",
+		"matched_rule_id", "matched_rule_name",
+		"block_rule_id", "block_rule_name", "block_action",
+		"linked_log_id", "user_agent", "client_ip",
+		"virtual_key_id", "virtual_key_name",
+		"error_message", "content_hidden",
+		"object_type", "is_passthrough", "alias", "served_model",
+		"parent_request_id", "fallback_index", "number_of_retries",
+		"selected_key_id", "selected_key_name",
+		"routing_rule_id", "routing_rule_name",
+		"model_router_id", "model_router_name", "routing_engines_used",
+		"complexity_tier", "complexity_mechanism",
+		"app", "session_id", "agent_correlation_id",
+		"tool_call_names", "stop_reason",
+		"token_usage", "prompt_tokens", "completion_tokens", "total_tokens", "cached_read_tokens",
+		"cost", "input_cost", "output_cost", "additional_cost",
+		"upstream_latency", "overhead_latency",
+		"cache_debug", "guardrail_debug", "routing_metadata", "metadata",
+		fmt.Sprintf("substr(content_summary, 1, %d) AS content_summary", MaxContentSummaryBytes),
+		"is_large_payload_request", "is_large_payload_response", "has_object",
+	}, ", ")
+}
+
 // SearchProxyLogs returns a paginated page of proxy_logs matching the filters.
 func (s *RDBLogStore) SearchProxyLogs(ctx context.Context, filters ProxyLogFilters, pagination PaginationOptions) (*ProxyLogSearchResult, error) {
-	query := s.applyProxyLogFilters(s.ScopedDB(ctx).Model(&ProxyLog{}), filters)
-
-	if !pagination.SkipCount {
-		if err := query.Count(&pagination.TotalCount).Error; err != nil {
-			return nil, err
-		}
-	}
-
 	orderCol := "timestamp"
 	switch pagination.SortBy {
 	case "latency":
@@ -769,16 +794,37 @@ func (s *RDBLogStore) SearchProxyLogs(ctx context.Context, filters ProxyLogFilte
 	}
 	offset := max(pagination.Offset, 0)
 
-	if pagination.AfterTimestamp != nil && pagination.AfterID != "" {
-		dialect := query.Dialector.Name()
-		ph, arg := timestampBound(dialect, *pagination.AfterTimestamp, cursorTimeBound)
-		query = query.Where(fmt.Sprintf("(timestamp > %s OR (timestamp = %s AND id > ?))", ph, ph), arg, arg, pagination.AfterID)
+	// Run COUNT and lightweight list fetch concurrently (matching RDBLogStore.searchLogs).
+	// Each goroutine constructs its own *gorm.DB because Count() mutates the session.
+	var totalCount int64
+	var logs []*ProxyLog
+	g, gCtx := errgroup.WithContext(ctx)
+
+	if !pagination.SkipCount {
+		g.Go(func() error {
+			countQuery := s.applyProxyLogFilters(s.ScopedDB(gCtx).Model(&ProxyLog{}), filters)
+			return countQuery.Count(&totalCount).Error
+		})
 	}
 
-	var logs []*ProxyLog
-	if err := query.Order(fmt.Sprintf("%s %s, id %s", orderCol, orderDir, orderDir)).Limit(limit).Offset(offset).Find(&logs).Error; err != nil {
+	g.Go(func() error {
+		dataQuery := s.applyProxyLogFilters(s.ScopedDB(gCtx).Model(&ProxyLog{}), filters)
+		if pagination.AfterTimestamp != nil && pagination.AfterID != "" {
+			dialect := dataQuery.Dialector.Name()
+			ph, arg := timestampBound(dialect, *pagination.AfterTimestamp, cursorTimeBound)
+			dataQuery = dataQuery.Where(fmt.Sprintf("(timestamp > %s OR (timestamp = %s AND id > ?))", ph, ph), arg, arg, pagination.AfterID)
+		}
+		return dataQuery.Select(proxyLogListSelectColumns()).
+			Order(fmt.Sprintf("%s %s, id %s", orderCol, orderDir, orderDir)).
+			Limit(limit).
+			Offset(offset).
+			Find(&logs).Error
+	})
+
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	pagination.TotalCount = totalCount
 
 	if filters.RootsOnly && len(logs) > 0 {
 		rootIDs := make([]string, 0, len(logs))

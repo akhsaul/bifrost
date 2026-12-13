@@ -361,6 +361,7 @@ var logstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"relay_logs_add_job_debug_widen_job_status"}, run: migrationRelayLogJobColumns},
 	{IDs: []string{"add_proxy_logs_table"}, run: migrationAddProxyLogsTable},
 	{IDs: []string{"proxy_logs_add_llm_parity_columns"}, run: migrationAddProxyLogsLLMParityColumns},
+	{IDs: []string{"proxy_logs_add_composite_ts_indexes"}, run: migrationAddProxyLogsCompositeTimestampIndexes},
 	{IDs: []string{"add_llm_stat_records_table"}, run: migrationAddLLMStatRecordsTable},
 }
 
@@ -6229,6 +6230,50 @@ func migrationAddProxyLogsLLMParityColumns(ctx context.Context, db *gorm.DB, log
 					if err := tx.Migrator().CreateIndex(&ProxyLog{}, idx); err != nil {
 						return fmt.Errorf("create proxy_logs index %s: %w", idx, err)
 					}
+				}
+			}
+			return nil
+		},
+	}})
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error while running db migration %s: %w", migrationName, err)
+	}
+	return nil
+}
+
+var proxyLogCompositeTimestampIndexes = []string{
+	"idx_proxy_logs_scope_ts",
+	"idx_proxy_logs_status_ts",
+	"idx_proxy_logs_disp_ts",
+	"idx_proxy_logs_chan_ts",
+	"idx_proxy_logs_domain_ts",
+}
+
+// migrationAddProxyLogsCompositeTimestampIndexes ensures composite (dim, timestamp)
+// indexes exist on upgraded proxy_logs tables and drops the obsolete single-column
+// idx_proxy_logs_proxy_scope index so SQLite/Postgres use idx_proxy_logs_scope_ts
+// for scoped time-windowed list and stats queries.
+func migrationAddProxyLogsCompositeTimestampIndexes(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "proxy_logs_add_composite_ts_indexes"
+	logger.Info("[logstore] starting migration %s", migrationName)
+	defer logger.Info("[logstore] finished migration %s", migrationName)
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			if err := boundDDLLockWait(tx); err != nil {
+				return err
+			}
+			for _, idx := range proxyLogCompositeTimestampIndexes {
+				if !tx.Migrator().HasIndex(&ProxyLog{}, idx) {
+					if err := tx.Migrator().CreateIndex(&ProxyLog{}, idx); err != nil {
+						return fmt.Errorf("create proxy_logs index %s: %w", idx, err)
+					}
+				}
+			}
+			if tx.Migrator().HasIndex(&ProxyLog{}, "idx_proxy_logs_proxy_scope") {
+				if err := tx.Migrator().DropIndex(&ProxyLog{}, "idx_proxy_logs_proxy_scope"); err != nil {
+					return fmt.Errorf("drop obsolete proxy_logs index idx_proxy_logs_proxy_scope: %w", err)
 				}
 			}
 			return nil

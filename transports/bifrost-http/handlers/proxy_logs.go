@@ -18,6 +18,7 @@ import (
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/proxy"
 	"github.com/valyala/fasthttp"
+	"golang.org/x/sync/errgroup"
 )
 
 const proxyLogsMaxLimit = 1000
@@ -200,15 +201,46 @@ func (h *ProxyLogsHandler) listLogs(ctx *fasthttp.RequestCtx) {
 	}
 
 	reqCtx := safeProxyContext(ctx)
-	result, err := store.SearchProxyLogs(reqCtx, filters, pagination)
-	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, "failed to search proxy logs")
-		return
-	}
-	stats, err := store.GetProxyLogStats(reqCtx, filters)
-	if err != nil {
-		SendError(ctx, fasthttp.StatusInternalServerError, "failed to get proxy log stats")
-		return
+	skipStats := strings.EqualFold(strings.TrimSpace(string(ctx.QueryArgs().Peek("skip_stats"))), "true")
+
+	var (
+		result *logstore.ProxyLogSearchResult
+		stats  *logstore.ProxyLogStats
+	)
+	if skipStats {
+		// Mirror /api/logs: return the lightweight list + covering-index COUNT(*) without
+		// scanning table rows for SUM/AVG stats when the caller fetches /api/proxy/logs/stats separately.
+		result, err = store.SearchProxyLogs(reqCtx, filters, pagination)
+		if err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, "failed to search proxy logs")
+			return
+		}
+		stats = &logstore.ProxyLogStats{TotalRequests: result.Pagination.TotalCount}
+	} else {
+		// Run list fetch (without redundant COUNT(*)) and stats aggregation concurrently.
+		pagination.SkipCount = true
+		g, gCtx := errgroup.WithContext(reqCtx)
+		g.Go(func() error {
+			var searchErr error
+			result, searchErr = store.SearchProxyLogs(gCtx, filters, pagination)
+			if searchErr != nil {
+				return fmt.Errorf("failed to search proxy logs: %w", searchErr)
+			}
+			return nil
+		})
+		g.Go(func() error {
+			var statsErr error
+			stats, statsErr = store.GetProxyLogStats(gCtx, filters)
+			if statsErr != nil {
+				return fmt.Errorf("failed to get proxy log stats: %w", statsErr)
+			}
+			return nil
+		})
+		if err := g.Wait(); err != nil {
+			SendError(ctx, fasthttp.StatusInternalServerError, err.Error())
+			return
+		}
+		result.Pagination.TotalCount = stats.TotalRequests
 	}
 	if result.Logs == nil {
 		result.Logs = []*logstore.ProxyLog{}

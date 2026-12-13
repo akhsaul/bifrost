@@ -89,7 +89,7 @@ export const proxyControlApi = baseApi.injectEndpoints({
 		getProxyLogs: builder.query<ProxyLogSearchResponse, { filters: ProxyLogFilters; pagination: ProxyLogPagination }>({
 			query: ({ filters, pagination }) => {
 				const qs = buildProxyLogQuery(filters, pagination);
-				return { url: qs ? `/proxy/logs?${qs}` : "/proxy/logs" };
+				return { url: qs ? `/proxy/logs?${qs}&skip_stats=true` : "/proxy/logs?skip_stats=true" };
 			},
 			providesTags: ["ProxyLogs"],
 		}),

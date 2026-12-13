@@ -107,6 +107,28 @@ func TestProxyLogsHandler_SearchFilterDataDetailAndDelete(t *testing.T) {
 		assert.Equal(t, int64(1), res.Stats.BlockedCount)
 	})
 
+	t.Run("GET /api/proxy/logs with skip_stats=true returns total_count without full stats aggregation", func(t *testing.T) {
+		var rc fasthttp.RequestCtx
+		rc.Request.Header.SetMethod(fasthttp.MethodGet)
+		rc.Request.SetRequestURI("/api/proxy/logs?entry_channels=forward_proxy&status=blocked&skip_stats=true")
+		handler.listLogs(&rc)
+		require.Equal(t, fasthttp.StatusOK, rc.Response.StatusCode())
+
+		var res struct {
+			Logs       []logstore.ProxyLog        `json:"logs"`
+			Pagination logstore.PaginationOptions `json:"pagination"`
+			Stats      logstore.ProxyLogStats     `json:"stats"`
+			HasLogs    bool                       `json:"has_logs"`
+		}
+		require.NoError(t, sonic.Unmarshal(rc.Response.Body(), &res))
+		assert.True(t, res.HasLogs)
+		require.Len(t, res.Logs, 1)
+		assert.Equal(t, "plog-2", res.Logs[0].ID)
+		assert.Equal(t, int64(1), res.Pagination.TotalCount)
+		assert.Equal(t, int64(1), res.Stats.TotalRequests)
+		assert.Equal(t, int64(0), res.Stats.BlockedCount)
+	})
+
 	t.Run("GET /api/proxy/logs/filterdata returns distinct domains and channels", func(t *testing.T) {
 		var rc fasthttp.RequestCtx
 		rc.Request.Header.SetMethod(fasthttp.MethodGet)

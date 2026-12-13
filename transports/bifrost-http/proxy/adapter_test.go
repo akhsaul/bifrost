@@ -331,3 +331,63 @@ func TestStreamBifrostResponsesWithFirstChunkToAntigravitySSE_ReasoningToolCalls
 	assert.Contains(t, output, `"totalTokenCount":20`)
 	assert.Equal(t, 1, strings.Count(output, `"functionCall"`))
 }
+
+func TestToBifrostResponsesRequest_ProtoIntegerSchemaTypes(t *testing.T) {
+	rawPayload := []byte(`{
+		"project": "aicode-consumers",
+		"model": "gemini-4-hydrogen-high",
+		"request": {
+			"contents": [
+				{
+					"role": "user",
+					"parts": [{"text": "read main.go"}]
+				}
+			],
+			"tools": [
+				{
+					"functionDeclarations": [
+						{
+							"name": "read_file",
+							"description": "Read a file",
+							"parameters": {
+								"type": 6,
+								"properties": {
+									"ByteOffset": {"type": 3, "description": "Byte offset into the line range."},
+									"Path": {"type": 1, "description": "Absolute file path"},
+									"Flags": {"type": 5, "items": {"type": 4}}
+								},
+								"required": ["Path"]
+							}
+						}
+					]
+				}
+			]
+		}
+	}`)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+	bifrostReq, err := ToBifrostResponsesRequest(ctx, rawPayload, schemas.OpenAI, "gpt-5")
+	require.NoError(t, err)
+	require.NotNil(t, bifrostReq)
+	require.NotNil(t, bifrostReq.Params)
+	require.Len(t, bifrostReq.Params.Tools, 1)
+
+	tool := bifrostReq.Params.Tools[0]
+	require.NotNil(t, tool.ResponsesToolFunction)
+	require.NotNil(t, tool.ResponsesToolFunction.Parameters)
+	assert.Equal(t, "object", tool.ResponsesToolFunction.Parameters.Type)
+
+	props := tool.ResponsesToolFunction.Parameters.Properties
+	require.NotNil(t, props)
+	byteOffsetProp, ok := props.Get("ByteOffset")
+	require.True(t, ok)
+	byteOffsetMap, ok := byteOffsetProp.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "integer", byteOffsetMap["type"])
+
+	pathProp, ok := props.Get("Path")
+	require.True(t, ok)
+	pathMap, ok := pathProp.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "string", pathMap["type"])
+}

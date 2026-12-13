@@ -430,3 +430,68 @@ func TestProxyLogFilterData_QueryCutoffAndOmitempty(t *testing.T) {
 	assert.Equal(t, []string{"eu-west"}, qMeta.MetadataKeys["region"])
 	assert.NotContains(t, qMeta.MetadataKeys, "env")
 }
+
+func TestSearchProxyLogs_OmitsPayloadsUntilFindProxyLog(t *testing.T) {
+	ctx := context.Background()
+	store := newTestProxyLogStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	reqBody := `{"contents":[{"role":"user","parts":[{"text":"heavy request body"}]}]}`
+	respBody := `{"candidates":[{"content":{"parts":[{"text":"heavy response body"}]}}]}`
+	_, err := store.BatchCreateProxyLogsIfNotExists(ctx, []*ProxyLog{
+		{
+			ID:                    "list-vs-detail-1",
+			Timestamp:             now,
+			ProxyScope:            "antigravity",
+			EntryChannel:          "inference",
+			HTTPMethod:            "POST",
+			TargetDomain:          "daily-cloudcode-pa.googleapis.com",
+			EndpointPath:          "/v1internal:streamGenerateContent",
+			Disposition:           "routed",
+			Status:                "success",
+			StatusCode:            200,
+			Provider:              "antigravity",
+			Model:                 "gemini-3-pro",
+			RequestHeadersParsed:  map[string]string{"User-Agent": "antigravity/cli/1.5.30"},
+			OutgoingHeadersParsed: map[string]string{"Content-Type": "application/json"},
+			RequestBody:           &reqBody,
+			ResponseBody:          &respBody,
+			RawRequest:            reqBody,
+			RawResponse:           respBody,
+			ParamsParsed:          map[string]any{"temperature": 0.5},
+			ToolsParsed:           []schemas.ChatTool{{Type: schemas.ChatToolTypeFunction, Function: &schemas.ChatToolFunction{Name: "read_file"}}},
+			TokenUsageParsed:      &schemas.BifrostLLMUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+		},
+	})
+	require.NoError(t, err)
+
+	listRes, err := store.SearchProxyLogs(ctx, ProxyLogFilters{ProxyScope: "antigravity"}, PaginationOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, listRes.Logs, 1)
+
+	item := listRes.Logs[0]
+	assert.Equal(t, "list-vs-detail-1", item.ID)
+	assert.Equal(t, "gemini-3-pro", item.Model)
+	require.NotNil(t, item.TokenUsageParsed)
+	assert.Equal(t, 15, item.TokenUsageParsed.TotalTokens)
+	assert.Nil(t, item.RequestBody, "list projection must omit request_body")
+	assert.Nil(t, item.ResponseBody, "list projection must omit response_body")
+	assert.Empty(t, item.RawRequest, "list projection must omit raw_request")
+	assert.Empty(t, item.RawResponse, "list projection must omit raw_response")
+	assert.Nil(t, item.RequestHeadersParsed, "list projection must omit and skip unmarshaling request_headers")
+	assert.Nil(t, item.OutgoingHeadersParsed, "list projection must omit and skip unmarshaling outgoing_headers")
+	assert.Nil(t, item.ParamsParsed, "list projection must omit and skip unmarshaling params")
+	assert.Nil(t, item.ToolsParsed, "list projection must omit and skip unmarshaling tools")
+
+	detail, err := store.FindProxyLog(ctx, "list-vs-detail-1")
+	require.NoError(t, err)
+	require.NotNil(t, detail.RequestBody)
+	assert.Equal(t, reqBody, *detail.RequestBody)
+	require.NotNil(t, detail.ResponseBody)
+	assert.Equal(t, respBody, *detail.ResponseBody)
+	assert.Equal(t, reqBody, detail.RawRequest)
+	assert.Equal(t, "antigravity/cli/1.5.30", detail.RequestHeadersParsed["User-Agent"])
+	assert.Equal(t, "application/json", detail.OutgoingHeadersParsed["Content-Type"])
+	require.Len(t, detail.ToolsParsed, 1)
+	assert.Equal(t, "read_file", detail.ToolsParsed[0].Function.Name)
+}
