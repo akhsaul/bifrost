@@ -1846,17 +1846,51 @@ type GenerationConfigThinkingConfig struct {
 	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
 }
 
+type flexibleThinkingLevel string
+
+func (l *flexibleThinkingLevel) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		if len(trimmed) >= 2 && trimmed[len(trimmed)-1] == '"' {
+			inner := trimmed[1 : len(trimmed)-1]
+			if bytes.IndexByte(inner, '\\') < 0 {
+				*l = flexibleThinkingLevel(inner)
+				return nil
+			}
+		}
+		var s string
+		if err := sonic.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*l = flexibleThinkingLevel(s)
+		return nil
+	}
+	if n, ok := parseNonNegativeSmallInt(trimmed); ok {
+		switch n {
+		case 100:
+			*l = "XHIGH"
+		default:
+			*l = flexibleThinkingLevel(strconv.Itoa(n))
+		}
+		return nil
+	}
+	return fmt.Errorf("cannot unmarshal %s into thinkingLevel", string(trimmed))
+}
+
 // Gemini API supports Camel case but genai sdk sends thinking fields as snake_case
 // UnmarshalJSON implements custom JSON unmarshaling to support both camelCase and snake_case
 func (tc *GenerationConfigThinkingConfig) UnmarshalJSON(data []byte) error {
 	// Define an auxiliary struct with both camelCase and snake_case tags
 	type Alias struct {
-		IncludeThoughts      *bool   `json:"includeThoughts"`
-		IncludeThoughtsSnake *bool   `json:"include_thoughts"`
-		ThinkingBudget       *int32  `json:"thinkingBudget"`
-		ThinkingBudgetSnake  *int32  `json:"thinking_budget"`
-		ThinkingLevel        *string `json:"thinkingLevel"`
-		ThinkingLevelSnake   *string `json:"thinking_level"`
+		IncludeThoughts      *bool                  `json:"includeThoughts"`
+		IncludeThoughtsSnake *bool                  `json:"include_thoughts"`
+		ThinkingBudget       *int32                 `json:"thinkingBudget"`
+		ThinkingBudgetSnake  *int32                 `json:"thinking_budget"`
+		ThinkingLevel        *flexibleThinkingLevel `json:"thinkingLevel"`
+		ThinkingLevelSnake   *flexibleThinkingLevel `json:"thinking_level"`
 	}
 
 	var aux Alias
@@ -1878,9 +1912,11 @@ func (tc *GenerationConfigThinkingConfig) UnmarshalJSON(data []byte) error {
 	}
 
 	if aux.ThinkingLevel != nil {
-		tc.ThinkingLevel = aux.ThinkingLevel
+		lvl := string(*aux.ThinkingLevel)
+		tc.ThinkingLevel = &lvl
 	} else if aux.ThinkingLevelSnake != nil {
-		tc.ThinkingLevel = aux.ThinkingLevelSnake
+		lvl := string(*aux.ThinkingLevelSnake)
+		tc.ThinkingLevel = &lvl
 	}
 
 	return nil

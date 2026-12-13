@@ -391,3 +391,35 @@ func TestToBifrostResponsesRequest_ProtoIntegerSchemaTypes(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "string", pathMap["type"])
 }
+
+func TestToBifrostResponsesRequest_NumericThinkingLevelXHigh(t *testing.T) {
+	rawPayload := []byte(`{
+		"project": "aicode-consumers",
+		"model": "gemini-4-hydrogen-xhigh",
+		"request": {
+			"contents": [
+				{
+					"role": "user",
+					"parts": [{"text": "continue"}]
+				}
+			],
+			"generationConfig": {
+				"thinkingConfig": {
+					"includeThoughts": true,
+					"thinkingLevel": 100
+				}
+			}
+		}
+	}`)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(time.Minute))
+	bifrostReq, meta, err := ToBifrostResponsesRequestWithMetadata(ctx, rawPayload, schemas.OpenAI, "gpt-5")
+	require.NoError(t, err)
+	require.NotNil(t, bifrostReq)
+	require.NotNil(t, bifrostReq.Params)
+	require.NotNil(t, bifrostReq.Params.Reasoning)
+	require.NotNil(t, bifrostReq.Params.Reasoning.Effort)
+	assert.Equal(t, "xhigh", *bifrostReq.Params.Reasoning.Effort)
+	assert.Equal(t, "XHIGH", meta.ClientThinkingLevel)
+	assert.Equal(t, "xhigh", meta.ClientEffort)
+}

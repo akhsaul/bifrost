@@ -703,6 +703,8 @@ func (r *GeminiGenerationRequest) convertGenerationConfigToResponsesParameters(p
 				effort = "medium"
 			case "high":
 				effort = "high"
+			case "xhigh", "extra_high":
+				effort = "xhigh"
 			default:
 				effort = "medium"
 			}

@@ -59,6 +59,24 @@ func TestGeminiProtoEnumUnmarshalJSON(t *testing.T) {
 		require.NoError(t, sonic.Unmarshal([]byte(`{"outcome":1,"output":"ok"}`), &cer))
 		assert.Equal(t, OutcomeOK, cer.Outcome)
 	})
+
+	t.Run("GenerationConfigThinkingConfig accepts numeric thinkingLevel", func(t *testing.T) {
+		var tc GenerationConfigThinkingConfig
+		require.NoError(t, sonic.Unmarshal([]byte(`{"includeThoughts":true,"thinkingLevel":100}`), &tc))
+		assert.True(t, tc.IncludeThoughts)
+		require.NotNil(t, tc.ThinkingLevel)
+		assert.Equal(t, "XHIGH", *tc.ThinkingLevel)
+
+		var tcSnake GenerationConfigThinkingConfig
+		require.NoError(t, sonic.Unmarshal([]byte(`{"include_thoughts":true,"thinking_level":100}`), &tcSnake))
+		require.NotNil(t, tcSnake.ThinkingLevel)
+		assert.Equal(t, "XHIGH", *tcSnake.ThinkingLevel)
+
+		var tcStr GenerationConfigThinkingConfig
+		require.NoError(t, sonic.Unmarshal([]byte(`{"thinkingLevel":"HIGH"}`), &tcStr))
+		require.NotNil(t, tcStr.ThinkingLevel)
+		assert.Equal(t, "HIGH", *tcStr.ThinkingLevel)
+	})
 }
 
 func BenchmarkGeminiTypeUnmarshalJSON(b *testing.B) {
