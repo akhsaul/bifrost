@@ -24,12 +24,28 @@ func stripProviderPrefix(model string) string {
 	return s
 }
 
-// resolveThinkingEffort extracts the requested thinking effort from either
-// an inline model suffix (@think=low|medium|high) or Bifrost ChatParameters.
+// splitEffortSuffix extracts a trailing -minimal/-low/-medium/-high/-xhigh thinking suffix
+// (e.g. "gemini-4-hydrogen-low" -> "gemini-4-hydrogen", "low") when present.
+func splitEffortSuffix(model string) (baseModel string, effort string) {
+	lower := strings.ToLower(model)
+	for _, suffix := range []string{"-minimal", "-low", "-medium", "-xhigh", "-high"} {
+		if strings.HasSuffix(lower, suffix) && len(model) > len(suffix) {
+			return model[:len(model)-len(suffix)], suffix[1:]
+		}
+	}
+	return model, ""
+}
+
+// resolveThinkingEffort extracts the requested thinking effort from an inline
+// @think= suffix, a trailing -low/-medium/-high/-minimal suffix, or Bifrost ChatParameters.
 func resolveThinkingEffort(model string, params *schemas.ChatParameters) string {
-	_, inlineThink := gemini.ParseModelRequest(stripProviderPrefix(model))
+	stripped := stripProviderPrefix(model)
+	clean, inlineThink := gemini.ParseModelRequest(stripped)
 	if inlineThink != "" {
 		return strings.ToLower(strings.TrimSpace(inlineThink))
+	}
+	if _, suffixEffort := splitEffortSuffix(clean); suffixEffort != "" {
+		return suffixEffort
 	}
 	if params != nil && params.Reasoning != nil && params.Reasoning.Effort != nil {
 		if eff := strings.ToLower(strings.TrimSpace(*params.Reasoning.Effort)); eff != "" {

@@ -181,6 +181,28 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		NoFrameTimeout:  noFrameTimeoutForPayload(*modelInfo, effectiveEffort, len(fullPrompt), len(uploadedFiles)),
 	}
 
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+
+	var rawReqSnapshot map[string]any
+	if captureReq {
+		attachNames := make([]string, 0, len(uploadedFiles))
+		for _, uf := range uploadedFiles {
+			attachNames = append(attachNames, uf.Filename)
+		}
+		rawReqSnapshot = map[string]any{
+			"model":          request.Model,
+			"resolved_model": modelInfo.ModelName,
+			"model_id":       modelInfo.ModelID,
+			"thinking_level": thinkLvl,
+			"effort":         effectiveEffort,
+			"temporary":      temporaryChat,
+			"has_tools":      hasTools,
+			"attachments":    attachNames,
+			"prompt":         fullPrompt,
+		}
+	}
+
 	isResponsesFallback := false
 	var responsesStreamState *schemas.ChatToResponsesStreamState
 	if fallback, ok := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool); ok && fallback {
@@ -218,6 +240,7 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			sentThought   string
 			finalText     string
 			finalThought  string
+			rawRespBody   string
 			sources       []gemini.GroundingSource
 		)
 
@@ -240,6 +263,12 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 					resp.ExtraFields.ResolvedModelUsed = modelName
 					resp.ExtraFields.ChunkIndex = resp.SequenceNumber
 					if isFinal && (resp.Type == schemas.ResponsesStreamResponseTypeCompleted || resp.Type == schemas.ResponsesStreamResponseTypeIncomplete) {
+						if captureReq && rawReqSnapshot != nil {
+							resp.ExtraFields.RawRequest = rawReqSnapshot
+						}
+						if captureResp && rawRespBody != "" {
+							resp.ExtraFields.RawResponse = rawRespBody
+						}
 						resp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
 						ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 					} else {
@@ -263,6 +292,12 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			chunkResp.ExtraFields.ResolvedModelUsed = modelName
 			chunkResp.ExtraFields.ChunkIndex = chunkIndex
 			if isFinal {
+				if captureReq && rawReqSnapshot != nil {
+					chunkResp.ExtraFields.RawRequest = rawReqSnapshot
+				}
+				if captureResp && rawRespBody != "" {
+					chunkResp.ExtraFields.RawResponse = rawRespBody
+				}
 				chunkResp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 			} else {
@@ -360,6 +395,9 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		}
 		if upstream != nil && len(upstream.GroundingSources) > 0 {
 			sources = gemini.MergeGroundingSources(sources, upstream.GroundingSources)
+		}
+		if captureResp && upstream != nil {
+			rawRespBody = upstream.Body
 		}
 		if compErr := validateStreamCompletion(selected, done, finalText); compErr != nil {
 			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(compErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)

@@ -32,6 +32,28 @@ type ProxyDecision struct {
 	MatchedRuleName       string                              `json:"matched_rule_name"`
 }
 
+// ResolveFallbacks converts the decision's fallbacks into schemas.Fallback entries.
+// Any fallback that omits a model inherits TargetModel (e.g. a chained rule rewrite)
+// before falling back to the original clientModel.
+func (d *ProxyDecision) ResolveFallbacks(clientModel string) []schemas.Fallback {
+	if d == nil || len(d.Fallbacks) == 0 {
+		return nil
+	}
+	defaultModel := d.TargetModel
+	if defaultModel == "" {
+		defaultModel = clientModel
+	}
+	fallbacks := make([]schemas.Fallback, 0, len(d.Fallbacks))
+	for _, fb := range d.Fallbacks {
+		resolved := fb.Resolved()
+		if resolved.Model == "" && defaultModel != "" {
+			resolved.Model = defaultModel
+		}
+		fallbacks = append(fallbacks, resolved)
+	}
+	return fallbacks
+}
+
 // ConversionMetadata captures original client request details and any
 // model-catalog normalization performed during proxy request conversion.
 type ConversionMetadata struct {

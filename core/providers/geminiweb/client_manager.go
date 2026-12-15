@@ -437,6 +437,14 @@ func (m *accountManager) resolveModel(ctx context.Context, client *gemini.Accoun
 				return &matched, nil
 			}
 		}
+		if baseReq, _ := splitEffortSuffix(cleanReq); baseReq != cleanReq {
+			for i := range res.Models {
+				if gemini.MatchesModel(res.Models[i], baseReq) {
+					matched := res.Models[i]
+					return &matched, nil
+				}
+			}
+		}
 	}
 	// Fallback to the first available model when no model or alias matched.
 	fallback := res.Models[0]

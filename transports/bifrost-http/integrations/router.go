@@ -1244,15 +1244,7 @@ func (g *GenericRouter) handleAntigravityProxyWithMeta(
 	if convMeta != nil && convMeta.ClientModel != "" {
 		effClientModel = convMeta.ClientModel
 	}
-	if len(decision.Fallbacks) > 0 {
-		fallbacks := make([]schemas.Fallback, 0, len(decision.Fallbacks))
-		for _, fb := range decision.Fallbacks {
-			resolved := fb.Resolved()
-			if resolved.Model == "" && effClientModel != "" {
-				resolved.Model = effClientModel
-			}
-			fallbacks = append(fallbacks, resolved)
-		}
+	if fallbacks := decision.ResolveFallbacks(effClientModel); len(fallbacks) > 0 {
 		bifrostReq.Fallbacks = fallbacks
 	}
 

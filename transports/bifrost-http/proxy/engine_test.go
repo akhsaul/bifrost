@@ -582,4 +582,13 @@ func TestProxyEngine_PriorityStrategyTargetFallbacksAndExplicitFallbacks(t *test
 		{Fallback: schemas.Fallback{Provider: "antigravity", KeyID: "key-3"}},
 		{Fallback: schemas.Fallback{Provider: "antigravity"}},
 	}, decision.Fallbacks)
+
+	// Model-less fallbacks must inherit TargetModel (e.g. from a chained rule) before clientModel.
+	decision.TargetModel = "gemini-4-hydrogen-low"
+	resolvedFallbacks := decision.ResolveFallbacks("gemini-4-neon-medium")
+	assert.Equal(t, []schemas.Fallback{
+		{Provider: "antigravity", Model: "gemini-4-hydrogen-low", KeyID: "key-2"},
+		{Provider: "antigravity", Model: "gemini-4-hydrogen-low", KeyID: "key-3"},
+		{Provider: "antigravity", Model: "gemini-4-hydrogen-low"},
+	}, resolvedFallbacks)
 }

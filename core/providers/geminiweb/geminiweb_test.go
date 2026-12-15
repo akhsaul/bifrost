@@ -73,6 +73,18 @@ func TestResolveThinkingEffort(t *testing.T) {
 	if got := resolveThinkingEffort("gemini-web/gemini-4-hydrogen@think=low", nil); got != "low" {
 		t.Fatalf("expected inline low, got %q", got)
 	}
+	if got := resolveThinkingEffort("gemini-4-hydrogen-low", nil); got != "low" {
+		t.Fatalf("expected suffix low, got %q", got)
+	}
+	if base, eff := splitEffortSuffix("gemini-4-hydrogen-low"); base != "gemini-4-hydrogen" || eff != "low" {
+		t.Fatalf("expected splitEffortSuffix(gemini-4-hydrogen-low)=(gemini-4-hydrogen, low), got (%q, %q)", base, eff)
+	}
+	if base, eff := splitEffortSuffix("gemini-4-carbon-xhigh"); base != "gemini-4-carbon" || eff != "xhigh" {
+		t.Fatalf("expected splitEffortSuffix(gemini-4-carbon-xhigh)=(gemini-4-carbon, xhigh), got (%q, %q)", base, eff)
+	}
+	if got := resolveThinkingEffort("gemini-4-carbon-xhigh", nil); got != "xhigh" {
+		t.Fatalf("expected suffix xhigh, got %q", got)
+	}
 	high := "high"
 	params := &schemas.ChatParameters{Reasoning: &schemas.ChatReasoning{Effort: &high}}
 	if got := resolveThinkingEffort("gemini-4-hydrogen", params); got != "high" {
