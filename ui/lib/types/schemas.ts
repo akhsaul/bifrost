@@ -994,8 +994,7 @@ export const kiroKeyConfigSchema = z
 	});
 
 // Gemini Web key config schema: stores Google session cookies and optional Temporary Chat toggle.
-export const geminiWebKeyConfigComplete = (d?: { cookies?: SecretVar } | null): boolean =>
-	Boolean(d && isSecretVarSet(d.cookies));
+export const geminiWebKeyConfigComplete = (d?: { cookies?: SecretVar } | null): boolean => Boolean(d && isSecretVarSet(d.cookies));
 
 export const geminiWebKeyConfigSchema = z.object({
 	cookies: secretVarSchema.optional(),

@@ -133,7 +133,12 @@ export function RoutingRulesView() {
 		return (
 			<>
 				<RoutingRulesEmptyState onAddClick={handleCreateNew} canCreate={canCreate} />
-				<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
+				<RoutingRuleSheet
+					open={dialogOpen}
+					onOpenChange={handleDialogOpenChange}
+					editingRule={editingRule}
+					duplicatingRule={duplicatingRule}
+				/>
 			</>
 		);
 	}
@@ -183,7 +188,12 @@ export function RoutingRulesView() {
 				}
 			/>
 
-			<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
+			<RoutingRuleSheet
+				open={dialogOpen}
+				onOpenChange={handleDialogOpenChange}
+				editingRule={editingRule}
+				duplicatingRule={duplicatingRule}
+			/>
 			<RoutingRuleInfoSheet
 				rule={selectedRule}
 				open={infoSheetOpen}

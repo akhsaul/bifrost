@@ -103,7 +103,12 @@ export function ProxyRulesView() {
 		return (
 			<>
 				<ProxyRulesEmptyState onAddClick={handleCreateNew} canCreate={canCreate} />
-				<ProxyRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
+				<ProxyRuleSheet
+					open={dialogOpen}
+					onOpenChange={handleDialogOpenChange}
+					editingRule={editingRule}
+					duplicatingRule={duplicatingRule}
+				/>
 			</>
 		);
 	}

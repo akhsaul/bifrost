@@ -196,7 +196,7 @@ export const SecretVarInput = React.forwardRef<HTMLInputElement | HTMLTextAreaEl
 									<Info className="h-4 w-4 text-amber-500" aria-hidden="true" />
 								</button>
 							</TooltipTrigger>
-							<TooltipContent className="max-w-xs break-all font-mono">{value.ref}</TooltipContent>
+							<TooltipContent className="max-w-xs font-mono break-all">{value.ref}</TooltipContent>
 						</Tooltip>
 					)}
 				</div>

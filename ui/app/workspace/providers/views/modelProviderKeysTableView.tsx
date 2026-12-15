@@ -265,7 +265,15 @@ export default function ModelProviderKeysTableView({ provider, className, header
 						</colgroup>
 						<TableHeader className="w-full">
 							<TableRow>
-								<TableHead>{isVLLM ? t("providers.colModel") : isOllamaOrSGL ? t("providers.colServer") : isGeminiWeb ? "Google Account" : t("providers.apiKey")}</TableHead>
+								<TableHead>
+									{isVLLM
+										? t("providers.colModel")
+										: isOllamaOrSGL
+											? t("providers.colServer")
+											: isGeminiWeb
+												? "Google Account"
+												: t("providers.apiKey")}
+								</TableHead>
 								<TableHead>{t("providers.weight")}</TableHead>
 								<TableHead>{t("providers.enabled")}</TableHead>
 								<TableHead className="text-right"></TableHead>

@@ -52,26 +52,27 @@ interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement
 }
 
 const RichTextarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
-	({
-		className,
-		variant,
-		innerRef: _innerRef,
-		enableVariableClickEdit,
-		suggestions,
-		nestedSuggestions,
-		value = "",
-		onChange,
-		highlightPatterns,
-		suggestionsTrigger: _customCompletionsTrigger,
-		textAreaClassName,
-		noSuggestionText,
-		suggestionDropdownClassName,
-		selectAllByDefault,
-		inlineSuggestionText,
-		...props
-	},
-	_ref,
-) => {
+	(
+		{
+			className,
+			variant,
+			innerRef: _innerRef,
+			enableVariableClickEdit,
+			suggestions,
+			nestedSuggestions,
+			value = "",
+			onChange,
+			highlightPatterns,
+			suggestionsTrigger: _customCompletionsTrigger,
+			textAreaClassName,
+			noSuggestionText,
+			suggestionDropdownClassName,
+			selectAllByDefault,
+			inlineSuggestionText,
+			...props
+		},
+		_ref,
+	) => {
 		const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 		const preRef = useRef<HTMLPreElement>(null);
 		const [showDropdown, setShowDropdown] = useState(false);

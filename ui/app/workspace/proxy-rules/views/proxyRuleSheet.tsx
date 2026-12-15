@@ -56,7 +56,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useForm } from "react-hook-form";
 import { RuleGroupType } from "react-querybuilder";
 import { toast } from "sonner";
-import { computeProxyTotalWeight, getNextTargetPriority, resolveProxyRuleTargets, toProxyTargetFormData, validateProxyTargets } from "../proxyRules.utils";
+import {
+	computeProxyTotalWeight,
+	getNextTargetPriority,
+	resolveProxyRuleTargets,
+	toProxyTargetFormData,
+	validateProxyTargets,
+} from "../proxyRules.utils";
 
 interface ProxyRuleDialogProps {
 	open: boolean;

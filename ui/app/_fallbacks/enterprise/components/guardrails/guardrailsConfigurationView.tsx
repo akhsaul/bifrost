@@ -14,12 +14,7 @@ import {
 	useGetProvidersQuery,
 	useGetModelConfigsQuery,
 } from "@/lib/store";
-import {
-	defaultGuardrailsConfig,
-	type GuardrailProvider,
-	type GuardrailRule,
-	type GuardrailsPluginConfig,
-} from "@/lib/types/guardrails";
+import { defaultGuardrailsConfig, type GuardrailProvider, type GuardrailRule, type GuardrailsPluginConfig } from "@/lib/types/guardrails";
 import { cn } from "@/lib/utils";
 import { upsertById } from "@/lib/utils/guardrails";
 import {

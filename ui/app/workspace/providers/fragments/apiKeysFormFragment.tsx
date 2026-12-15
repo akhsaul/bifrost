@@ -927,7 +927,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 1;
 			});
-		} catch  {
+		} catch {
 			// A single failed poll (network blip, 5xx) must not kill the flow;
 			// the next tick retries. Only expired/denied stop it, via the body above.
 			if (!clinePollActive.current) return;
@@ -1121,7 +1121,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 2;
 			});
-		} catch  {
+		} catch {
 			if (!codebuddyPollActive.current) return;
 		}
 	};
@@ -1212,7 +1212,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 5;
 			});
-		} catch  {
+		} catch {
 			if (!traycerPollActive.current) return;
 		}
 	};

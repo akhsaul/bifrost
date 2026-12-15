@@ -137,7 +137,7 @@ export function ValueEditor({
 				} else if (typeof parsedValue === "string") {
 					valueToUse = parsedValue;
 				}
-			} catch  {}
+			} catch {}
 		}
 
 		// For single operators (=, !=), use single select
