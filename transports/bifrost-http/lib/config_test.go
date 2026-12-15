@@ -27640,9 +27640,49 @@ func TestMergeProviderWithHash_UnverifiableLegacyOverrideHashKeepsAPIKeys(t *tes
 		merged := providers[provider]
 		require.Equal(t, editedHash, merged.ConfigHash)
 		require.True(t, merged.CustomProviderConfig.IsKeyLess)
-		require.NotContains(t, keyNames(merged), "file", "a key removed from config.json must be removed once the hash is sorted-era")
+		require.ElementsMatch(t, []string{"file", "added-through-api"}, keyNames(merged), "split mode must preserve existing DB keys to avoid memory/DB split-brain")
 		require.Len(t, DrainStartupAuditChanges(), 1, "the edit is audited")
 	})
+}
+
+func TestMergeProviderWithHash_PreservesDBKeysOnConfigJSONEdit(t *testing.T) {
+	SetLogger(&testLogger{})
+	provider := schemas.ModelProvider("antigravity")
+
+	oldFileCfg := configstore.ProviderConfig{
+		ConcurrencyAndBufferSize: &schemas.ConcurrencyAndBufferSize{Concurrency: 1000, BufferSize: 5000},
+	}
+	oldHash, err := oldFileCfg.GenerateConfigHash(string(provider))
+	require.NoError(t, err)
+
+	oauthKey := schemas.Key{
+		ID:         "oauth-key-1",
+		Name:       "oauth-antigravity-user@gmail.com",
+		ConfigHash: "stamped-by-previous-startup",
+		Weight:     1,
+	}
+	dbCfg := oldFileCfg
+	dbCfg.ConfigHash = oldHash
+	dbCfg.Keys = []schemas.Key{oauthKey}
+
+	// User edits concurrency in config.json (which has no keys for antigravity) and restarts.
+	editedFileCfg := configstore.ProviderConfig{
+		ConcurrencyAndBufferSize: &schemas.ConcurrencyAndBufferSize{Concurrency: 50, BufferSize: 200},
+	}
+	editedHash, err := editedFileCfg.GenerateConfigHash(string(provider))
+	require.NoError(t, err)
+	editedFileCfg.ConfigHash = editedHash
+	require.NotEqual(t, oldHash, editedHash)
+
+	providers := map[schemas.ModelProvider]configstore.ProviderConfig{provider: dbCfg}
+	mergeProviderWithHash(provider, editedFileCfg, providers)
+
+	merged := providers[provider]
+	require.Equal(t, editedHash, merged.ConfigHash)
+	require.Equal(t, 50, merged.ConcurrencyAndBufferSize.Concurrency)
+	require.Len(t, merged.Keys, 1, "DB/OAuth keys must not disappear from memory when config.json provider settings change")
+	require.Equal(t, oauthKey.ID, merged.Keys[0].ID)
+	require.Equal(t, oauthKey.Name, merged.Keys[0].Name)
 }
 
 // TestPrepareOpenAPIClientFromFile covers how an openapi client declared in

@@ -11332,3 +11332,96 @@ func TestPinnedKeySuppressedByKeyPoolFilterFailsFastAndFallsBack(t *testing.T) {
 		mu.Unlock()
 	})
 }
+
+func countRequestWorkers() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), "(*Bifrost).requestWorker(")
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+}
+
+func waitForRequestWorkersDelta(t *testing.T, baseline int, wantDelta int) {
+	t.Helper()
+	want := baseline + wantDelta
+	require.Eventually(t, func() bool {
+		return countRequestWorkers() == want
+	}, 5*time.Second, 20*time.Millisecond, "expected %d requestWorker goroutines (baseline %d + %d), got %d", want, baseline, wantDelta, countRequestWorkers())
+}
+
+func TestKeylessProviderConcurrencyCap(t *testing.T) {
+	t.Run("caps worker goroutines to 2 without keys and restores configured concurrency when key is added", func(t *testing.T) {
+		baseline := countRequestWorkers()
+		account := NewMockAccount()
+		account.AddProvider(schemas.OpenAI, 50, 100)
+		// Start with no API keys configured
+		account.SetKeysForProvider(schemas.OpenAI, nil)
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		client, err := Init(ctx, schemas.BifrostConfig{
+			Account:         account,
+			InitialPoolSize: 10,
+			Logger:          NewDefaultLogger(schemas.LogLevelError),
+		})
+		require.NoError(t, err)
+		defer client.Shutdown()
+
+		// 1. Init with 0 keys -> capped at DefaultKeylessConcurrency (2), persisted config stays 50
+		waitForRequestWorkersDelta(t, baseline, schemas.DefaultKeylessConcurrency)
+		storedCfg, err := account.GetConfigForProvider(schemas.OpenAI)
+		require.NoError(t, err)
+		assert.Equal(t, 50, storedCfg.ConcurrencyAndBufferSize.Concurrency)
+
+		// 2. User updates concurrency to 75 and adds an API key -> spawns 75 workers
+		account.UpdateProviderConfig(schemas.OpenAI, 75, 100)
+		account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{
+			{ID: "key-1", Value: *schemas.NewSecretVar("sk-test-1"), Weight: 100},
+		})
+		require.NoError(t, client.UpdateProvider(schemas.OpenAI))
+		waitForRequestWorkersDelta(t, baseline, 75)
+
+		// 3. User removes all API keys -> drops to 2 workers while persisted config remains 75
+		account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{})
+		require.NoError(t, client.UpdateProvider(schemas.OpenAI))
+		waitForRequestWorkersDelta(t, baseline, schemas.DefaultKeylessConcurrency)
+		storedCfg, err = account.GetConfigForProvider(schemas.OpenAI)
+		require.NoError(t, err)
+		assert.Equal(t, 75, storedCfg.ConcurrencyAndBufferSize.Concurrency)
+
+		// 4. User adds an API key back -> restores previous configured value (75)
+		account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{
+			{ID: "key-2", Value: *schemas.NewSecretVar("sk-test-2"), Weight: 100},
+		})
+		require.NoError(t, client.UpdateProvider(schemas.OpenAI))
+		waitForRequestWorkersDelta(t, baseline, 75)
+	})
+
+	t.Run("preserves configured concurrency below cap and handles zero default", func(t *testing.T) {
+		baseline := countRequestWorkers()
+		account := NewMockAccount()
+		account.AddProvider(schemas.OpenAI, 1, 10)
+		account.SetKeysForProvider(schemas.OpenAI, nil)
+
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		client, err := Init(ctx, schemas.BifrostConfig{
+			Account:         account,
+			InitialPoolSize: 10,
+			Logger:          NewDefaultLogger(schemas.LogLevelError),
+		})
+		require.NoError(t, err)
+		defer client.Shutdown()
+
+		// Concurrency 1 (< 2) should stay 1, not be raised to 2
+		waitForRequestWorkersDelta(t, baseline, 1)
+
+		// Configured concurrency 0 (defaults to 1000) with 0 keys should cap to 2
+		resolved, err := client.resolveEffectiveProviderConfig(schemas.OpenAI, &schemas.ProviderConfig{
+			ConcurrencyAndBufferSize: schemas.ConcurrencyAndBufferSize{Concurrency: 0, BufferSize: 10},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, schemas.DefaultKeylessConcurrency, resolved.ConcurrencyAndBufferSize.Concurrency)
+	})
+}

@@ -2346,10 +2346,14 @@ func mergeProviderWithHash(
 		providerCfgInFile.Keys = reconcileProviderKeys(provider, providerCfgInFile.Keys, existingCfg.Keys)
 		providersInConfigStore[provider] = providerCfgInFile
 	} else if !hashMatches {
-		// Hash mismatch - config.json was changed, sync from file
+		// Hash mismatch - config.json was changed, sync provider settings from file.
+		// Reconcile keys instead of dropping DB-only keys because split mode's
+		// UpdateProvidersConfig does not delete rows from config_keys; dropping them
+		// here would leave memory and DB out of sync (UI shows 0 keys while DB still
+		// enforces unique key names until the next restart).
 		logger.Debug("config hash mismatch for provider %s, syncing from config file", provider)
 		noteConfigFileApplied("provider", string(provider))
-		mergedKeys := mergeProviderKeys(provider, providerCfgInFile.Keys, existingCfg.Keys)
+		mergedKeys := reconcileProviderKeys(provider, providerCfgInFile.Keys, existingCfg.Keys)
 		providerCfgInFile.Keys = mergedKeys
 		providersInConfigStore[provider] = providerCfgInFile
 	} else {
