@@ -170,13 +170,16 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 													</span>
 													{resetFormatted && <span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>}
 												</div>
-												<span
-													className={`shrink-0 font-mono text-xs ${
-														isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
-													}`}
-												>
-													{(fraction * 100).toFixed(1)}% Remaining
-												</span>
+												<div className="flex shrink-0 items-center gap-2 font-mono text-xs">
+													{bucket.description && <span className="text-muted-foreground">{bucket.description}</span>}
+													<span
+														className={
+															isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
+														}
+													>
+														{(fraction * 100).toFixed(1)}% Remaining
+													</span>
+												</div>
 											</div>
 											<Progress value={fraction * 100} className="h-2" />
 										</div>
