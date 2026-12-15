@@ -23,6 +23,7 @@ const POLLING_INTERVAL = 5000;
 export function ProxyRulesView() {
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [editingRule, setEditingRule] = useState<ProxyRule | null>(null);
+	const [duplicatingRule, setDuplicatingRule] = useState<ProxyRule | null>(null);
 	const [infoSheetOpen, setInfoSheetOpen] = useState(false);
 	const [selectedRule, setSelectedRule] = useState<ProxyRule | null>(null);
 	const [search, setSearch] = useState("");
@@ -54,11 +55,19 @@ export function ProxyRulesView() {
 
 	const handleCreateNew = () => {
 		setEditingRule(null);
+		setDuplicatingRule(null);
 		setDialogOpen(true);
 	};
 
 	const handleEdit = (rule: ProxyRule) => {
+		setDuplicatingRule(null);
 		setEditingRule(rule);
+		setDialogOpen(true);
+	};
+
+	const handleDuplicate = (rule: ProxyRule) => {
+		setEditingRule(null);
+		setDuplicatingRule(rule);
 		setDialogOpen(true);
 	};
 
@@ -81,6 +90,7 @@ export function ProxyRulesView() {
 		setDialogOpen(open);
 		if (!open) {
 			setEditingRule(null);
+			setDuplicatingRule(null);
 		}
 	};
 
@@ -93,7 +103,7 @@ export function ProxyRulesView() {
 		return (
 			<>
 				<ProxyRulesEmptyState onAddClick={handleCreateNew} canCreate={canCreate} />
-				<ProxyRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} />
+				<ProxyRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
 			</>
 		);
 	}
@@ -106,7 +116,9 @@ export function ProxyRulesView() {
 				rules={sortedRules}
 				isLoading={isLoading}
 				onEdit={handleEdit}
+				onDuplicate={handleDuplicate}
 				onRowClick={handleRowClick}
+				canCreate={canCreate}
 				canDelete={canDelete}
 				canUpdate={canUpdate}
 				search={search}
@@ -127,7 +139,7 @@ export function ProxyRulesView() {
 				}
 			/>
 
-			<ProxyRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} />
+			<ProxyRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
 			<ProxyRuleInfoSheet
 				rule={selectedRule}
 				open={infoSheetOpen}

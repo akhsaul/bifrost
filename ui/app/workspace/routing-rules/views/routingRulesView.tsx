@@ -28,6 +28,7 @@ export function RoutingRulesView() {
 	const { t } = useTranslation("models");
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [editingRule, setEditingRule] = useState<RoutingRule | null>(null);
+	const [duplicatingRule, setDuplicatingRule] = useState<RoutingRule | null>(null);
 	const [infoSheetOpen, setInfoSheetOpen] = useState(false);
 	const [selectedRule, setSelectedRule] = useState<RoutingRule | null>(null);
 
@@ -74,12 +75,20 @@ export function RoutingRulesView() {
 
 	const handleCreateNew = () => {
 		setEditingRule(null);
+		setDuplicatingRule(null);
 		setDialogOpen(true);
 	};
 	useActionParam("create", handleCreateNew, { isOpen: dialogOpen, enabled: canCreate });
 
 	const handleEdit = (rule: RoutingRule) => {
+		setDuplicatingRule(null);
 		setEditingRule(rule);
+		setDialogOpen(true);
+	};
+
+	const handleDuplicate = (rule: RoutingRule) => {
+		setEditingRule(null);
+		setDuplicatingRule(rule);
 		setDialogOpen(true);
 	};
 
@@ -109,6 +118,7 @@ export function RoutingRulesView() {
 		setDialogOpen(open);
 		if (!open) {
 			setEditingRule(null);
+			setDuplicatingRule(null);
 		}
 	};
 
@@ -123,7 +133,7 @@ export function RoutingRulesView() {
 		return (
 			<>
 				<RoutingRulesEmptyState onAddClick={handleCreateNew} canCreate={canCreate} />
-				<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} />
+				<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
 			</>
 		);
 	}
@@ -137,7 +147,9 @@ export function RoutingRulesView() {
 				totalCount={totalCount}
 				isLoading={isLoading}
 				onEdit={handleEdit}
+				onDuplicate={handleDuplicate}
 				onRowClick={handleRowClick}
+				canCreate={canCreate}
 				canDelete={canDelete}
 				canUpdate={canUpdate}
 				search={search}
@@ -171,7 +183,7 @@ export function RoutingRulesView() {
 				}
 			/>
 
-			<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} />
+			<RoutingRuleSheet open={dialogOpen} onOpenChange={handleDialogOpenChange} editingRule={editingRule} duplicatingRule={duplicatingRule} />
 			<RoutingRuleInfoSheet
 				rule={selectedRule}
 				open={infoSheetOpen}

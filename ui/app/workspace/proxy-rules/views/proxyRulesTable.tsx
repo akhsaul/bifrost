@@ -25,22 +25,26 @@ import { getErrorMessage } from "@/lib/store";
 import { useDeleteProxyRuleMutation, useUpdateProxyRuleMutation } from "@/lib/store/apis/proxyRulesApi";
 import { ProxyRule } from "@/lib/types/proxyRules";
 import { getPriorityBadgeClass, truncateCELExpression } from "@/lib/utils/routingRules";
-import { Edit, MoreHorizontal, Search, Trash2 } from "lucide-react";
+import { Copy, Edit, MoreHorizontal, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { formatProxyTargetLabel, matchesProxyRuleSearch, resolveProxyRuleTargets } from "../proxyRules.utils";
 
 function ProxyRuleActionsMenu({
 	rule,
+	canCreate,
 	canUpdate,
 	canDelete,
 	onEdit,
+	onDuplicate,
 	onDelete,
 }: {
 	rule: ProxyRule;
+	canCreate: boolean;
 	canUpdate: boolean;
 	canDelete: boolean;
 	onEdit: (rule: ProxyRule) => void;
+	onDuplicate: (rule: ProxyRule) => void;
 	onDelete: (ruleId: string) => void;
 }) {
 	const [isOpen, setIsOpen] = useState(false);
@@ -73,6 +77,19 @@ function ProxyRuleActionsMenu({
 					Edit
 				</DropdownMenuItem>
 				<DropdownMenuItem
+					className="cursor-pointer"
+					disabled={!canCreate}
+					data-testid={`proxy-rule-duplicate-${rule.id}-btn`}
+					onSelect={(e) => {
+						e.preventDefault();
+						onDuplicate(rule);
+						setIsOpen(false);
+					}}
+				>
+					<Copy className="h-4 w-4" />
+					Duplicate
+				</DropdownMenuItem>
+				<DropdownMenuItem
 					variant="destructive"
 					className="cursor-pointer"
 					disabled={!canDelete}
@@ -95,7 +112,9 @@ interface ProxyRulesTableProps {
 	rules: ProxyRule[] | undefined;
 	isLoading: boolean;
 	onEdit: (rule: ProxyRule) => void;
+	onDuplicate: (rule: ProxyRule) => void;
 	onRowClick?: (rule: ProxyRule) => void;
+	canCreate?: boolean;
 	canDelete?: boolean;
 	canUpdate?: boolean;
 	search: string;
@@ -107,7 +126,9 @@ export function ProxyRulesTable({
 	rules,
 	isLoading,
 	onEdit,
+	onDuplicate,
 	onRowClick,
+	canCreate = false,
 	canDelete = false,
 	canUpdate = false,
 	search,
@@ -314,9 +335,11 @@ export function ProxyRulesTable({
 											<div className="flex items-center justify-end">
 												<ProxyRuleActionsMenu
 													rule={rule}
+													canCreate={canCreate}
 													canUpdate={canUpdate}
 													canDelete={canDelete}
 													onEdit={onEdit}
+													onDuplicate={onDuplicate}
 													onDelete={setDeleteRuleId}
 												/>
 											</div>

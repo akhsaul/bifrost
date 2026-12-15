@@ -62,6 +62,7 @@ interface RoutingRuleDialogProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	editingRule?: RoutingRule | null;
+	duplicatingRule?: RoutingRule | null;
 	onSuccess?: () => void;
 }
 
@@ -117,7 +118,7 @@ const SCOPE_OPTION_KEYS: Partial<Record<string, ParseKeys<"models">>> = {
 	virtual_key: "routing.scopeVirtualKey",
 };
 
-export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }: RoutingRuleDialogProps) {
+export function RoutingRuleSheet({ open, onOpenChange, editingRule, duplicatingRule, onSuccess }: RoutingRuleDialogProps) {
 	const { t } = useTranslation("models");
 	const { t: tc } = useTranslation("common");
 	const { data: rulesData } = useGetRoutingRulesQuery();
@@ -150,6 +151,7 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 	const loadedTTFTInput = useRef("");
 	const [ttftEdited, setTtftEdited] = useState(false); // set once the user types in the field
 
+	const sourceRule = editingRule ?? duplicatingRule;
 	const isEditing = !!editingRule;
 	const isLoading = isCreating || isUpdating;
 	const canCreate = useRbac(RbacResource.RoutingRules, RbacOperation.Create);
@@ -165,7 +167,7 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 	const UserPicker = getUserPicker();
 	const fallbacks = watch("fallbacks");
 	const ttftTimeoutInput = watch("ttft_timeout_ms");
-	const ttftDisplay = summarizeTTFTDisplay(editingRule?.targets, ttftTimeoutInput, ttftEdited);
+	const ttftDisplay = summarizeTTFTDisplay(sourceRule?.targets, ttftTimeoutInput, ttftEdited);
 	const hasCompleteFallback = (fallbacks || []).some((fb) => (fb.provider ?? "").trim().length > 0);
 
 	// The selector lists the configured providers on its own. These are the extras: a
@@ -196,27 +198,28 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 		[configuredNames, referencedNames],
 	);
 
-	// Initialize form data when editing rule changes
+	// Initialize form data when editing or duplicating rule changes
 	useEffect(() => {
-		if (editingRule) {
-			setValue("id", editingRule.id);
-			setValue("name", editingRule.name);
-			setValue("description", editingRule.description);
-			setValue("cel_expression", editingRule.cel_expression);
-			setValue("strategy", editingRule.strategy ?? "weighted");
-			setValue("fallbacks", (editingRule.fallbacks || []).map(normalizeFallback));
-			loadedTTFTInput.current = summarizeTargetsTTFT(editingRule.targets).ms?.toString() ?? "";
+		if (sourceRule) {
+			const isDuplicate = !editingRule && !!duplicatingRule;
+			setValue("id", isDuplicate ? "" : sourceRule.id);
+			setValue("name", isDuplicate && sourceRule.name ? `${sourceRule.name} (Copy)` : sourceRule.name);
+			setValue("description", sourceRule.description);
+			setValue("cel_expression", sourceRule.cel_expression);
+			setValue("strategy", sourceRule.strategy ?? "weighted");
+			setValue("fallbacks", (sourceRule.fallbacks || []).map(normalizeFallback));
+			loadedTTFTInput.current = summarizeTargetsTTFT(sourceRule.targets).ms?.toString() ?? "";
 			setTtftEdited(false);
 			setValue("ttft_timeout_ms", loadedTTFTInput.current);
-			setValue("scope", editingRule.scope);
-			setValue("scope_id", editingRule.scope_id || "");
-			setValue("priority", editingRule.priority);
-			setValue("enabled", editingRule.enabled);
-			setValue("chain_rule", editingRule.chain_rule ?? false);
-			if (editingRule.targets && editingRule.targets.length > 0) {
-				if (editingRule.strategy === "group_adaptive") {
+			setValue("scope", sourceRule.scope);
+			setValue("scope_id", sourceRule.scope_id || "");
+			setValue("priority", isDuplicate ? sourceRule.priority + 1 : sourceRule.priority);
+			setValue("enabled", sourceRule.enabled);
+			setValue("chain_rule", sourceRule.chain_rule ?? false);
+			if (sourceRule.targets && sourceRule.targets.length > 0) {
+				if (sourceRule.strategy === "group_adaptive") {
 					const cardMap = new Map<string, RoutingTargetFormData>();
-					for (const t of editingRule.targets) {
+					for (const t of sourceRule.targets) {
 						const key = `${t.provider || ""}|${t.key_id || ""}`;
 						const prio = t.priority ?? 1;
 						const existing = cardMap.get(key);
@@ -242,7 +245,7 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 					setTargets(Array.from(cardMap.values()));
 				} else {
 					setTargets(
-						editingRule.targets.map((t, idx) => ({
+						sourceRule.targets.map((t, idx) => ({
 							...DEFAULT_ROUTING_TARGET,
 							provider: t.provider || "",
 							model: t.model || "",
@@ -258,8 +261,8 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 				setTargets([{ ...DEFAULT_ROUTING_TARGET }]);
 			}
 			// Only react-querybuilder-shaped queries are valid; config may store other JSON under `query`.
-			setQuery(normalizeRoutingRuleGroupQuery(editingRule.query));
-			setConditionMode(initialConditionMode(editingRule));
+			setQuery(normalizeRoutingRuleGroupQuery(sourceRule.query));
+			setConditionMode(initialConditionMode(sourceRule));
 			setBuilderKey((prev) => prev + 1);
 			setCelError(null);
 		} else {
@@ -272,7 +275,7 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 			setBuilderKey((prev) => prev + 1);
 			setCelError(null);
 		}
-	}, [editingRule, open, setValue, reset]);
+	}, [editingRule, duplicatingRule, sourceRule, open, setValue, reset]);
 
 	const handleQueryChange = useCallback(
 		(expression: string, newQuery: RuleGroupType) => {
@@ -728,7 +731,7 @@ export function RoutingRuleSheet({ open, onOpenChange, editingRule, onSuccess }:
 								allowCustomModels={true}
 								allowCelMode={true}
 								initialMode={conditionMode}
-								initialCel={editingRule?.cel_expression ?? ""}
+								initialCel={sourceRule?.cel_expression ?? ""}
 								onModeChange={handleModeChange}
 								celError={celError}
 							/>

@@ -62,6 +62,7 @@ interface ProxyRuleDialogProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	editingRule?: ProxyRule | null;
+	duplicatingRule?: ProxyRule | null;
 	onSuccess?: () => void;
 }
 
@@ -145,7 +146,7 @@ const PRESET_CHIPS = [
 	},
 ];
 
-export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: ProxyRuleDialogProps) {
+export function ProxyRuleSheet({ open, onOpenChange, editingRule, duplicatingRule, onSuccess }: ProxyRuleDialogProps) {
 	const { data: rulesData } = useGetProxyRulesQuery();
 	const allRules = rulesData?.rules || [];
 	const { data: providersData = [] } = useGetProvidersQuery();
@@ -172,6 +173,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 		defaultValues: DEFAULT_FORM_DATA,
 	});
 
+	const sourceRule = editingRule ?? duplicatingRule;
 	const isEditing = !!editingRule;
 	const isLoading = isCreating || isUpdating;
 	const canCreate = useRbac(RbacResource.RoutingRules, RbacOperation.Create);
@@ -219,28 +221,37 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 
 	useEffect(() => {
 		if (open) {
-			if (editingRule) {
-				const formTargets = toProxyTargetFormData(editingRule);
-				const ttftSummary = summarizeTargetsTTFT(editingRule.targets);
+			if (sourceRule) {
+				const isDuplicate = !editingRule && !!duplicatingRule;
+				const formTargets = toProxyTargetFormData(sourceRule);
+				const ttftSummary = summarizeTargetsTTFT(sourceRule.targets);
 				const initialTTFT = ttftSummary.ms ? String(ttftSummary.ms) : "";
 				loadedTTFTInput.current = initialTTFT;
 				setTtftEdited(false);
+				let priority = sourceRule.priority ?? 0;
+				if (isDuplicate) {
+					const taken = new Set(allRules.map((r) => r.priority));
+					priority = priority + 1;
+					while (taken.has(priority)) {
+						priority += 1;
+					}
+				}
 				reset({
-					name: editingRule.name || "",
-					description: editingRule.description || "",
-					enabled: editingRule.enabled ?? true,
-					strategy: editingRule.strategy || "weighted",
-					priority: editingRule.priority ?? 0,
-					cel_expression: editingRule.cel_expression || "",
-					fallbacks: (editingRule.fallbacks ?? []).map(normalizeFallback),
+					name: isDuplicate && sourceRule.name ? `${sourceRule.name} (Copy)` : sourceRule.name || "",
+					description: sourceRule.description || "",
+					enabled: sourceRule.enabled ?? true,
+					strategy: sourceRule.strategy || "weighted",
+					priority,
+					cel_expression: sourceRule.cel_expression || "",
+					fallbacks: (sourceRule.fallbacks ?? []).map(normalizeFallback),
 					ttft_timeout_ms: initialTTFT,
-					scope: editingRule.scope || RoutingRuleScope.Global,
-					scope_id: editingRule.scope_id || "",
-					chain_rule: editingRule.chain_rule ?? false,
+					scope: sourceRule.scope || RoutingRuleScope.Global,
+					scope_id: sourceRule.scope_id || "",
+					chain_rule: sourceRule.chain_rule ?? false,
 				});
 				setTargets(formTargets);
-				setQuery(normalizeRoutingRuleGroupQuery(editingRule.query));
-				setConditionMode(initialConditionMode(editingRule));
+				setQuery(normalizeRoutingRuleGroupQuery(sourceRule.query));
+				setConditionMode(initialConditionMode(sourceRule));
 			} else {
 				loadedTTFTInput.current = "";
 				setTtftEdited(false);
@@ -252,7 +263,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 			setBuilderKey((prev) => prev + 1);
 			setCelError(null);
 		}
-	}, [open, editingRule, reset]);
+	}, [open, editingRule, duplicatingRule, sourceRule, reset]);
 
 	const handleQueryChange = useCallback(
 		(expression: string, newQuery: RuleGroupType) => {
@@ -606,7 +617,7 @@ export function ProxyRuleSheet({ open, onOpenChange, editingRule, onSuccess }: P
 								allowCustomModels={true}
 								allowCelMode={true}
 								initialMode={conditionMode}
-								initialCel={editingRule?.cel_expression ?? watch("cel_expression")}
+								initialCel={sourceRule?.cel_expression ?? watch("cel_expression")}
 								onModeChange={handleModeChange}
 								celError={celError}
 							/>

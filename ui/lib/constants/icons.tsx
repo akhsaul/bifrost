@@ -1384,6 +1384,7 @@ export const ProviderIcons = {
 			/>
 		);
 	},
+	"gemini-web": (props: IconProps) => ProviderIcons.gemini(props),
 } as const;
 
 // Routing Engine Icons

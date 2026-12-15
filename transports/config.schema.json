@@ -1148,6 +1148,9 @@
         },
         "kiro": {
           "$ref": "#/$defs/provider_with_kiro_config"
+        },
+        "gemini-web": {
+          "$ref": "#/$defs/provider"
         }
       },
       "additionalProperties": true
@@ -16731,7 +16734,8 @@
             "jina-ai",
             "qoder",
             "traycer",
-            "kiro"
+            "kiro",
+            "gemini-web"
           ],
           "description": "Base provider type to extend"
         },

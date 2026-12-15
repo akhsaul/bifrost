@@ -44,6 +44,7 @@ import (
 	"github.com/maximhq/bifrost/core/providers/elevenlabs"
 	"github.com/maximhq/bifrost/core/providers/fireworks"
 	"github.com/maximhq/bifrost/core/providers/gemini"
+	"github.com/maximhq/bifrost/core/providers/geminiweb"
 	"github.com/maximhq/bifrost/core/providers/githubcopilot"
 	"github.com/maximhq/bifrost/core/providers/groq"
 	"github.com/maximhq/bifrost/core/providers/huggingface"
@@ -4425,9 +4426,9 @@ func (bifrost *Bifrost) UpdateProvider(providerKey schemas.ModelProvider) error 
 	if providerConfig == nil {
 		return fmt.Errorf("config is nil for provider %s", providerKey)
 	}
-	resolvedConfig, err := schemas.ResolveProviderNetworkConfig(providerConfig)
+	resolvedConfig, err := bifrost.resolveEffectiveProviderConfig(providerKey, providerConfig)
 	if err != nil {
-		return fmt.Errorf("provider %s environment resolution failed: %w", providerKey, err)
+		return err
 	}
 	providerConfig = resolvedConfig
 	// Lock the provider while publishing the new runtime state. The slow cleanup
@@ -5377,6 +5378,8 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 		return traycer.NewTraycerProvider(config, bifrost.logger)
 	case schemas.Kiro:
 		return kiro.NewKiroProvider(config, bifrost.logger)
+	case schemas.GeminiWeb:
+		return geminiweb.NewGeminiWebProvider(config, bifrost.logger)
 	case schemas.Codex:
 		return codex.NewCodexProvider(config, bifrost.logger)
 	case schemas.Zed:
@@ -5434,13 +5437,41 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 	}
 }
 
+// resolveEffectiveProviderConfig resolves environment references and caps
+// worker concurrency to schemas.DefaultKeylessConcurrency when the provider
+// has no configured API keys. It returns a copy so the persisted concurrency
+// setting in the account/database is never mutated, allowing UpdateProvider to
+// restore the full configured concurrency once a key is added.
+func (bifrost *Bifrost) resolveEffectiveProviderConfig(providerKey schemas.ModelProvider, config *schemas.ProviderConfig) (*schemas.ProviderConfig, error) {
+	resolvedConfig, err := schemas.ResolveProviderNetworkConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("provider %s environment resolution failed: %w", providerKey, err)
+	}
+	configuredConcurrency := resolvedConfig.ConcurrencyAndBufferSize.Concurrency
+	if configuredConcurrency <= 0 {
+		configuredConcurrency = schemas.DefaultConcurrency
+	}
+	if configuredConcurrency <= schemas.DefaultKeylessConcurrency || bifrost.account == nil {
+		return resolvedConfig, nil
+	}
+	keys, err := bifrost.account.GetKeysForProvider(bifrost.ctx, providerKey)
+	if err == nil && len(keys) == 0 {
+		cfgCopy := *resolvedConfig
+		cfgCopy.ConcurrencyAndBufferSize.Concurrency = schemas.DefaultKeylessConcurrency
+		bifrost.logger.Debug("provider %s has no API keys configured, capping worker concurrency from %d to %d",
+			providerKey, configuredConcurrency, schemas.DefaultKeylessConcurrency)
+		return &cfgCopy, nil
+	}
+	return resolvedConfig, nil
+}
+
 // prepareProvider sets up a provider with its configuration, keys, and worker channels.
 // It initializes the request queue and starts worker goroutines for processing requests.
 // Note: This function assumes the caller has already acquired the appropriate mutex for the provider.
 func (bifrost *Bifrost) prepareProvider(providerKey schemas.ModelProvider, config *schemas.ProviderConfig) error {
-	resolvedConfig, err := schemas.ResolveProviderNetworkConfig(config)
+	resolvedConfig, err := bifrost.resolveEffectiveProviderConfig(providerKey, config)
 	if err != nil {
-		return fmt.Errorf("provider %s environment resolution failed: %w", providerKey, err)
+		return err
 	}
 	config = resolvedConfig
 

@@ -27,7 +27,7 @@ import { useDeleteRoutingRuleMutation, useUpdateRoutingRuleMutation } from "@/li
 import { RoutingRule, RoutingTarget } from "@/lib/types/routingRules";
 import { getScopeLabel } from "@/lib/utils/labels";
 import { getPriorityBadgeClass, truncateCELExpression } from "@/lib/utils/routingRules";
-import { ChevronLeft, ChevronRight, Edit, MoreHorizontal, Search, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Edit, MoreHorizontal, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -35,15 +35,19 @@ import { getLocale } from "@/lib/i18n";
 
 function RoutingRuleActionsMenu({
 	rule,
+	canCreate,
 	canUpdate,
 	canDelete,
 	onEdit,
+	onDuplicate,
 	onDelete,
 }: {
 	rule: RoutingRule;
+	canCreate: boolean;
 	canUpdate: boolean;
 	canDelete: boolean;
 	onEdit: (rule: RoutingRule) => void;
+	onDuplicate: (rule: RoutingRule) => void;
 	onDelete: (ruleId: string) => void;
 }) {
 	const { t: tc } = useTranslation("common");
@@ -78,6 +82,19 @@ function RoutingRuleActionsMenu({
 					{tc("edit")}
 				</DropdownMenuItem>
 				<DropdownMenuItem
+					className="cursor-pointer"
+					disabled={!canCreate}
+					data-testid={`routing-rule-duplicate-${rule.id}-btn`}
+					onSelect={(e) => {
+						e.preventDefault();
+						onDuplicate(rule);
+						setIsOpen(false);
+					}}
+				>
+					<Copy className="h-4 w-4" />
+					{tc("duplicate", { defaultValue: "Duplicate" })}
+				</DropdownMenuItem>
+				<DropdownMenuItem
 					variant="destructive"
 					className="cursor-pointer"
 					disabled={!canDelete}
@@ -101,7 +118,10 @@ interface RoutingRulesTableProps {
 	totalCount: number;
 	isLoading: boolean;
 	onEdit: (rule: RoutingRule) => void;
+	onDuplicate: (rule: RoutingRule) => void;
 	onRowClick: (rule: RoutingRule) => void;
+	/** When false, duplicate action is disabled (e.g. for read-only users). */
+	canCreate?: boolean;
 	/** When false, delete button is hidden and deletion is disabled (e.g. for read-only users). */
 	canDelete?: boolean;
 	/** When false, enabled toggle is disabled (e.g. for read-only users). */
@@ -120,7 +140,9 @@ export function RoutingRulesTable({
 	totalCount,
 	isLoading,
 	onEdit,
+	onDuplicate,
 	onRowClick,
+	canCreate = false,
 	canDelete = false,
 	canUpdate = false,
 	search,
@@ -281,9 +303,11 @@ export function RoutingRulesTable({
 										<div className="flex items-center justify-center">
 											<RoutingRuleActionsMenu
 												rule={rule}
+												canCreate={canCreate}
 												canUpdate={canUpdate}
 												canDelete={canDelete}
 												onEdit={onEdit}
+												onDuplicate={onDuplicate}
 												onDelete={setDeleteRuleId}
 											/>
 										</div>

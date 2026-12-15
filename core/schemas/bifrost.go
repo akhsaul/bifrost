@@ -119,6 +119,7 @@ const (
 	Qoder           ModelProvider = "qoder"
 	Traycer         ModelProvider = "traycer"
 	Kiro            ModelProvider = "kiro"
+	GeminiWeb       ModelProvider = "gemini-web"
 )
 
 // SupportedBaseProviders is the list of base providers allowed for custom providers.
@@ -200,6 +201,7 @@ var StandardProviders = []ModelProvider{
 	Qoder,
 	Traycer,
 	Kiro,
+	GeminiWeb,
 }
 
 // RequestType represents the type of request being made to a provider.
