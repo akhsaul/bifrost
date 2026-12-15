@@ -1,9 +1,11 @@
 import { SecretVar } from "@/lib/types/schemas";
 import { cn } from "@/lib/utils";
+import { Info } from "lucide-react";
 import * as React from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "./badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 type BaseSecretVarInputProps = {
 	value?: SecretVar;
@@ -72,6 +74,7 @@ export const SecretVarInput = React.forwardRef<HTMLInputElement | HTMLTextAreaEl
 		const { t } = useTranslation("common");
 		const hasChanged = useRef(false);
 		const isUserChange = useRef(false);
+		const [vaultTooltipOpen, setVaultTooltipOpen] = useState(false);
 
 		// Reset hasChanged when value prop changes externally (save/switch items)
 		useEffect(() => {
@@ -174,10 +177,27 @@ export const SecretVarInput = React.forwardRef<HTMLInputElement | HTMLTextAreaEl
 							{envReferenceLabel(value?.ref ?? "")}
 						</Badge>
 					)}
-					{showVaultBadge && (
-						<Badge variant="warning" className={cn("mr-2 whitespace-nowrap", isTextarea && "mb-2")}>
-							{value?.ref}
-						</Badge>
+					{showVaultBadge && value?.ref && (
+						<Tooltip open={vaultTooltipOpen} onOpenChange={setVaultTooltipOpen}>
+							<TooltipTrigger asChild>
+								<button
+									type="button"
+									aria-label={value.ref}
+									onClick={(e) => {
+										e.preventDefault();
+										e.stopPropagation();
+										setVaultTooltipOpen((prev) => !prev);
+									}}
+									className={cn(
+										"text-muted-foreground hover:text-foreground mr-2 inline-flex shrink-0 items-center justify-center rounded-sm p-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+										isTextarea && "mb-2",
+									)}
+								>
+									<Info className="h-4 w-4 text-amber-500" aria-hidden="true" />
+								</button>
+							</TooltipTrigger>
+							<TooltipContent className="max-w-xs break-all font-mono">{value.ref}</TooltipContent>
+						</Tooltip>
 					)}
 				</div>
 				{showEnvHint && <p className="mt-1.5 text-xs text-orange-400">{t("secretVar.resolvedAfterSave")}</p>}

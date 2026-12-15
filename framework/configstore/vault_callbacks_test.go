@@ -165,10 +165,7 @@ func TestVaultCallbacks_AntigravityOAuthStoresOnlyRefreshTokenAndProjectID(t *te
 
 	base := fmt.Sprintf("bifrost/config_keys/%s", keyID)
 	require.Equal(t, "1//0refresh-token", stored[base+"/antigravity_refresh_token"], "refresh token must be vaulted")
-	// NB: toSnakeCase naively lowercases acronym runs, so "ProjectID"/"ClientID"
-	// become "..._project_i_d"/"..._client_i_d". Cline never persisting a
-	// project ID has kept this invisible until now.
-	require.Equal(t, "my-gcp-project", stored[base+"/antigravity_project_i_d"], "project id must be vaulted")
+	require.Equal(t, "my-gcp-project", stored[base+"/antigravity_project_id"], "project id must be vaulted")
 	require.NotContains(t, stored, base+"/antigravity_access_token", "access token must not be vaulted")
 	require.NotContains(t, stored, base+"/value", "generic value must not be vaulted for oauth keys")
 
