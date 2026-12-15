@@ -183,7 +183,7 @@ func buildKeyQuotaSummary(
 				DisplayName:       displayName,
 				Window:            "monthly",
 				ResetTime:         resetTime,
-				Description:       fmt.Sprintf("%.2f / %.2f %s used", used, limit, unitLabel),
+				UsageLabel:        fmt.Sprintf("%.2f / %.2f %s used", used, limit, unitLabel),
 				RemainingFraction: remainingFraction(used, limit),
 			})
 		}
@@ -198,7 +198,7 @@ func buildKeyQuotaSummary(
 					DisplayName:       "Free Trial",
 					Window:            "trial",
 					ResetTime:         tReset,
-					Description:       fmt.Sprintf("%.2f / %.2f %s used", tUsed, tLimit, unitLabel),
+					UsageLabel:        fmt.Sprintf("%.2f / %.2f %s used", tUsed, tLimit, unitLabel),
 					RemainingFraction: remainingFraction(tUsed, tLimit),
 				})
 			}
@@ -225,7 +225,7 @@ func buildKeyQuotaSummary(
 				DisplayName:       bonusName,
 				Window:            "bonus",
 				ResetTime:         bReset,
-				Description:       fmt.Sprintf("%.2f / %.2f %s used", bonus.CurrentUsage, bonus.UsageLimit, unitLabel),
+				UsageLabel:        fmt.Sprintf("%.2f / %.2f %s used", bonus.CurrentUsage, bonus.UsageLimit, unitLabel),
 				RemainingFraction: remainingFraction(bonus.CurrentUsage, bonus.UsageLimit),
 			})
 		}

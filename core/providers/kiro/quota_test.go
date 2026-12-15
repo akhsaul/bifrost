@@ -85,7 +85,8 @@ func TestBuildKeyQuotaSummary_CreditsAndActiveBonus(t *testing.T) {
 	assert.Equal(t, "Credit", credit.DisplayName)
 	assert.Equal(t, "monthly", credit.Window)
 	assert.InDelta(t, 0.75, credit.RemainingFraction, 1e-9)
-	assert.Equal(t, "12.50 / 50.00 Credits used", credit.Description)
+	assert.Equal(t, "12.50 / 50.00 Credits used", credit.UsageLabel)
+	assert.Empty(t, credit.Description)
 	assert.Equal(t, time.Unix(int64(resetEpoch), 0).UTC(), credit.ResetTime)
 
 	bonus := summary.Groups[0].Buckets[1]
@@ -93,7 +94,8 @@ func TestBuildKeyQuotaSummary_CreditsAndActiveBonus(t *testing.T) {
 	assert.Equal(t, "kiroween-20-26", bonus.DisplayName)
 	assert.Equal(t, "bonus", bonus.Window)
 	assert.InDelta(t, 0.975, bonus.RemainingFraction, 1e-9)
-	assert.Equal(t, "100.00 / 4000.00 Credits used", bonus.Description)
+	assert.Equal(t, "100.00 / 4000.00 Credits used", bonus.UsageLabel)
+	assert.Empty(t, bonus.Description)
 	assert.Equal(t, time.Unix(int64(bonusExpiry), 0).UTC(), bonus.ResetTime)
 }
 

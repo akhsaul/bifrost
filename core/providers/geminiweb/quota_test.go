@@ -56,6 +56,9 @@ func TestBuildKeyQuotaSummary_SharedPoolsAndExhaustion(t *testing.T) {
 	if summary.Groups[0].Buckets[0].Window != "5h" || summary.Groups[0].Buckets[1].Window != "weekly" {
 		t.Fatalf("unexpected bucket windows: %+v", summary.Groups[0].Buckets)
 	}
+	if summary.Groups[0].Buckets[0].UsageLabel != "0/2400 remaining" || summary.Groups[0].Buckets[0].Description != "" {
+		t.Fatalf("unexpected bucket usage_label/description: %+v", summary.Groups[0].Buckets[0])
+	}
 
 	for _, id := range []string{"gemini-4-hydrogen", "gemini-4-neon"} {
 		info, ok := summary.Models[id]

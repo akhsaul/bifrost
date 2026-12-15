@@ -49,6 +49,7 @@ export interface QuotaBucket {
 	window: string;
 	reset_time: string;
 	description?: string;
+	usage_label?: string;
 	remaining_fraction: number;
 }
 

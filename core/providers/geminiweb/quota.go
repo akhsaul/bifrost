@@ -107,14 +107,14 @@ func toSchemasQuotaBuckets(raw []gemini.QuotaBucket, now time.Time) []schemas.Qu
 			displayName = b.ID
 		}
 
-		var desc string
+		var usageLabel string
 		switch {
 		case b.Unlimited:
-			desc = "unlimited"
+			usageLabel = "unlimited"
 		case b.Total > 0:
-			desc = fmt.Sprintf("%d/%d remaining", b.Remaining, b.Total)
+			usageLabel = fmt.Sprintf("%d/%d remaining", b.Remaining, b.Total)
 		case b.UsagePercentage != nil:
-			desc = fmt.Sprintf("%.0f%% used", clampRange(*b.UsagePercentage, 0, 100))
+			usageLabel = fmt.Sprintf("%.0f%% used", clampRange(*b.UsagePercentage, 0, 100))
 		}
 
 		out = append(out, schemas.QuotaBucket{
@@ -122,7 +122,7 @@ func toSchemasQuotaBuckets(raw []gemini.QuotaBucket, now time.Time) []schemas.Qu
 			DisplayName:       displayName,
 			Window:            bucketWindow(b),
 			ResetTime:         resetTime,
-			Description:       desc,
+			UsageLabel:        usageLabel,
 			RemainingFraction: rem,
 		})
 	}

@@ -154,24 +154,26 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 										{group.display_name && (
 											<span className="text-foreground text-xs font-semibold tracking-wide uppercase">{group.display_name}</span>
 										)}
-										{group.description && <span className="text-muted-foreground text-[11px]">{group.description}</span>}
+										{group.description && <span className="text-muted-foreground text-[11px] break-words">{group.description}</span>}
 									</div>
 								)}
 								{group.buckets.map((bucket) => {
 									const fraction = bucket.remaining_fraction ?? 1.0;
 									const isFiveHour = bucket.window === "5h" || bucket.bucket_id?.includes("5h");
 									const resetFormatted = formatResetTime(bucket.reset_time);
+									const usageLabel = bucket.usage_label?.trim() ?? "";
+									const bucketDescription = bucket.description?.trim() ?? "";
 									return (
 										<div key={bucket.bucket_id || `${group.display_name}-${bucket.window}`} className="flex flex-col gap-1">
-											<div className="flex items-center justify-between gap-2">
-												<div className="flex flex-wrap items-center gap-1.5">
+											<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+												<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
 													<span className="text-sm font-medium">
 														{bucket.display_name || (isFiveHour ? "5-Hour Sliding Window" : "Weekly Limit")}
 													</span>
 													{resetFormatted && <span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>}
 												</div>
-												<div className="flex shrink-0 items-center gap-2 font-mono text-xs">
-													{bucket.description && <span className="text-muted-foreground">{bucket.description}</span>}
+												<div className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 font-mono text-xs">
+													{usageLabel && <span className="text-muted-foreground">{usageLabel}</span>}
 													<span
 														className={
 															isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
@@ -181,6 +183,9 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 													</span>
 												</div>
 											</div>
+											{bucketDescription && (
+												<p className="text-muted-foreground text-[11px] leading-snug break-words">{bucketDescription}</p>
+											)}
 											<Progress value={fraction * 100} className="h-2" />
 										</div>
 									);
@@ -450,8 +455,8 @@ export default function CircuitBreakerView() {
 						</div>
 					) : (
 						<div className="rounded-sm border">
-							<Table>
-								<TableHeader>
+							<Table containerClassName="max-h-96 overflow-y-auto">
+								<TableHeader className="bg-muted sticky top-0 z-10">
 									<TableRow>
 										<TableHead>Provider / Key</TableHead>
 										<TableHead>Model</TableHead>

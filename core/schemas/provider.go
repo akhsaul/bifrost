@@ -974,7 +974,8 @@ type QuotaBucket struct {
 	Window            string    `json:"window"` // "5h", "weekly", "daily", etc.
 	ResetTime         time.Time `json:"reset_time"`
 	Description       string    `json:"description,omitempty"`
-	RemainingFraction float64   `json:"remaining_fraction"` // 0.0 to 1.0 (0.0 = exhausted)
+	UsageLabel        string    `json:"usage_label,omitempty"` // Short metric label (e.g. "409.29 / 4000.00 Credits used", "45/100 remaining")
+	RemainingFraction float64   `json:"remaining_fraction"`    // 0.0 to 1.0 (0.0 = exhausted)
 }
 
 // QuotaGroup represents a group of models sharing quota buckets.
