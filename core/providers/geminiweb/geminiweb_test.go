@@ -222,6 +222,49 @@ func TestResponsesStreamFallbackToolCalls(t *testing.T) {
 	}
 }
 
+func TestChatCompletionStreamAttachesRawRequestOnError(t *testing.T) {
+	p, err := NewGeminiWebProvider(&schemas.ProviderConfig{
+		SendBackRawRequest:  true,
+		SendBackRawResponse: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewGeminiWebProvider failed: %v", err)
+	}
+	defer p.manager.Close()
+
+	ctx := schemas.NewBifrostContext(t.Context(), schemas.NoDeadline)
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.GeminiWeb,
+		Model:    "gemini-4-neon",
+	}
+	// Empty key triggers an early error in getClient; RawRequest must still be attached.
+	_, bErr := p.ChatCompletionStream(ctx, nil, nil, schemas.Key{}, req)
+	if bErr == nil {
+		t.Fatal("expected error for empty key")
+	}
+	rawReq, ok := bErr.ExtraFields.RawRequest.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map[string]any RawRequest on error, got %T (%v)", bErr.ExtraFields.RawRequest, bErr.ExtraFields.RawRequest)
+	}
+	if rawReq["model"] != "gemini-4-neon" {
+		t.Fatalf("expected RawRequest.model=gemini-4-neon, got %v", rawReq["model"])
+	}
+
+	// When raw capture is disabled, RawRequest must remain nil.
+	pDisabled, err := NewGeminiWebProvider(&schemas.ProviderConfig{}, nil)
+	if err != nil {
+		t.Fatalf("NewGeminiWebProvider failed: %v", err)
+	}
+	defer pDisabled.manager.Close()
+	_, bErr2 := pDisabled.ChatCompletionStream(ctx, nil, nil, schemas.Key{}, req)
+	if bErr2 == nil {
+		t.Fatal("expected error for empty key")
+	}
+	if bErr2.ExtraFields.RawRequest != nil {
+		t.Fatalf("expected nil RawRequest when capture disabled, got %v", bErr2.ExtraFields.RawRequest)
+	}
+}
+
 func BenchmarkToRawMessages(b *testing.B) {
 	txt := "Hello Gemini Web"
 	msgs := []schemas.ChatMessage{

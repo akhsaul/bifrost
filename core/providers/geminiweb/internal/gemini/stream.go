@@ -48,7 +48,16 @@ type StreamOptions struct {
 	// status after HTTP 200 headers. New activity can extend the wait; repeated
 	// activity, empty candidates, and keepalive envelopes cannot.
 	NoFrameTimeout time.Duration
+	// StallTimeout overrides the transport first-byte and per-chunk stall timers
+	// when > 0 (e.g. from provider network_config.stream_idle_timeout_in_seconds).
+	StallTimeout time.Duration
+	// CaptureRawBody buffers the raw upstream HTTP stream body (up to
+	// maxCapturedRawBodyBytes) into StreamResponse.Body for raw logging.
+	// When false, zero extra bytes are retained.
+	CaptureRawBody bool
 }
+
+const maxCapturedRawBodyBytes = 2 << 20 // 2 MiB bound for raw response capture
 
 // defaultNoFrameTimeout bounds a StreamGenerate that never yields a candidate
 // frame. It is deliberately shorter than the transport stall timeout: a stream
@@ -442,6 +451,7 @@ func (ac *AccountClient) streamGenerateLocked(
 	}
 	var (
 		lineBuf          strings.Builder
+		rawBodyBuf       strings.Builder
 		inOuterArray     bool
 		frameScan        arrayScan
 		cid, rid         string
@@ -564,12 +574,14 @@ func (ac *AccountClient) streamGenerateLocked(
 
 	postStartedAt := time.Now()
 	res, err := sc.Do(noFrameCtx, transport.RequestOptions{
-		Method:      "POST",
-		URL:         Origin + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?" + q.Encode(),
-		Kind:        transport.ReqKindCORS,
-		Headers:     headers,
-		Body:        []byte(form.Encode()),
-		FreshSocket: opts.FreshSocket,
+		Method:           "POST",
+		URL:              Origin + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?" + q.Encode(),
+		Kind:             transport.ReqKindCORS,
+		Headers:          headers,
+		Body:             []byte(form.Encode()),
+		FreshSocket:      opts.FreshSocket,
+		FirstByteTimeout: opts.StallTimeout,
+		StallTimeout:     opts.StallTimeout,
 		OnHeaders: func(status int) {
 			// Headers are in: the body phase starts now, so the no-frame deadline
 			// covers the body only and cannot race the transport first-byte timer.
@@ -580,6 +592,14 @@ func (ac *AccountClient) streamGenerateLocked(
 			}
 		},
 		OnChunk: func(chunk string) error {
+			if opts.CaptureRawBody && rawBodyBuf.Len() < maxCapturedRawBodyBytes {
+				remain := maxCapturedRawBodyBytes - rawBodyBuf.Len()
+				if len(chunk) > remain {
+					rawBodyBuf.WriteString(chunk[:remain])
+				} else {
+					rawBodyBuf.WriteString(chunk)
+				}
+			}
 			lineBuf.WriteString(chunk)
 			buf := lineBuf.String()
 			envelopes, rem, nextInOuter := scanStreamEnvelopes(buf, inOuterArray, false, &frameScan)
@@ -606,6 +626,16 @@ func (ac *AccountClient) streamGenerateLocked(
 			return nil
 		},
 	})
+	partialResp := func(status int) *StreamResponse {
+		if !opts.CaptureRawBody || rawBodyBuf.Len() == 0 {
+			return nil
+		}
+		return &StreamResponse{
+			Status: status,
+			Body:   rawBodyBuf.String(),
+		}
+	}
+
 	if err != nil {
 		// The watchdog cancels the request context, so the transport reports the
 		// failure as an ordinary cancellation. The expiry flag is what turns it
@@ -615,9 +645,9 @@ func (ac *AccountClient) streamGenerateLocked(
 		errors.As(err, &ue)
 		if frameWatch.Expired() && ctx.Err() == nil && ue != nil && ue.Code == "client_cancelled" {
 			if !sawCandidate {
-				return nil, noFrameStallError(firstFrameTimeout, ue.Headers)
+				return partialResp(0), noFrameStallError(firstFrameTimeout, ue.Headers)
 			}
-			return nil, transport.NewUpstreamError(
+			return partialResp(0), transport.NewUpstreamError(
 				"upstream stream interrupted after receiving frames",
 				502,
 				"incomplete_upstream_response",
@@ -626,18 +656,23 @@ func (ac *AccountClient) streamGenerateLocked(
 			)
 		}
 		if ue != nil {
-			return nil, ue
+			return partialResp(ue.StatusCode), ue
 		}
-		return nil, err
+		return partialResp(0), err
 	}
 	ac.absorbAndPersistCookiesWithGen(res.SetCookies, startGen, true)
 
+	capturedBody := res.Body
+	if capturedBody == "" && opts.CaptureRawBody {
+		capturedBody = rawBodyBuf.String()
+	}
+
 	if res.Status != 200 {
-		if res.Status == 403 && (strings.Contains(res.Body, "TOS_VIOLATION") || strings.Contains(res.Body, "PERMISSION_DENIED")) {
-			return nil, classifyUpstreamAuthOrBan(res.Status, res.Headers, res.Body, "account_banned")
+		if res.Status == 403 && (strings.Contains(capturedBody, "TOS_VIOLATION") || strings.Contains(capturedBody, "PERMISSION_DENIED")) {
+			return partialResp(res.Status), classifyUpstreamAuthOrBan(res.Status, res.Headers, capturedBody, "account_banned")
 		}
 		if res.Status == 302 || res.Status == 301 || res.Status == 303 || res.Status == 307 || res.Status == 308 {
-			return nil, classifyUpstreamAuthOrBan(res.Status, res.Headers, res.Body, "upstream_http_error")
+			return partialResp(res.Status), classifyUpstreamAuthOrBan(res.Status, res.Headers, capturedBody, "upstream_http_error")
 		}
 	}
 
@@ -651,7 +686,7 @@ func (ac *AccountClient) streamGenerateLocked(
 						if errors.As(err, &ue) && ue.Headers == nil {
 							ue.Headers = res.Headers
 						}
-						return nil, err
+						return partialResp(res.Status), err
 					}
 				}
 			}
@@ -659,7 +694,7 @@ func (ac *AccountClient) streamGenerateLocked(
 		// Preserve a valid frame delivered at the deadline, including one in
 		// the final chunk. A caller cancellation must not become a stall.
 		if !sawCandidate && frameWatch.Expired() && ctx.Err() == nil {
-			return nil, noFrameStallError(firstFrameTimeout, res.Headers)
+			return partialResp(res.Status), noFrameStallError(firstFrameTimeout, res.Headers)
 		}
 		frameWatch.Disarm()
 		if frameCount == 0 && asyncVideoCID != "" {
@@ -715,7 +750,7 @@ func (ac *AccountClient) streamGenerateLocked(
 		Empty:            frameCount == 0,
 		CID:              cid,
 		RID:              rid,
-		Body:             res.Body,
+		Body:             capturedBody,
 		GroundingSources: grounding,
 		BootstrapMs:      bootstrapMs,
 		UpstreamTTFBMs:   res.TTFBMs,

@@ -2747,16 +2747,24 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 		entry.ErrorDetailsParsed = sanitizeErrorForLogging(bifrostErr, contentLoggingEnabled, shouldStoreRaw)
 		if shouldStoreRaw && contentLoggingEnabled {
 			if bifrostErr.ExtraFields.RawRequest != nil {
-				rawReqBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawRequest)
-				if err == nil {
-					entry.RawRequest = string(rawReqBytes)
+				switch raw := bifrostErr.ExtraFields.RawRequest.(type) {
+				case string:
+					entry.RawRequest = strings.TrimSpace(raw)
+				default:
+					if rawReqBytes, err := sonic.Marshal(raw); err == nil {
+						entry.RawRequest = string(rawReqBytes)
+					}
 				}
 			}
 
 			if entry.RawResponse == "" && bifrostErr.ExtraFields.RawResponse != nil {
-				rawRespBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawResponse)
-				if err == nil {
-					entry.RawResponse = string(rawRespBytes)
+				switch raw := bifrostErr.ExtraFields.RawResponse.(type) {
+				case string:
+					entry.RawResponse = strings.TrimSpace(raw)
+				default:
+					if rawRespBytes, err := sonic.Marshal(raw); err == nil {
+						entry.RawResponse = string(rawRespBytes)
+					}
 				}
 			}
 		}
@@ -2808,8 +2816,13 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 							}
 						}
 					} else if bifrostErr.ExtraFields.RawRequest != nil {
-						if rawReqBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawRequest); err == nil {
-							entry.RawRequest = string(rawReqBytes)
+						switch raw := bifrostErr.ExtraFields.RawRequest.(type) {
+						case string:
+							entry.RawRequest = strings.TrimSpace(raw)
+						default:
+							if rawReqBytes, err := sonic.Marshal(raw); err == nil {
+								entry.RawRequest = string(rawReqBytes)
+							}
 						}
 					}
 				}
@@ -2818,8 +2831,13 @@ func (p *LoggerPlugin) PostLLMHook(ctx *schemas.BifrostContext, result *schemas.
 						entry.RawResponse = *streamResponse.Data.RawResponse
 						entry.RawResponseFormat = streamResponse.Data.RawResponseFormat
 					} else if bifrostErr.ExtraFields.RawResponse != nil {
-						if rawRespBytes, err := sonic.Marshal(bifrostErr.ExtraFields.RawResponse); err == nil {
-							entry.RawResponse = string(rawRespBytes)
+						switch raw := bifrostErr.ExtraFields.RawResponse.(type) {
+						case string:
+							entry.RawResponse = strings.TrimSpace(raw)
+						default:
+							if rawRespBytes, err := sonic.Marshal(raw); err == nil {
+								entry.RawResponse = string(rawRespBytes)
+							}
 						}
 					}
 				}

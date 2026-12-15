@@ -124,13 +124,44 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		}
 	}
 
+	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
+	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
+
+	isResponsesFallback := false
+	if fallback, ok := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool); ok && fallback {
+		isResponsesFallback = true
+	}
+	errReqType := schemas.ChatCompletionStreamRequest
+	if isResponsesFallback {
+		errReqType = schemas.ResponsesStreamRequest
+	}
+
+	var rawReqSnapshot map[string]any
+	if captureReq {
+		rawReqSnapshot = map[string]any{
+			"model": request.Model,
+		}
+	}
+	attachRawToErr := func(bErr *schemas.BifrostError, rawResp string) *schemas.BifrostError {
+		if bErr == nil {
+			return nil
+		}
+		if captureReq && rawReqSnapshot != nil && bErr.ExtraFields.RawRequest == nil {
+			bErr.ExtraFields.RawRequest = rawReqSnapshot
+		}
+		if captureResp && rawResp != "" && bErr.ExtraFields.RawResponse == nil {
+			bErr.ExtraFields.RawResponse = rawResp
+		}
+		return bErr
+	}
+
 	client, err := provider.manager.getClient(key)
 	if err != nil {
-		return nil, toBifrostError(err, schemas.ChatCompletionStreamRequest, request.Model)
+		return nil, attachRawToErr(toBifrostError(err, errReqType, request.Model), "")
 	}
 	modelInfo, err := provider.manager.resolveModel(ctx, client, request.Model)
 	if err != nil {
-		return nil, toBifrostError(err, schemas.ChatCompletionStreamRequest, request.Model)
+		return nil, attachRawToErr(toBifrostError(err, errReqType, request.Model), "")
 	}
 
 	rawMsgs := toRawMessages(request.Input)
@@ -143,7 +174,7 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		AllowOverflow:   true,
 	})
 	if err != nil {
-		return nil, toBifrostError(err, schemas.ChatCompletionStreamRequest, request.Model)
+		return nil, attachRawToErr(toBifrostError(err, errReqType, request.Model), "")
 	}
 	imageParts := prompt.ExtractImageParts(rawMsgs)
 	attachments := make([]prompt.AttachmentPart, 0, len(overflowParts)+len(imageParts))
@@ -159,16 +190,47 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		}
 	}
 
+	temporaryChat := key.GeminiWebKeyConfig != nil && key.GeminiWebKeyConfig.Temporary
+	if captureReq {
+		rawReqSnapshot = map[string]any{
+			"model":          request.Model,
+			"resolved_model": modelInfo.ModelName,
+			"model_id":       modelInfo.ModelID,
+			"thinking_level": thinkLvl,
+			"effort":         effectiveEffort,
+			"temporary":      temporaryChat,
+			"has_tools":      hasTools,
+			"prompt":         fullPrompt,
+		}
+	}
+
 	uploadedFiles := make([]gemini.UploadedFile, 0, len(attachments))
 	for _, part := range attachments {
 		uf, upErr := client.UploadFile(ctx, part.Data, part.Filename, part.ContentType)
 		if upErr != nil {
-			return nil, toBifrostError(fmt.Errorf("failed to upload attachment %s: %w", part.Filename, upErr), schemas.ChatCompletionStreamRequest, request.Model)
+			return nil, attachRawToErr(toBifrostError(fmt.Errorf("failed to upload attachment %s: %w", part.Filename, upErr), errReqType, request.Model), "")
 		}
 		uploadedFiles = append(uploadedFiles, uf)
 	}
 
-	temporaryChat := key.GeminiWebKeyConfig != nil && key.GeminiWebKeyConfig.Temporary
+	if captureReq {
+		attachNames := make([]string, 0, len(uploadedFiles))
+		for _, uf := range uploadedFiles {
+			attachNames = append(attachNames, uf.Filename)
+		}
+		rawReqSnapshot["attachments"] = attachNames
+	}
+
+	noFrameTimeout := noFrameTimeoutForPayload(*modelInfo, effectiveEffort, len(fullPrompt), len(uploadedFiles))
+	var stallTimeout time.Duration
+	if provider.networkConfig.StreamIdleTimeoutInSeconds > 0 {
+		configuredIdle := time.Duration(provider.networkConfig.StreamIdleTimeoutInSeconds) * time.Second
+		stallTimeout = configuredIdle
+		if configuredIdle > noFrameTimeout {
+			noFrameTimeout = configuredIdle
+		}
+	}
+
 	opts := gemini.StreamOptions{
 		Model:           modelInfo,
 		ThinkingLevel:   thinkLvl,
@@ -178,40 +240,14 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		Files:           uploadedFiles,
 		ProtocolMode:    "web",
 		PersonalContext: "off",
-		NoFrameTimeout:  noFrameTimeoutForPayload(*modelInfo, effectiveEffort, len(fullPrompt), len(uploadedFiles)),
+		NoFrameTimeout:  noFrameTimeout,
+		StallTimeout:    stallTimeout,
+		CaptureRawBody:  captureResp,
 	}
 
-	captureReq := providerUtils.ShouldSendBackRawRequest(ctx, provider.sendBackRawRequest)
-	captureResp := providerUtils.ShouldSendBackRawResponse(ctx, provider.sendBackRawResponse)
-
-	var rawReqSnapshot map[string]any
-	if captureReq {
-		attachNames := make([]string, 0, len(uploadedFiles))
-		for _, uf := range uploadedFiles {
-			attachNames = append(attachNames, uf.Filename)
-		}
-		rawReqSnapshot = map[string]any{
-			"model":          request.Model,
-			"resolved_model": modelInfo.ModelName,
-			"model_id":       modelInfo.ModelID,
-			"thinking_level": thinkLvl,
-			"effort":         effectiveEffort,
-			"temporary":      temporaryChat,
-			"has_tools":      hasTools,
-			"attachments":    attachNames,
-			"prompt":         fullPrompt,
-		}
-	}
-
-	isResponsesFallback := false
 	var responsesStreamState *schemas.ChatToResponsesStreamState
-	if fallback, ok := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool); ok && fallback {
-		isResponsesFallback = true
-		responsesStreamState = schemas.AcquireChatToResponsesStreamState()
-	}
-	errReqType := schemas.ChatCompletionStreamRequest
 	if isResponsesFallback {
-		errReqType = schemas.ResponsesStreamRequest
+		responsesStreamState = schemas.AcquireChatToResponsesStreamState()
 	}
 
 	responseChan := make(chan *schemas.BifrostStreamChunk, schemas.DefaultStreamBufferSize)
@@ -381,8 +417,11 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			}
 			return nil
 		})
+		if captureResp && upstream != nil && upstream.Body != "" {
+			rawRespBody = upstream.Body
+		}
 		if streamErr != nil {
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(streamErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, attachRawToErr(toBifrostError(streamErr, errReqType, request.Model), rawRespBody), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
 		if upstream == nil || upstream.Status != http.StatusOK {
@@ -390,17 +429,14 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			if upstream != nil && upstream.Status > 0 {
 				status = upstream.Status
 			}
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(fmt.Errorf("upstream HTTP %d", status), errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, attachRawToErr(toBifrostError(fmt.Errorf("upstream HTTP %d", status), errReqType, request.Model), rawRespBody), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
-		if upstream != nil && len(upstream.GroundingSources) > 0 {
+		if len(upstream.GroundingSources) > 0 {
 			sources = gemini.MergeGroundingSources(sources, upstream.GroundingSources)
 		}
-		if captureResp && upstream != nil {
-			rawRespBody = upstream.Body
-		}
 		if compErr := validateStreamCompletion(selected, done, finalText); compErr != nil {
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(compErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, attachRawToErr(toBifrostError(compErr, errReqType, request.Model), rawRespBody), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
 
@@ -408,7 +444,7 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		if hasTools {
 			interpreted, interpErr := toolbridge.InterpretReply(finalText, toolsRaw, toolChoiceRaw)
 			if interpErr != nil {
-				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(interpErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, attachRawToErr(toBifrostError(interpErr, errReqType, request.Model), rawRespBody), responseChan, provider.logger, postHookSpanFinalizer)
 				return
 			}
 			if interpreted != nil && len(interpreted.Calls) > 0 {
@@ -419,13 +455,15 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 				}
 				emitDelta("", "", toBifrostToolCalls(interpreted.Calls))
 			} else {
-				var replyText string
+				// InterpretReply returns (nil, nil) for a normal text reply with no tool calls;
+				// fall back to finalText so plain assistant answers are not dropped.
+				replyText := finalText
 				if interpreted != nil {
 					replyText = interpreted.Text
 				}
 				finalWithSources := appendGroundingSources(replyText, sources)
 				if strings.TrimSpace(finalWithSources) == "" {
-					providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(fmt.Errorf("upstream returned empty output with no tool calls"), errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+					providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, attachRawToErr(toBifrostError(fmt.Errorf("upstream returned empty output with no tool calls"), errReqType, request.Model), rawRespBody), responseChan, provider.logger, postHookSpanFinalizer)
 					return
 				}
 				emitDelta(finalWithSources, "", nil)
