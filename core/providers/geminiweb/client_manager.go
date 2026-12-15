@@ -138,20 +138,34 @@ func formatProxyURL(cfg *schemas.ProxyConfig) string {
 }
 
 // parseKeyCookies accepts raw Cookie headers, Cookie-Editor JSON arrays,
-// or gsb account JSON payloads stored in Key.Value.
+// or gsb account JSON payloads stored in Key.Value or GeminiWebKeyConfig.Cookies.
 func parseKeyCookies(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", fmt.Errorf("gemini-web key value (Google session cookies) is empty")
+		return "", fmt.Errorf("gemini-web Google session cookies are empty")
 	}
 	header, _, err := cookies.ParseImportPayload(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("invalid gemini-web cookies: %w", err)
 	}
 	if strings.TrimSpace(header) == "" {
-		return "", fmt.Errorf("no valid Google session cookies found in key value")
+		return "", fmt.Errorf("no valid Google session cookies found")
 	}
 	return header, nil
+}
+
+// ValidateCookies verifies that raw cookie input parses cleanly and includes
+// at least one core Google auth cookie (__Secure-1PSID or SID).
+func ValidateCookies(raw string) error {
+	header, err := parseKeyCookies(raw)
+	if err != nil {
+		return err
+	}
+	parsed := cookies.ParseHeader(header)
+	if strings.TrimSpace(parsed["__Secure-1PSID"]) == "" && strings.TrimSpace(parsed["SID"]) == "" {
+		return fmt.Errorf("missing required Google session cookie (__Secure-1PSID or SID)")
+	}
+	return nil
 }
 
 func credentialCacheKey(keyID, cookieHeader string) string {
@@ -166,8 +180,17 @@ func (m *accountManager) stateFilePath(cacheKey string) string {
 	return filepath.Join(m.stateDir, cacheKey+".json")
 }
 
+func extractRawKeyCookies(key schemas.Key) string {
+	if key.GeminiWebKeyConfig != nil {
+		if raw := strings.TrimSpace(key.GeminiWebKeyConfig.Cookies.GetValue()); raw != "" {
+			return raw
+		}
+	}
+	return key.Value.GetValue()
+}
+
 func (m *accountManager) getClient(key schemas.Key) (*gemini.AccountClient, error) {
-	cookieHeader, err := parseKeyCookies(key.Value.GetValue())
+	cookieHeader, err := parseKeyCookies(extractRawKeyCookies(key))
 	if err != nil {
 		return nil, err
 	}

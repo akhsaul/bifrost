@@ -1198,6 +1198,12 @@ func (p *ProviderConfig) Redacted() *ProviderConfig {
 				Email:        key.KiroKeyConfig.Email,
 			}
 		}
+		if key.GeminiWebKeyConfig != nil {
+			redactedConfig.Keys[i].GeminiWebKeyConfig = &schemas.GeminiWebKeyConfig{
+				Cookies:   *key.GeminiWebKeyConfig.Cookies.Redacted(),
+				Temporary: key.GeminiWebKeyConfig.Temporary,
+			}
+		}
 	}
 	return &redactedConfig
 }
@@ -1792,6 +1798,14 @@ func generateKeyHash(key schemas.Key, aliases []byte) (string, error) {
 	// Hash KiroKeyConfig
 	if key.KiroKeyConfig != nil {
 		data, err := sonic.Marshal(key.KiroKeyConfig)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
+	// Hash GeminiWebKeyConfig
+	if key.GeminiWebKeyConfig != nil {
+		data, err := sonic.Marshal(key.GeminiWebKeyConfig)
 		if err != nil {
 			return "", err
 		}

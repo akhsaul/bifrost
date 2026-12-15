@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/providers/utils/tokencache"
+	"github.com/maximhq/bifrost/core/providers/geminiweb"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
 	"github.com/tidwall/gjson"
@@ -555,6 +556,7 @@ func decodeKeyUpdate(body []byte, oldRawKey schemas.Key) (schemas.Key, error) {
 		"zed_key_config":            func() { updateKey.ZedKeyConfig = oldRawKey.ZedKeyConfig },
 		"traycer_key_config":        func() { updateKey.TraycerKeyConfig = oldRawKey.TraycerKeyConfig },
 		"kiro_key_config":           func() { updateKey.KiroKeyConfig = oldRawKey.KiroKeyConfig },
+		"gemini_web_key_config":     func() { updateKey.GeminiWebKeyConfig = oldRawKey.GeminiWebKeyConfig },
 		"cloudflare_key_config":     func() { updateKey.CloudflareKeyConfig = oldRawKey.CloudflareKeyConfig },
 		"anthropic_key_config":      func() { updateKey.AnthropicKeyConfig = oldRawKey.AnthropicKeyConfig },
 		"oauth_key_config":          func() { updateKey.OAuthKeyConfig = oldRawKey.OAuthKeyConfig },
@@ -1054,6 +1056,17 @@ func (h *ProviderHandler) mergeUpdatedKey(oldRawKey, updateKey schemas.Key) (sch
 			mergedKey.KiroKeyConfig.AccessToken = mergedKey.Value
 		}
 	}
+	if mergedKey.GeminiWebKeyConfig != nil {
+		var oldCookies *schemas.SecretVar
+		if oldRawKey.GeminiWebKeyConfig != nil {
+			oldCookies = &oldRawKey.GeminiWebKeyConfig.Cookies
+		} else if oldRawKey.Value.IsSet() {
+			oldCookies = &oldRawKey.Value
+		}
+		if err := preserve(&mergedKey.GeminiWebKeyConfig.Cookies, oldCookies, "gemini_web_key_config.cookies"); err != nil {
+			return schemas.Key{}, err
+		}
+	}
 
 	mergedKey.ConfigHash = oldRawKey.ConfigHash
 	mergedKey.Status = oldRawKey.Status
@@ -1509,6 +1522,24 @@ func validateProviderKeyURL(provider schemas.ModelProvider, key schemas.Key) err
 		}
 		if !key.KiroKeyConfig.RefreshToken.IsSet() && !key.KiroKeyConfig.AccessToken.IsSet() && !key.Value.IsSet() {
 			return fmt.Errorf("kiro_key_config.refresh_token or access token is required for Kiro keys")
+		}
+	case schemas.GeminiWeb:
+		var rawCookies string
+		if key.GeminiWebKeyConfig != nil && key.GeminiWebKeyConfig.Cookies.IsSet() {
+			if key.GeminiWebKeyConfig.Cookies.IsFromEnv() && strings.TrimSpace(key.GeminiWebKeyConfig.Cookies.GetValue()) == "" {
+				return nil
+			}
+			rawCookies = key.GeminiWebKeyConfig.Cookies.GetValue()
+		} else if key.Value.IsSet() {
+			if key.Value.IsFromEnv() && strings.TrimSpace(key.Value.GetValue()) == "" {
+				return nil
+			}
+			rawCookies = key.Value.GetValue()
+		} else {
+			return fmt.Errorf("gemini_web_key_config.cookies is required for Gemini Web keys")
+		}
+		if err := geminiweb.ValidateCookies(rawCookies); err != nil {
+			return err
 		}
 	case schemas.Zed:
 		// A Zed key always carries zed_key_config: the user login cannot live

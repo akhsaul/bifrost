@@ -15,6 +15,8 @@ import {
 	githubCopilotKeyConfigSchema,
 	kiroKeyConfigComplete,
 	kiroKeyConfigSchema,
+	geminiWebKeyConfigComplete,
+	geminiWebKeyConfigSchema,
 	oauthKeyConfigComplete,
 	oauthKeyConfigSchema,
 	secretVarSchema,
@@ -330,6 +332,7 @@ const KeySchema = z.object({
 	codex_key_config: CodexLoginKeyConfigSchema,
 	traycer_key_config: traycerKeyConfigSchema.optional(),
 	kiro_key_config: kiroKeyConfigSchema.optional(),
+	gemini_web_key_config: geminiWebKeyConfigSchema.optional(),
 	antigravity_key_config: antigravityKeyConfigSchema.optional(),
 	zed_key_config: ZedLoginKeyConfigSchema,
 	oauth_key_config: oauthKeyConfigSchema.optional(),
@@ -479,6 +482,14 @@ export const ProviderFormSchema = z
 							code: z.ZodIssueCode.custom,
 							message: "Set a Kiro access token, or authenticate with Kiro OAuth",
 							path: ["keys", index, "value"],
+						});
+					}
+				} else if (effectiveProviderType === "gemini-web") {
+					if (!key.value.trim() && !geminiWebKeyConfigComplete(key.gemini_web_key_config)) {
+						ctx.addIssue({
+							code: z.ZodIssueCode.custom,
+							message: "Google session cookies are required",
+							path: ["keys", index, "gemini_web_key_config", "cookies"],
 						});
 					}
 				} else if (effectiveProviderType === "zed") {

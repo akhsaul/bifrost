@@ -1150,7 +1150,7 @@
           "$ref": "#/$defs/provider_with_kiro_config"
         },
         "gemini-web": {
-          "$ref": "#/$defs/provider"
+          "$ref": "#/$defs/gemini_web_provider"
         }
       },
       "additionalProperties": true
@@ -9977,6 +9977,63 @@
               "required": ["kiro_key_config"]
             }
           ]
+        }
+      ]
+    },
+    "gemini_web_key": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/base_key"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "gemini_web_key_config": {
+              "type": "object",
+              "properties": {
+                "cookies": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Google session cookies (Cookie header, Cookie-Editor JSON, or gsb JSON; can use env. prefix)"
+                },
+                "temporary": {
+                  "type": "boolean",
+                  "description": "Use Gemini Web Temporary Chat (incognito, not saved to history)"
+                }
+              },
+              "required": ["cookies"],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "properties": { "value": { "minLength": 1 } },
+              "required": ["value"]
+            },
+            {
+              "required": ["gemini_web_key_config"]
+            }
+          ]
+        }
+      ]
+    },
+    "gemini_web_provider": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/provider"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keys": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/gemini_web_key"
+              }
+            }
+          }
         }
       ]
     },

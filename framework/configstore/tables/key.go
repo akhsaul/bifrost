@@ -194,6 +194,10 @@ type TableKey struct {
 	KiroUserID       *string            `gorm:"column:kiro_user_id;type:varchar(255)" json:"kiro_user_id,omitempty"`
 	KiroEmail        *string            `gorm:"column:kiro_email;type:varchar(255)" json:"kiro_email,omitempty"`
 
+	// Gemini Web config fields (embedded)
+	GeminiWebCookies   *schemas.SecretVar `gorm:"column:gemini_web_cookies;type:text" json:"gemini_web_cookies,omitempty"`
+	GeminiWebTemporary *bool              `gorm:"column:gemini_web_temporary;default:false" json:"gemini_web_temporary,omitempty"`
+
 	// Virtual fields for runtime use (not stored in DB)
 	Models                 schemas.WhiteList               `gorm:"-" json:"models"` // ["*"] allows all models; empty denies all (deny-by-default)
 	BlacklistedModels      schemas.BlackList               `gorm:"-" json:"blacklisted_models"`
@@ -220,6 +224,7 @@ type TableKey struct {
 	CodeBuddyKeyConfig     *schemas.CodeBuddyKeyConfig     `gorm:"-" json:"codebuddy_key_config,omitempty"`
 	TraycerKeyConfig       *schemas.TraycerKeyConfig       `gorm:"-" json:"traycer_key_config,omitempty"`
 	KiroKeyConfig          *schemas.KiroKeyConfig          `gorm:"-" json:"kiro_key_config,omitempty"`
+	GeminiWebKeyConfig     *schemas.GeminiWebKeyConfig     `gorm:"-" json:"gemini_web_key_config,omitempty"`
 }
 
 // TableName sets the table name for each model
@@ -941,6 +946,20 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		k.KiroUserID = nil
 		k.KiroEmail = nil
 	}
+	// Gemini Web. Cookies SecretVar is value-copied before assignment.
+	if k.GeminiWebKeyConfig != nil {
+		if k.GeminiWebKeyConfig.Cookies.IsSet() {
+			v := k.GeminiWebKeyConfig.Cookies
+			k.GeminiWebCookies = &v
+		} else {
+			k.GeminiWebCookies = nil
+		}
+		tmp := k.GeminiWebKeyConfig.Temporary
+		k.GeminiWebTemporary = &tmp
+	} else {
+		k.GeminiWebCookies = nil
+		k.GeminiWebTemporary = nil
+	}
 	// Modal. Model and endpoint_model are plain strings (identifiers, not
 	// secrets); username/region are SecretVars and value-copied per the
 	// invariant above.
@@ -1279,6 +1298,10 @@ func (k *TableKey) BeforeSave(tx *gorm.DB) error {
 		if err := encryptSecretVarPtr(&k.KiroProfileARN); err != nil {
 			return fmt.Errorf("failed to encrypt kiro profile arn: %w", err)
 		}
+		// Gemini Web
+		if err := encryptSecretVarPtr(&k.GeminiWebCookies); err != nil {
+			return fmt.Errorf("failed to encrypt gemini web cookies: %w", err)
+		}
 		k.EncryptionStatus = EncryptionStatusEncrypted
 	}
 	return nil
@@ -1530,6 +1553,10 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		}
 		if err := decryptSecretVarPtr(&k.KiroProfileARN); err != nil {
 			return fmt.Errorf("failed to decrypt kiro profile arn: %w", err)
+		}
+		// Gemini Web
+		if err := decryptSecretVarPtr(&k.GeminiWebCookies); err != nil {
+			return fmt.Errorf("failed to decrypt gemini web cookies: %w", err)
 		}
 	}
 
@@ -2009,6 +2036,19 @@ func (k *TableKey) AfterFind(tx *gorm.DB) error {
 		k.KiroKeyConfig = config
 	} else {
 		k.KiroKeyConfig = nil
+	}
+	// Reconstruct Gemini Web config if any field is present
+	if k.GeminiWebCookies != nil || k.GeminiWebTemporary != nil {
+		config := &schemas.GeminiWebKeyConfig{}
+		if k.GeminiWebCookies != nil {
+			config.Cookies = *k.GeminiWebCookies
+		}
+		if k.GeminiWebTemporary != nil {
+			config.Temporary = *k.GeminiWebTemporary
+		}
+		k.GeminiWebKeyConfig = config
+	} else {
+		k.GeminiWebKeyConfig = nil
 	}
 	return nil
 }

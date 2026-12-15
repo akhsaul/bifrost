@@ -633,6 +633,7 @@ var configstoreMigrationSteps = []migrationStep{
 	{IDs: []string{"add_count_token_rules_table"}, run: migrationAddCountTokenRulesTable},
 	{IDs: []string{"add_proxy_block_rules_table"}, run: migrationAddProxyBlockRulesTable},
 	{IDs: []string{"add_proxy_log_retention_days_columns"}, run: migrationAddProxyLogRetentionDaysColumns},
+	{IDs: []string{"add_gemini_web_key_config_columns"}, run: migrationAddGeminiWebKeyConfigColumns},
 }
 
 // warpLogEmbeddingColumns are the semantic-search configuration columns added
@@ -15288,6 +15289,39 @@ func migrationAddKiroKeyConfigColumns(ctx context.Context, db *gorm.DB, logger s
 // rollbackKiroKeyConfigColumns refuses rather than dropping, mirroring the other OAuth columns.
 func rollbackKiroKeyConfigColumns(*gorm.DB) error {
 	return fmt.Errorf("add_kiro_key_config_columns is non-rollbackable: dropping the kiro_* columns would permanently delete every stored OAuth refresh token, which cannot be re-supplied and must be re-obtained through the interactive flow; the columns are additive and older binaries safely ignore them")
+}
+
+var geminiWebKeyConfigColumns = []string{
+	"gemini_web_cookies",
+	"gemini_web_temporary",
+}
+
+// migrationAddGeminiWebKeyConfigColumns adds the Gemini Web cookie and temporary-chat columns to config_keys.
+func migrationAddGeminiWebKeyConfigColumns(ctx context.Context, db *gorm.DB, logger schemas.Logger) error {
+	migrationName := "add_gemini_web_key_config_columns"
+	logger.Info("[configstore] starting migration %s", migrationName)
+	defer logger.Info("[configstore] finished migration %s", migrationName)
+
+	m := migrator.New(db, migrator.DefaultOptions, []*migrator.Migration{{
+		ID: migrationName,
+		Migrate: func(tx *gorm.DB) error {
+			tx = tx.WithContext(ctx)
+			for _, column := range geminiWebKeyConfigColumns {
+				if err := addColumnIfNotExists(tx, logger, &tables.TableKey{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: func(*gorm.DB) error {
+			return fmt.Errorf("add_gemini_web_key_config_columns is non-rollbackable: dropping gemini_web_* columns would delete stored Google session cookies")
+		},
+	}})
+
+	if err := m.Migrate(); err != nil {
+		return fmt.Errorf("error running %s migration: %w", migrationName, err)
+	}
+	return nil
 }
 
 // migrationCleanupAntigravityOAuthKeys removes legacy duplicate value and access_token

@@ -168,16 +168,28 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		uploadedFiles = append(uploadedFiles, uf)
 	}
 
+	temporaryChat := key.GeminiWebKeyConfig != nil && key.GeminiWebKeyConfig.Temporary
 	opts := gemini.StreamOptions{
 		Model:           modelInfo,
 		ThinkingLevel:   thinkLvl,
-		Temporary:       false,
+		Temporary:       temporaryChat,
 		Language:        "en",
 		HasTools:        hasTools,
 		Files:           uploadedFiles,
 		ProtocolMode:    "web",
 		PersonalContext: "off",
 		NoFrameTimeout:  noFrameTimeoutForPayload(*modelInfo, effectiveEffort, len(fullPrompt), len(uploadedFiles)),
+	}
+
+	isResponsesFallback := false
+	var responsesStreamState *schemas.ChatToResponsesStreamState
+	if fallback, ok := ctx.Value(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback).(bool); ok && fallback {
+		isResponsesFallback = true
+		responsesStreamState = schemas.AcquireChatToResponsesStreamState()
+	}
+	errReqType := schemas.ChatCompletionStreamRequest
+	if isResponsesFallback {
+		errReqType = schemas.ResponsesStreamRequest
 	}
 
 	responseChan := make(chan *schemas.BifrostStreamChunk, schemas.DefaultStreamBufferSize)
@@ -188,6 +200,9 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 	go func() {
 		defer close(responseChan)
 		defer func() {
+			if responsesStreamState != nil {
+				schemas.ReleaseChatToResponsesStreamState(responsesStreamState)
+			}
 			if postHookSpanFinalizer != nil {
 				postHookSpanFinalizer(ctx)
 			}
@@ -196,6 +211,9 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		var (
 			chunkIndex    int
 			lastChunkTime = startTime
+			selected      bool
+			candidateID   string
+			done          bool
 			sentText      string
 			sentThought   string
 			finalText     string
@@ -203,7 +221,65 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			sources       []gemini.GroundingSource
 		)
 
-		emitDelta := func(contentDelta, reasoningDelta string) {
+		emitChatChunk := func(chunkResp *schemas.BifrostChatResponse, isFinal bool) {
+			if isResponsesFallback {
+				chunkResp.ExtraFields.Provider = schemas.GeminiWeb
+				chunkResp.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+				chunkResp.ExtraFields.OriginalModelRequested = request.Model
+				chunkResp.ExtraFields.ResolvedModelUsed = modelName
+				chunkIndex++
+				spreadResponses := chunkResp.ToBifrostResponsesStreamResponse(responsesStreamState)
+				for _, resp := range spreadResponses {
+					if resp == nil {
+						continue
+					}
+					resp.ExtraFields.Provider = schemas.GeminiWeb
+					resp.ExtraFields.RequestType = schemas.ResponsesStreamRequest
+					resp.ExtraFields.ConvertedRequestType = schemas.ChatCompletionRequest
+					resp.ExtraFields.OriginalModelRequested = request.Model
+					resp.ExtraFields.ResolvedModelUsed = modelName
+					resp.ExtraFields.ChunkIndex = resp.SequenceNumber
+					if isFinal && (resp.Type == schemas.ResponsesStreamResponseTypeCompleted || resp.Type == schemas.ResponsesStreamResponseTypeIncomplete) {
+						resp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+						ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+					} else {
+						resp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+						lastChunkTime = time.Now()
+					}
+					providerUtils.ProcessAndSendResponse(
+						ctx,
+						postHookRunner,
+						providerUtils.GetBifrostResponseForStreamResponse(nil, nil, resp, nil, nil, nil),
+						responseChan,
+						postHookSpanFinalizer,
+					)
+				}
+				return
+			}
+
+			chunkResp.ExtraFields.Provider = schemas.GeminiWeb
+			chunkResp.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
+			chunkResp.ExtraFields.OriginalModelRequested = request.Model
+			chunkResp.ExtraFields.ResolvedModelUsed = modelName
+			chunkResp.ExtraFields.ChunkIndex = chunkIndex
+			if isFinal {
+				chunkResp.ExtraFields.Latency = time.Since(startTime).Milliseconds()
+				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+			} else {
+				chunkResp.ExtraFields.Latency = time.Since(lastChunkTime).Milliseconds()
+				lastChunkTime = time.Now()
+			}
+			chunkIndex++
+			providerUtils.ProcessAndSendResponse(
+				ctx,
+				postHookRunner,
+				providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil),
+				responseChan,
+				postHookSpanFinalizer,
+			)
+		}
+
+		emitDelta := func(contentDelta, reasoningDelta string, toolCalls []schemas.ChatAssistantMessageToolCall) {
 			delta := &schemas.ChatStreamResponseChoiceDelta{}
 			if chunkIndex == 0 {
 				role := string(schemas.ChatMessageRoleAssistant)
@@ -214,6 +290,9 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			}
 			if reasoningDelta != "" {
 				delta.Reasoning = &reasoningDelta
+			}
+			if len(toolCalls) > 0 {
+				delta.ToolCalls = toolCalls
 			}
 			chunkResp := &schemas.BifrostChatResponse{
 				ID:      cmplID,
@@ -228,35 +307,30 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 						},
 					},
 				},
-				ExtraFields: schemas.BifrostResponseExtraFields{
-					RequestType:            schemas.ChatCompletionStreamRequest,
-					Provider:               schemas.GeminiWeb,
-					OriginalModelRequested: request.Model,
-					ResolvedModelUsed:      modelName,
-					ChunkIndex:             chunkIndex,
-					Latency:                time.Since(lastChunkTime).Milliseconds(),
-				},
 			}
-			lastChunkTime = time.Now()
-			chunkIndex++
-			providerUtils.ProcessAndSendResponse(
-				ctx,
-				postHookRunner,
-				providerUtils.GetBifrostResponseForStreamResponse(nil, chunkResp, nil, nil, nil, nil),
-				responseChan,
-				postHookSpanFinalizer,
-			)
+			emitChatChunk(chunkResp, false)
 		}
 
 		upstream, streamErr := client.StreamGenerateLive(ctx, fullPrompt, opts, func(update *gemini.LineParseResult) error {
+			if len(update.GroundingSources) > 0 {
+				sources = gemini.MergeGroundingSources(sources, update.GroundingSources)
+			}
 			for _, f := range update.Frames {
+				if !selected {
+					candidateID = f.RCID
+					selected = true
+				}
+				if f.RCID != candidateID {
+					continue
+				}
+				done = done || f.Done
 				if len(f.GroundingSources) > 0 {
 					sources = gemini.MergeGroundingSources(sources, f.GroundingSources)
 				}
 				if f.Thoughts != "" {
 					finalThought = f.Thoughts
 					if len(f.Thoughts) > len(sentThought) && strings.HasPrefix(f.Thoughts, sentThought) {
-						emitDelta("", f.Thoughts[len(sentThought):])
+						emitDelta("", f.Thoughts[len(sentThought):], nil)
 						sentThought = f.Thoughts
 					}
 				}
@@ -265,7 +339,7 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 					finalText = clean
 					// When tools are active, buffer until completion so tool_calls JSON blocks never leak mid-stream.
 					if !hasTools && len(clean) > len(sentText) && strings.HasPrefix(clean, sentText) {
-						emitDelta(clean[len(sentText):], "")
+						emitDelta(clean[len(sentText):], "", nil)
 						sentText = clean
 					}
 				}
@@ -273,11 +347,22 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 			return nil
 		})
 		if streamErr != nil {
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(streamErr, schemas.ChatCompletionStreamRequest, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(streamErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
-		if upstream != nil && upstream.Status != http.StatusOK {
-			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(fmt.Errorf("upstream HTTP %d", upstream.Status), schemas.ChatCompletionStreamRequest, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+		if upstream == nil || upstream.Status != http.StatusOK {
+			status := http.StatusBadGateway
+			if upstream != nil && upstream.Status > 0 {
+				status = upstream.Status
+			}
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(fmt.Errorf("upstream HTTP %d", status), errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+			return
+		}
+		if upstream != nil && len(upstream.GroundingSources) > 0 {
+			sources = gemini.MergeGroundingSources(sources, upstream.GroundingSources)
+		}
+		if compErr := validateStreamCompletion(selected, done, finalText); compErr != nil {
+			providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(compErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
 			return
 		}
 
@@ -285,62 +370,35 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		if hasTools {
 			interpreted, interpErr := toolbridge.InterpretReply(finalText, toolsRaw, toolChoiceRaw)
 			if interpErr != nil {
-				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(interpErr, schemas.ChatCompletionStreamRequest, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+				providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(interpErr, errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
 				return
 			}
 			if interpreted != nil && len(interpreted.Calls) > 0 {
 				finishReason = "tool_calls"
 				if interpreted.Text != "" {
-					emitDelta(interpreted.Text, "")
+					emitDelta(interpreted.Text, "", nil)
 					sentText = interpreted.Text
 				}
-				bifrostCalls := toBifrostToolCalls(interpreted.Calls)
-				tcChunk := &schemas.BifrostChatResponse{
-					ID:      cmplID,
-					Object:  "chat.completion.chunk",
-					Created: int(time.Now().Unix()),
-					Model:   modelName,
-					Choices: []schemas.BifrostResponseChoice{
-						{
-							Index: 0,
-							ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
-								Delta: &schemas.ChatStreamResponseChoiceDelta{
-									ToolCalls: bifrostCalls,
-								},
-							},
-						},
-					},
-					ExtraFields: schemas.BifrostResponseExtraFields{
-						RequestType:            schemas.ChatCompletionStreamRequest,
-						Provider:               schemas.GeminiWeb,
-						OriginalModelRequested: request.Model,
-						ResolvedModelUsed:      modelName,
-						ChunkIndex:             chunkIndex,
-						Latency:                time.Since(lastChunkTime).Milliseconds(),
-					},
-				}
-				lastChunkTime = time.Now()
-				chunkIndex++
-				providerUtils.ProcessAndSendResponse(
-					ctx,
-					postHookRunner,
-					providerUtils.GetBifrostResponseForStreamResponse(nil, tcChunk, nil, nil, nil, nil),
-					responseChan,
-					postHookSpanFinalizer,
-				)
+				emitDelta("", "", toBifrostToolCalls(interpreted.Calls))
 			} else {
-				finalWithSources := appendGroundingSources(interpreted.Text, sources)
-				if finalWithSources != "" {
-					emitDelta(finalWithSources, "")
-					sentText = finalWithSources
+				var replyText string
+				if interpreted != nil {
+					replyText = interpreted.Text
 				}
+				finalWithSources := appendGroundingSources(replyText, sources)
+				if strings.TrimSpace(finalWithSources) == "" {
+					providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, toBifrostError(fmt.Errorf("upstream returned empty output with no tool calls"), errReqType, request.Model), responseChan, provider.logger, postHookSpanFinalizer)
+					return
+				}
+				emitDelta(finalWithSources, "", nil)
+				sentText = finalWithSources
 			}
 		} else {
 			finalWithSources := appendGroundingSources(finalText, sources)
 			if len(finalWithSources) > len(sentText) && strings.HasPrefix(finalWithSources, sentText) {
-				emitDelta(finalWithSources[len(sentText):], "")
+				emitDelta(finalWithSources[len(sentText):], "", nil)
 			} else if sentText == "" && finalWithSources != "" {
-				emitDelta(finalWithSources, "")
+				emitDelta(finalWithSources, "", nil)
 			}
 		}
 
@@ -356,22 +414,25 @@ func (provider *GeminiWebProvider) ChatCompletionStream(
 		}
 
 		finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse(cmplID, usage, &finishReason, chunkIndex, modelName, 0)
-		finalChunk.ExtraFields.Provider = schemas.GeminiWeb
-		finalChunk.ExtraFields.RequestType = schemas.ChatCompletionStreamRequest
-		finalChunk.ExtraFields.OriginalModelRequested = request.Model
-		finalChunk.ExtraFields.ResolvedModelUsed = modelName
-		finalChunk.ExtraFields.Latency = time.Since(startTime).Milliseconds()
-		ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-		providerUtils.ProcessAndSendResponse(
-			ctx,
-			postHookRunner,
-			providerUtils.GetBifrostResponseForStreamResponse(nil, finalChunk, nil, nil, nil, nil),
-			responseChan,
-			postHookSpanFinalizer,
-		)
+		emitChatChunk(finalChunk, true)
 	}()
 
 	return responseChan, nil
+}
+
+// validateStreamCompletion ensures Gemini Web produced a complete, non-empty,
+// non-error candidate reply before emitting a terminal 200 OK chunk.
+func validateStreamCompletion(selected, done bool, finalText string) error {
+	if !selected || strings.TrimSpace(finalText) == "" {
+		return fmt.Errorf("upstream completed without an answer (empty_upstream_response)")
+	}
+	if !done {
+		return fmt.Errorf("upstream ended before the selected candidate completed (incomplete_upstream_response)")
+	}
+	if errReply := gemini.GeminiErrorReply(finalText); errReply != "" {
+		return fmt.Errorf("upstream returned an error message instead of a reply: %q", errReply)
+	}
+	return nil
 }
 
 // ChatCompletion executes a unary chat completion by aggregating ChatCompletionStream.

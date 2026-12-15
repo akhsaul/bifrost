@@ -271,6 +271,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	const isModal = effectiveProvider === "modal";
 	const isTraycer = effectiveProvider === "traycer";
 	const isKiro = effectiveProvider === "kiro";
+	const isGeminiWeb = effectiveProvider === "gemini-web";
 	// Reactive, so the App-credential labels stay truthful. Once a Copilot token is present
 	// those fields genuinely are optional, and a static "(Required)" would contradict the
 	// section note telling the operator they can leave them blank.
@@ -594,6 +595,18 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 			}
 		}
 	}, [isKiro, form, form.formState.defaultValues]);
+
+	// Pre-populate gemini_web_key_config.cookies from legacy key.value when editing older Gemini Web keys
+	useEffect(() => {
+		if (form.formState.isDirty) return;
+		if (isGeminiWeb) {
+			const existingCookies = form.getValues("key.gemini_web_key_config.cookies");
+			const legacyValue = form.getValues("key.value");
+			if (!existingCookies?.value && !existingCookies?.ref && (legacyValue?.value || legacyValue?.ref)) {
+				form.setValue("key.gemini_web_key_config.cookies", legacyValue, { shouldDirty: false });
+			}
+		}
+	}, [isGeminiWeb, form, form.formState.defaultValues]);
 
 	const handleGoogleLogin = async () => {
 		setAuthError(null);
@@ -1564,7 +1577,8 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				!isCodex &&
 				!isCodeBuddy &&
 				!isTraycer &&
-				!isKiro && (
+				!isKiro &&
+				!isGeminiWeb && (
 					<FormField
 						control={control}
 						name={`key.value`}
@@ -4341,6 +4355,63 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 									<Input data-testid="key-input-kiro-profile-arn" placeholder="arn:aws:codewhisperer:us-east-1:..." {...field} />
 								</FormControl>
 								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				</div>
+			)}
+			{isGeminiWeb && (
+				<div className="space-y-4">
+					<Separator />
+					<FormField
+						control={control}
+						name="key.gemini_web_key_config.cookies"
+						render={({ field }) => (
+							<FormItem className="px-0.5">
+								<FormLabel>Google Session Cookies</FormLabel>
+								<FormDescription>
+									Paste Google session cookies from <code>gemini.google.com</code> (raw <code>Cookie</code> header, Cookie-Editor JSON, or{" "}
+									<code>gsb</code> account JSON). Must include <code>__Secure-1PSID</code> or <code>SID</code>.
+								</FormDescription>
+								<FormControl>
+									<SecretVarInput
+										data-testid="apikey-gemini-web-cookies-input"
+										variant="textarea"
+										rows={4}
+										placeholder="__Secure-1PSID=...; __Secure-1PSIDTS=...; SID=... (or Cookie-Editor JSON / env.GEMINI_WEB_COOKIES)"
+										inputClassName="font-mono text-sm"
+										{...field}
+									/>
+								</FormControl>
+								{isRedacted(field.value?.value ?? "") && (
+									<div className="text-muted-foreground mt-1 flex items-center gap-1 text-xs">
+										<Info className="h-3 w-3" />
+										<span>{t("providers.keys.credsStoredSecurely")}</span>
+									</div>
+								)}
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+					<FormField
+						control={control}
+						name="key.gemini_web_key_config.temporary"
+						render={({ field }) => (
+							<FormItem className="flex flex-row items-center justify-between rounded-md border p-3">
+								<div className="space-y-0.5 pr-4">
+									<FormLabel>Temporary Chat (Incognito)</FormLabel>
+									<FormDescription>
+										When enabled, chats sent through this account use Gemini Web Temporary Chat and are not saved to{" "}
+										<code>gemini.google.com</code> history.
+									</FormDescription>
+								</div>
+								<FormControl>
+									<Switch
+										data-testid="apikey-gemini-web-temporary-switch"
+										checked={Boolean(field.value)}
+										onCheckedChange={field.onChange}
+									/>
+								</FormControl>
 							</FormItem>
 						)}
 					/>

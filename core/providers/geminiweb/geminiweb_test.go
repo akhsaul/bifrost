@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/maximhq/bifrost/core/providers/geminiweb/internal/gemini"
+	"github.com/maximhq/bifrost/core/providers/geminiweb/internal/toolbridge"
+	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	schemas "github.com/maximhq/bifrost/core/schemas"
 )
 
@@ -114,6 +116,97 @@ func TestProviderInterfaceCompliance(t *testing.T) {
 	var _ schemas.Provider = p
 	if p.GetProviderKey() != schemas.GeminiWeb {
 		t.Fatalf("expected provider key %q, got %q", schemas.GeminiWeb, p.GetProviderKey())
+	}
+}
+
+func TestValidateStreamCompletion(t *testing.T) {
+	if err := validateStreamCompletion(false, false, ""); err == nil {
+		t.Fatal("expected error when no candidate selected")
+	}
+	if err := validateStreamCompletion(true, false, "partial"); err == nil {
+		t.Fatal("expected error when stream did not complete")
+	}
+	if err := validateStreamCompletion(true, true, "   "); err == nil {
+		t.Fatal("expected error when final text is empty")
+	}
+	if err := validateStreamCompletion(true, true, "hello world"); err != nil {
+		t.Fatalf("unexpected error for valid reply: %v", err)
+	}
+}
+
+func TestValidateCookiesAndExtract(t *testing.T) {
+	if err := ValidateCookies("FOO=bar; BAZ=qux"); err == nil {
+		t.Fatal("expected error when __Secure-1PSID and SID are both missing")
+	}
+	if err := ValidateCookies("__Secure-1PSID=abc; __Secure-1PSIDTS=def"); err != nil {
+		t.Fatalf("expected valid cookies with __Secure-1PSID, got: %v", err)
+	}
+	if err := ValidateCookies("SID=xyz; HSID=123"); err != nil {
+		t.Fatalf("expected valid cookies with SID, got: %v", err)
+	}
+
+	key := schemas.Key{
+		ID:    "k-gw",
+		Value: *schemas.NewSecretVar("SID=legacy"),
+		GeminiWebKeyConfig: &schemas.GeminiWebKeyConfig{
+			Cookies:   *schemas.NewSecretVar("__Secure-1PSID=preferred"),
+			Temporary: true,
+		},
+	}
+	if got := extractRawKeyCookies(key); got != "__Secure-1PSID=preferred" {
+		t.Fatalf("expected GeminiWebKeyConfig.Cookies to take precedence, got %q", got)
+	}
+}
+
+func TestResponsesStreamFallbackToolCalls(t *testing.T) {
+	state := schemas.AcquireChatToResponsesStreamState()
+	defer schemas.ReleaseChatToResponsesStreamState(state)
+
+	role := string(schemas.ChatMessageRoleAssistant)
+	calls := toBifrostToolCalls([]toolbridge.Call{
+		{Name: "read_file", Arguments: map[string]any{"Path": "/tmp/a.txt"}},
+	})
+	tcChunk := &schemas.BifrostChatResponse{
+		ID:     "chatcmpl-test",
+		Object: "chat.completion.chunk",
+		Model:  "gemini-4-hydrogen",
+		Choices: []schemas.BifrostResponseChoice{
+			{
+				Index: 0,
+				ChatStreamResponseChoice: &schemas.ChatStreamResponseChoice{
+					Delta: &schemas.ChatStreamResponseChoiceDelta{
+						Role:      &role,
+						ToolCalls: calls,
+					},
+				},
+			},
+		},
+	}
+
+	var events []*schemas.BifrostResponsesStreamResponse
+	events = append(events, tcChunk.ToBifrostResponsesStreamResponse(state)...)
+
+	fr := "tool_calls"
+	finalChunk := providerUtils.CreateBifrostChatCompletionChunkResponse("chatcmpl-test", &schemas.BifrostLLMUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, &fr, 1, "gemini-4-hydrogen", 0)
+	events = append(events, finalChunk.ToBifrostResponsesStreamResponse(state)...)
+
+	var sawFunctionCallItem, sawCompleted bool
+	for _, ev := range events {
+		if ev == nil {
+			continue
+		}
+		if ev.Type == schemas.ResponsesStreamResponseTypeOutputItemAdded && ev.Item != nil && ev.Item.Type != nil && *ev.Item.Type == schemas.ResponsesMessageTypeFunctionCall {
+			sawFunctionCallItem = true
+		}
+		if ev.Type == schemas.ResponsesStreamResponseTypeCompleted {
+			sawCompleted = true
+		}
+	}
+	if !sawFunctionCallItem {
+		t.Fatalf("expected Responses output_item.added for function_call, got %d events", len(events))
+	}
+	if !sawCompleted {
+		t.Fatalf("expected Responses response.completed event, got %d events", len(events))
 	}
 }
 

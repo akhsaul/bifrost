@@ -259,6 +259,14 @@ func validateKey(providerKey schemas.ModelProvider, key *schemas.Key) error {
 			break
 		}
 		return fmt.Errorf("kiro_key_config.refresh_token or access token is required when value is not set")
+	case schemas.GeminiWeb:
+		if key.GeminiWebKeyConfig != nil && strings.TrimSpace(key.GeminiWebKeyConfig.Cookies.GetValue()) != "" {
+			break
+		}
+		if strings.TrimSpace(key.Value.GetValue()) != "" {
+			break
+		}
+		return fmt.Errorf("gemini_web_key_config.cookies is required")
 	case schemas.Modal:
 		// Each Modal key targets exactly one deployment: model is the identifier
 		// sent in the request body, endpoint_model is the host segment baked into

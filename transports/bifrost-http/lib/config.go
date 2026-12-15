@@ -2423,6 +2423,7 @@ func mergeProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbKeys 
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
 					KiroKeyConfig:          dbKey.KiroKeyConfig,
+					GeminiWebKeyConfig:     dbKey.GeminiWebKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					AnthropicKeyConfig:     dbKey.AnthropicKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
@@ -2526,6 +2527,7 @@ func reconcileProviderKeys(provider schemas.ModelProvider, keysInConfigJSON, dbK
 					ZedKeyConfig:           dbKey.ZedKeyConfig,
 					TraycerKeyConfig:       dbKey.TraycerKeyConfig,
 					KiroKeyConfig:          dbKey.KiroKeyConfig,
+					GeminiWebKeyConfig:     dbKey.GeminiWebKeyConfig,
 					CloudflareKeyConfig:    dbKey.CloudflareKeyConfig,
 					AnthropicKeyConfig:     dbKey.AnthropicKeyConfig,
 					OAuthKeyConfig:         dbKey.OAuthKeyConfig,
@@ -11025,6 +11027,11 @@ func (c *Config) GetAllKeys() ([]configstoreTables.TableKey, error) {
 				cfg.AccessToken = *cfg.AccessToken.Redacted()
 				cfg.ProfileARN = *cfg.ProfileARN.RedactedIfSecret()
 				configStoreKey.KiroKeyConfig = &cfg
+			}
+			if key.GeminiWebKeyConfig != nil {
+				cfg := *key.GeminiWebKeyConfig // safe copy
+				cfg.Cookies = *cfg.Cookies.Redacted()
+				configStoreKey.GeminiWebKeyConfig = &cfg
 			}
 			keys = append(keys, configStoreKey)
 		}

@@ -993,6 +993,15 @@ export const kiroKeyConfigSchema = z
 		}
 	});
 
+// Gemini Web key config schema: stores Google session cookies and optional Temporary Chat toggle.
+export const geminiWebKeyConfigComplete = (d?: { cookies?: SecretVar } | null): boolean =>
+	Boolean(d && isSecretVarSet(d.cookies));
+
+export const geminiWebKeyConfigSchema = z.object({
+	cookies: secretVarSchema.optional(),
+	temporary: z.boolean().optional(),
+});
+
 // zedKeyConfigComplete reports whether a Zed login pair is present. It is
 // the check the outer key schema uses to decide whether this block is a real
 // credential: Zed has no top-level API key — the LLM token is minted from
@@ -1309,6 +1318,7 @@ export const modelProviderKeySchema = z
 		codex_key_config: codexKeyConfigSchema.optional(),
 		traycer_key_config: traycerKeyConfigSchema.optional(),
 		kiro_key_config: kiroKeyConfigSchema.optional(),
+		gemini_web_key_config: geminiWebKeyConfigSchema.optional(),
 		zed_key_config: zedKeyConfigSchema.optional(),
 		modal_key_config: modalKeyConfigSchema.optional(),
 		cloudflare_key_config: cloudflareKeyConfigSchema.optional(),
@@ -1392,6 +1402,10 @@ export const modelProviderKeySchema = z
 			}
 			// Kiro authenticates from its OAuth refresh token when no static access token is given.
 			if (kiroKeyConfigComplete(data.kiro_key_config)) {
+				return true;
+			}
+			// Gemini Web authenticates from Google session cookies in gemini_web_key_config.
+			if (geminiWebKeyConfigComplete(data.gemini_web_key_config)) {
 				return true;
 			}
 			// Zed authenticates from its login pair (user_id + access_token);

@@ -529,6 +529,17 @@ export const DefaultKiroKeyConfig: KiroKeyConfig = {
 	email: "",
 } as const satisfies Required<KiroKeyConfig>;
 
+// GeminiWebKeyConfig matching Go's schemas.GeminiWebKeyConfig
+export interface GeminiWebKeyConfig {
+	cookies?: SecretVar;
+	temporary?: boolean;
+}
+
+export const DefaultGeminiWebKeyConfig: GeminiWebKeyConfig = {
+	cookies: { value: "", ref: "" },
+	temporary: false,
+} as const satisfies Required<GeminiWebKeyConfig>;
+
 // AnthropicWorkloadIdentityConfig matching Go's schemas.AnthropicWorkloadIdentityConfig. Bifrost
 // exchanges the workload's OIDC identity token for a short-lived Anthropic access token; the key
 // value stays empty.
@@ -597,6 +608,7 @@ export interface ModelProviderKey {
 	codex_key_config?: CodexKeyConfig;
 	traycer_key_config?: TraycerKeyConfig;
 	kiro_key_config?: KiroKeyConfig;
+	gemini_web_key_config?: GeminiWebKeyConfig;
 	cloudflare_key_config?: CloudflareKeyConfig;
 	oauth_key_config?: OAuthKeyConfig;
 	anthropic_key_config?: AnthropicKeyConfig;

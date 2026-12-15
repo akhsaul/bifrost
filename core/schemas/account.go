@@ -166,6 +166,7 @@ type Key struct {
 	CodeBuddyKeyConfig     *CodeBuddyKeyConfig     `json:"codebuddy_key_config,omitempty"`      // CodeBuddy-specific key configuration (OAuth refresh token & user ID)
 	TraycerKeyConfig       *TraycerKeyConfig       `json:"traycer_key_config,omitempty"`        // Traycer-specific key configuration (OAuth refresh token)
 	KiroKeyConfig          *KiroKeyConfig          `json:"kiro_key_config,omitempty"`           // Kiro-specific key configuration (OAuth refresh token & profile ARN)
+	GeminiWebKeyConfig     *GeminiWebKeyConfig     `json:"gemini_web_key_config,omitempty"`     // Gemini Web-specific key configuration (Google session cookies & temporary chat mode)
 	Enabled                *bool                   `json:"enabled,omitempty"`                   // Whether the key is active (default:true)
 	UseForBatchAPI         *bool                   `json:"use_for_batch_api,omitempty"`         // Whether this key can be used for batch API operations (default:false for new keys, migrated keys default to true)
 	UseAnthropicEndpoints  *bool                   `json:"use_anthropic_endpoints,omitempty"`   // Whether to use anthropic endpoints for this key
@@ -1718,6 +1719,12 @@ type KiroKeyConfig struct {
 	ProfileARN   SecretVar `json:"profile_arn,omitempty"`   // CodeWhisperer/Kiro profile ARN
 	UserID       string    `json:"user_id,omitempty"`       // Kiro user ID (optional)
 	Email        string    `json:"email,omitempty"`         // User identifier/email (optional)
+}
+
+// GeminiWebKeyConfig holds the Google session cookies and chat preferences for a Gemini Web account.
+type GeminiWebKeyConfig struct {
+	Cookies   SecretVar `json:"cookies"`             // Google session cookies (Cookie header, Cookie-Editor JSON, or gsb JSON)
+	Temporary bool      `json:"temporary,omitempty"` // Use Gemini Web Temporary Chat (incognito, not saved to history)
 }
 
 // Account defines the interface for managing provider accounts and their configurations.
