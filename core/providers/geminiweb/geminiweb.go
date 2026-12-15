@@ -35,7 +35,7 @@ func NewGeminiWebProvider(config *schemas.ProviderConfig, logger schemas.Logger)
 		logger:               logger,
 		customProviderConfig: config.CustomProviderConfig,
 		networkConfig:        config.NetworkConfig,
-		manager:              newAccountManager(config.ProxyConfig),
+		manager:              newAccountManager(config.ProxyConfig, logger),
 		sendBackRawRequest:   config.SendBackRawRequest,
 		sendBackRawResponse:  config.SendBackRawResponse,
 	}, nil

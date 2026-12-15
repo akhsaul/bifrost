@@ -130,7 +130,8 @@ func BenchmarkToRawMessages(b *testing.B) {
 }
 
 func BenchmarkAccountManagerGetClientCached(b *testing.B) {
-	mgr := newAccountManager(nil)
+	mgr := newAccountManagerWithOptions(nil, nil, "", 0)
+	defer mgr.Close()
 	key := schemas.Key{
 		ID:    "k1",
 		Value: *schemas.NewSecretVar("SID=s1; __Secure-1PSID=p1; __Secure-1PSIDTS=ts1"),
