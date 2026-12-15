@@ -46,12 +46,60 @@ type KiroGetUsageLimitsRequest struct {
 	IsEmailRequired bool   `json:"isEmailRequired"`
 }
 
+type KiroUsageBonus struct {
+	BonusCode    string  `json:"bonusCode,omitempty"`
+	CurrentUsage float64 `json:"currentUsage,omitempty"`
+	Description  string  `json:"description,omitempty"`
+	DisplayName  string  `json:"displayName,omitempty"`
+	ExpiresAt    float64 `json:"expiresAt,omitempty"`
+	RedeemedAt   float64 `json:"redeemedAt,omitempty"`
+	Status       string  `json:"status,omitempty"`
+	UsageLimit   float64 `json:"usageLimit,omitempty"`
+}
+
+type KiroFreeTrialInfo struct {
+	CurrentUsage              float64 `json:"currentUsage,omitempty"`
+	CurrentUsageWithPrecision float64 `json:"currentUsageWithPrecision,omitempty"`
+	FreeTrialExpiry           float64 `json:"freeTrialExpiry,omitempty"`
+	FreeTrialStatus           string  `json:"freeTrialStatus,omitempty"`
+	UsageLimit                float64 `json:"usageLimit,omitempty"`
+	UsageLimitWithPrecision   float64 `json:"usageLimitWithPrecision,omitempty"`
+}
+
+type KiroUsageBreakdown struct {
+	Bonuses                      []KiroUsageBonus   `json:"bonuses,omitempty"`
+	Currency                     string             `json:"currency,omitempty"`
+	CurrentOverages              float64            `json:"currentOverages,omitempty"`
+	CurrentOveragesWithPrecision float64            `json:"currentOveragesWithPrecision,omitempty"`
+	CurrentUsage                 float64            `json:"currentUsage,omitempty"`
+	CurrentUsageWithPrecision    float64            `json:"currentUsageWithPrecision,omitempty"`
+	DisplayName                  string             `json:"displayName,omitempty"`
+	DisplayNamePlural            string             `json:"displayNamePlural,omitempty"`
+	FreeTrialInfo                *KiroFreeTrialInfo `json:"freeTrialInfo,omitempty"`
+	NextDateReset                float64            `json:"nextDateReset,omitempty"`
+	OverageCap                   float64            `json:"overageCap,omitempty"`
+	OverageCapWithPrecision      float64            `json:"overageCapWithPrecision,omitempty"`
+	OverageCharges               float64            `json:"overageCharges,omitempty"`
+	OverageRate                  float64            `json:"overageRate,omitempty"`
+	ResourceType                 string             `json:"resourceType,omitempty"`
+	Unit                         string             `json:"unit,omitempty"`
+	UsageLimit                   float64            `json:"usageLimit,omitempty"`
+	UsageLimitWithPrecision      float64            `json:"usageLimitWithPrecision,omitempty"`
+}
+
 type KiroGetUsageLimitsResponse struct {
+	NextDateReset        float64 `json:"nextDateReset,omitempty"`
+	OverageConfiguration *struct {
+		OverageStatus string `json:"overageStatus,omitempty"`
+	} `json:"overageConfiguration,omitempty"`
 	SubscriptionInfo *struct {
+		OverageCapability string `json:"overageCapability,omitempty"`
 		SubscriptionTitle string `json:"subscriptionTitle"`
 		Type              string `json:"type"`
+		UpgradeCapability string `json:"upgradeCapability,omitempty"`
 	} `json:"subscriptionInfo,omitempty"`
-	UserInfo *struct {
+	UsageBreakdownList []KiroUsageBreakdown `json:"usageBreakdownList,omitempty"`
+	UserInfo           *struct {
 		UserID string `json:"userId"`
 		Email  string `json:"email,omitempty"`
 	} `json:"userInfo,omitempty"`
