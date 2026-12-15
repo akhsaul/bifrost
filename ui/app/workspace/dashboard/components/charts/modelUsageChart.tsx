@@ -23,7 +23,7 @@ import { useLocale } from "@/lib/i18n/useLocale";
 
 // Sanitize model names to avoid Recharts interpreting dots/brackets as path separators
 function sanitizeModelKey(model: string): string {
-	return model.replace(/[.\[\]]/g, "_");
+	return model.replace(/[.[\]]/g, "_");
 }
 
 interface ModelUsageChartProps {

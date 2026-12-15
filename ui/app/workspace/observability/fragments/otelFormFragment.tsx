@@ -15,7 +15,7 @@ import { emptySecretVar, toSecretVarFormValue, toSecretVarMapFormValue } from "@
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useFieldArray, useForm, type Control, type Resolver, type UseFormReturn } from "react-hook-form";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -174,7 +174,6 @@ export function OtelFormFragment({
 	isLoading = false,
 }: OtelFormFragmentProps) {
 	const { t } = useTranslation("observability");
-	const traceTypeOptions = useMemo(() => getTraceTypeOptions(t), [t]);
 	const hasOtelAccess = useRbac(RbacResource.Observability, RbacOperation.Update);
 	const [isSaving, setIsSaving] = useState(false);
 	const [profileOpenState, setProfileOpenState] = useState<Record<number, boolean>>({});

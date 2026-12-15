@@ -139,7 +139,7 @@ function ConditionGroup({ group, depth = 0 }: { group: RuleGroupType; depth?: nu
 }
 
 export function CountTokenRuleInfoSheet({ rule, open, onOpenChange, onEdit, onNavigate, hasPrev = false, hasNext = false }: Props) {
-	const hasQuery = isValidRuleGroupType(rule?.query) && ((rule?.query as any).rules?.length ?? 0) > 0;
+	const hasQuery = isValidRuleGroupType(rule?.query) && ((rule?.query as any)?.rules?.length ?? 0) > 0;
 	const hasCel = !!rule?.cel_expression?.trim();
 
 	const { prev: prevKeys, next: nextKeys } = useSheetNavigation({

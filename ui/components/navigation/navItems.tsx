@@ -49,7 +49,6 @@ import {
 	Split,
 	SquareKanban,
 	SquareTerminal,
-	Tags,
 	Telescope,
 	ToolCase,
 	TrendingUp,

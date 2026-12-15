@@ -678,7 +678,6 @@ function AgentCardView({ card }: { card: Record<string, unknown> }) {
 }
 
 function ParameterValue({ value }: { value: unknown }) {
-	const { t } = useTranslation("observability");
 	const { t: tCommon } = useTranslation("common");
 	if (typeof value === "boolean") return <span>{value ? tCommon("yes") : tCommon("no")}</span>;
 	if (typeof value === "string" || typeof value === "number") return <span className="font-mono break-all">{String(value)}</span>;

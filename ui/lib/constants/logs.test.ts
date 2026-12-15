@@ -8,7 +8,6 @@ import {
 	RequestTypeColors,
 	RequestTypeLabels,
 	RequestTypes,
-	RoutingEngineUsedLabels,
 	supportsCountTokens,
 } from "./logs";
 import type { AllowedRequests, ModelProvider } from "@/lib/types/config";

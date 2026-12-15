@@ -176,7 +176,6 @@ export function useRouterConfigForm({ saved, routerId, canUpdate, createDefaults
 	const liveSemantic = watch("semantic");
 	const liveLLM = watch("llm");
 	const liveDecisionProvider = watch("decision.provider");
-	const liveSession = watch("session");
 	const liveKeywords = watch("keywords");
 	const liveSuggestions = watch("suggestions");
 	const liveDecisionModel = watch("decision.model");

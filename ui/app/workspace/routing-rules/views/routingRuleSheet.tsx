@@ -1066,9 +1066,6 @@ function TargetRow({
 	onSetModelPriority,
 }: TargetRowProps) {
 	const { t } = useTranslation("models");
-	const availableKeys = target.provider
-		? allKeys.filter((k) => k.provider === target.provider).map((k) => ({ id: k.key_id, name: k.name }))
-		: [];
 	// Priority strategy has a dedicated priority rank input (bound to target.priority);
 	// weighted/adaptive/group_adaptive show the probability weight input (bound to target.weight).
 	const isPriority = strategy === "priority";

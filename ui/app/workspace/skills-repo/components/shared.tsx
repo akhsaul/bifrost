@@ -526,7 +526,7 @@ export function ReadOnlySkillBody({
 	onSelectFile?: (path: string) => void;
 }) {
 	const { t } = useTranslation("config");
-	const [activeTab, setActiveTab] = useState("preview");
+	const [, setActiveTab] = useState("preview");
 
 	return (
 		<Tabs defaultValue="preview" onValueChange={setActiveTab} className="flex min-h-0 w-full flex-1 flex-col gap-2">

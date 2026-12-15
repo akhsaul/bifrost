@@ -190,10 +190,10 @@ function SortableHeader({
 
 function SkillActionsMenu({
 	skill,
-	hasEditAccess,
+	hasEditAccess: _hasEditAccess,
 	hasDeleteAccess,
 	isDeleting,
-	onEdit,
+	onEdit: _onEdit,
 	onDelete,
 }: {
 	skill: SkillListItem;

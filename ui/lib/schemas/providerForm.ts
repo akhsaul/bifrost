@@ -22,7 +22,6 @@ import {
 	secretVarSchema,
 	traycerKeyConfigComplete,
 	traycerKeyConfigSchema,
-	zedKeyConfigComplete,
 } from "@/lib/types/schemas";
 import { isValidAliases, isValidVertexAuthCredentials } from "@/lib/utils/validation";
 import { validatePatternAlias } from "@/components/modelAccess/utils";

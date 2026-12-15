@@ -21,7 +21,7 @@ export default function ExportSettingsView() {
 			setHasCopied(true);
 			toast.success("Configuration copied to clipboard");
 			setTimeout(() => setHasCopied(false), 2000);
-		} catch (error) {
+		} catch  {
 			toast.error("Failed to copy configuration to clipboard");
 		}
 	}, [formattedConfig]);
@@ -39,7 +39,7 @@ export default function ExportSettingsView() {
 			document.body.removeChild(link);
 			URL.revokeObjectURL(url);
 			toast.success("Downloaded config.json");
-		} catch (error) {
+		} catch  {
 			toast.error("Failed to download configuration");
 		}
 	}, [formattedConfig]);

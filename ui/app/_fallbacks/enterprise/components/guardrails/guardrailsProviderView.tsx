@@ -10,7 +10,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { getErrorMessage, useGetGuardrailsConfigQuery, useUpdateGuardrailsConfigMutation } from "@/lib/store";
 import {
-	GUARDRAILS_PLUGIN_NAME,
 	defaultGuardrailsConfig,
 	type GuardrailPattern,
 	type GuardrailProvider,

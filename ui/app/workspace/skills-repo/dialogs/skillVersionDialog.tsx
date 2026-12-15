@@ -24,12 +24,12 @@ export function SkillVersionsPopover({
 }) {
 	const { t } = useTranslation("config");
 	const [open, setOpen] = useState(false);
-	const [search, setSearch] = useState("");
+	const [search] = useState("");
 	const debouncedSearch = useDebouncedValue(search, 300);
 	const [offset, setOffset] = useState(0);
 	const [accumulated, setAccumulated] = useState<SkillVersionSummary[]>([]);
 
-	const { data, isFetching, isError } = useListSkillVersionsQuery(
+	const { data, isFetching } = useListSkillVersionsQuery(
 		{
 			id: skillId,
 			limit: PAGE_SIZE,

@@ -55,21 +55,23 @@ const RichTextarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
 	({
 		className,
 		variant,
-		innerRef,
+		innerRef: _innerRef,
 		enableVariableClickEdit,
 		suggestions,
 		nestedSuggestions,
 		value = "",
 		onChange,
 		highlightPatterns,
-		suggestionsTrigger: customCompletionsTrigger,
+		suggestionsTrigger: _customCompletionsTrigger,
 		textAreaClassName,
 		noSuggestionText,
 		suggestionDropdownClassName,
 		selectAllByDefault,
 		inlineSuggestionText,
 		...props
-	}) => {
+	},
+	_ref,
+) => {
 		const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 		const preRef = useRef<HTMLPreElement>(null);
 		const [showDropdown, setShowDropdown] = useState(false);
@@ -387,7 +389,7 @@ const RichTextarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
 			}
 		};
 
-		const handleVariableClick = (e: React.MouseEvent, start: number, end: number, text: string) => {
+		const _handleVariableClick = (e: React.MouseEvent, start: number, end: number, text: string) => {
 			e.preventDefault();
 			e.stopPropagation();
 
@@ -466,8 +468,8 @@ const RichTextarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
 			}
 		};
 
-		const handleSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
-			const textarea = e.target as HTMLTextAreaElement;
+		const handleSelect = (_e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+			// no-op
 		};
 
 		const handleBlur = () => {

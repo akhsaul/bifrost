@@ -16,7 +16,6 @@ import {
 	nextSuggestionRun,
 	shouldSeedLLMPrompt,
 	suggestionsFormValues,
-	tierCriteriaFormValues,
 	tierCriteriaReseedValues,
 	tierCriteriaToReseed,
 	toAnalyzerPayload,

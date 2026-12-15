@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildAgentConfig } from "./agentConfigBuilders";
 import { extractModelTrigger, extractReasoningEfforts } from "./agentSetupTypes";
 
-function opencodeModels(extra = {}) {
+function opencodeModels(_extra = {}) {
 	return [
 		{
 			id: "opencode-zen/glm-5.3",

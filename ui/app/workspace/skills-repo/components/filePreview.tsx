@@ -94,10 +94,10 @@ export function FilePreview({
 	file,
 	skillName,
 	mode,
-	onContentChange,
+	onContentChange: _onContentChange,
 	onFileUpdate,
-	editValue,
-	onEditChange,
+	editValue: _editValue,
+	onEditChange: _onEditChange,
 	downloadUrl,
 }: {
 	file: SkillFileEntry;

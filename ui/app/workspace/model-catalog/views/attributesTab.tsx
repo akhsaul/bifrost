@@ -11,7 +11,7 @@ import { ProviderLabels, ProviderName } from "@/lib/constants/logs";
 import { parseAsSafeString } from "@/lib/queryParamsParser";
 import { ModelDetails, useGetModelDetailsQuery, useGetProvidersQuery } from "@/lib/store";
 import { KnownProvider } from "@/lib/types/config";
-import { formatTokenLimitCompact, formatTokenLimitFull, formatTokenPriceCompact } from "@/lib/utils/numbers";
+import { formatTokenLimitCompact, formatTokenLimitFull } from "@/lib/utils/numbers";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { ChevronLeft, ChevronRight, Edit, Search } from "lucide-react";
 import { useQueryStates } from "nuqs";

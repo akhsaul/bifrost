@@ -31,7 +31,6 @@ export default function PromptsViewHeader() {
 		variables,
 		hasChanges,
 		hasVersionChanges,
-		hasSessionChanges,
 		isStreaming,
 		canUpdate,
 	} = usePromptContext();

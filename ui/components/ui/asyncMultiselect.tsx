@@ -393,7 +393,7 @@ export function AsyncMultiSelect<T>(props: AsyncMultiSelectProps<T>) {
 						normalizedSelection = (selection as Option<T>[]) || [];
 					}
 
-					props.onChange && props.onChange(normalizedSelection);
+					props.onChange?.(normalizedSelection);
 				}}
 				formatCreateLabel={props.formatCreateLabel}
 				controlShouldRenderValue={props.controlShouldRenderValue ?? true}
@@ -526,7 +526,7 @@ export function MultiSelectInput<T>(props: AsyncMultiSelectProps<T>) {
 				setValue(newOptions);
 				setInputValue("");
 				event.preventDefault();
-				props.onChange && props.onChange(newOptions);
+				props.onChange?.(newOptions);
 				break;
 			}
 		}
@@ -544,7 +544,7 @@ export function MultiSelectInput<T>(props: AsyncMultiSelectProps<T>) {
 			hideSearchIcon
 			onChange={(newValue) => {
 				setValue(newValue);
-				props.onChange && props.onChange(newValue);
+				props.onChange?.(newValue);
 			}}
 			onKeyDown={handleKeyDown}
 			inputValue={inputValue}
@@ -555,8 +555,6 @@ export function MultiSelectInput<T>(props: AsyncMultiSelectProps<T>) {
 }
 
 function CustomOption<T>(props: OptionProps<Option<T>> & { selectProps: CustomOptionProps & CustomComponentsProps }) {
-	const { Option } = components;
-
 	if (props.selectProps.optionView) {
 		return props.selectProps.optionView(props);
 	}
@@ -620,8 +618,6 @@ function CustomDropdownIndicator<T>(
 }
 
 function CustomMultiValueRemove<T>(props: MultiValueRemoveProps<Option<T>> & { selectProps: CustomComponentsProps }) {
-	const { MultiValueRemove } = components;
-
 	if (props.selectProps.multiValueRemoveView) {
 		return props.selectProps.multiValueRemoveView(props);
 	}
@@ -658,8 +654,6 @@ function CustomGroupHeading<T>(props: GroupHeadingProps<Option<T>> & { selectPro
 }
 
 function CustomGroup<T>(props: GroupProps<Option<T>> & { selectProps: CustomComponentsProps }) {
-	const { Group } = components;
-
 	if (props.selectProps.groupView) {
 		return props.selectProps.groupView(props);
 	}

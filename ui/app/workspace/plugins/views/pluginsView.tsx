@@ -45,7 +45,6 @@ const getPluginTypeColor = (type: PluginType) => {
 
 export default function PluginsView(props: Props) {
 	const { t } = useTranslation("governance");
-	const { t: tCommon } = useTranslation("common");
 	const dispatch = useAppDispatch();
 	const hasUpdatePluginAccess = useRbac(RbacResource.Plugins, RbacOperation.Update);
 	const hasDeletePluginAccess = useRbac(RbacResource.Plugins, RbacOperation.Delete);

@@ -187,7 +187,7 @@ export function HeadersTable<T extends HeaderValue>({
 		onConflictsChange(next, headers, rowOrder(headers, keyOrder.current));
 	};
 	// Track which row to highlight (for scroll-to-existing behavior)
-	const [highlightedRow, setHighlightedRow] = useState<number | null>(null);
+	const [highlightedRow] = useState<number | null>(null);
 	// Refs for each table row to enable scrolling
 	const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
 
@@ -268,7 +268,7 @@ export function HeadersTable<T extends HeaderValue>({
 		onChange(newHeaders, rowOrder(newHeaders, keyOrder.current));
 	};
 
-	const handleValueChange = (currentKey: string, newValue: string | SecretVar, rowIndex: number) => {
+	const handleValueChange = (currentKey: string, newValue: string | SecretVar, _rowIndex: number) => {
 		const newHeaders = { ...value };
 
 		if (isSecretVarMode) {

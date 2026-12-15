@@ -49,7 +49,7 @@ import {
 	Status,
 } from "@/lib/constants/logs";
 import { getLogRoutingPanel } from "@/lib/registries/logs";
-import { useGetLogsQuery, useGetProvidersQuery, useGetUserAgentMappingsQuery, useLazyGetLogRevealMappingQuery } from "@/lib/store";
+import { useGetLogsQuery, useGetProvidersQuery, useLazyGetLogRevealMappingQuery } from "@/lib/store";
 import { COMPLEXITY_MECHANISM_LABELS } from "@/lib/types/complexityRouter";
 import {
 	BatchRequestCounts,
@@ -110,7 +110,6 @@ import {
 	getExternalGuardrailCost,
 	isExternalGuardrailCall,
 	nextSessionLookupStart,
-	isShownMetadataKey,
 	parseRoutingDecisionLine,
 	pickNextSessionLog,
 	resolveRawJsonNoticeState,
@@ -123,17 +122,12 @@ import {
 import LiveSessionView from "../views/liveSessionView";
 import {
 	CollapsibleCode,
-	EncryptedReveal,
 	MessageRow,
 	ResponsesItemRow,
-	ToolNameLabel,
-	extractReasoningParts,
 	extractResponsesText,
 	flattenDeclaredTools,
 	getResponsesRole,
 	messageDotClass,
-	messageRoleLabel,
-	messageToneClass,
 	type MessageRole,
 } from "../views/responsesItemRow";
 import { dateFnsLocale } from "@/lib/i18n/dateLocale";
@@ -870,7 +864,7 @@ export function LogDetailView({
 		typeof batchRawRequest?.input_file_id === "string"
 			? (batchRawRequest.input_file_id as string)
 			: typeof (batchRawRequest?.batch as any)?.inputConfig?.fileName === "string"
-				? ((batchRawRequest?.batch as any).inputConfig.fileName as string)
+				? ((batchRawRequest?.batch as any)?.inputConfig?.fileName as string)
 				: null;
 	const batchRawResponse = useMemo(() => {
 		if (!isBatch || !log.raw_response) return null;
@@ -2937,7 +2931,11 @@ export function LogDetailView({
 											onCheckedChange={(checked) =>
 												setVisibleRoles((prev) => {
 													const next = new Set(prev);
-													checked ? next.add(role) : next.delete(role);
+													if (checked) {
+														next.add(role);
+													} else {
+														next.delete(role);
+													}
 													return next;
 												})
 											}

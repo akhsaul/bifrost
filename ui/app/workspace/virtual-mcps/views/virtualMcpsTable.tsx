@@ -31,7 +31,7 @@ import {
 import { VirtualMCP, VirtualMCPToolSpec } from "@/lib/types/virtualMcps";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { Check, ChevronLeft, ChevronRight, Copy, Loader2, MoreHorizontal, Pencil, Plus, Search, Server, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { getLocale } from "@/lib/i18n";
 import { withBasePath } from "@/lib/utils/basePath";

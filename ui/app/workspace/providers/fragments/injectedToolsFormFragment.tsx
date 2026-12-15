@@ -265,7 +265,6 @@ function InjectedToolRow({ form, index, lockPickers, onRemove }: InjectedToolRow
 
 export function InjectedToolsFormFragment({ provider }: InjectedToolsFormFragmentProps) {
 	const { t } = useTranslation("models");
-	const { t: tc } = useTranslation("common");
 	const dispatch = useAppDispatch();
 	const hasUpdateProviderAccess = useRbac(RbacResource.ModelProvider, RbacOperation.Update);
 	const [updateProvider, { isLoading: isUpdatingProvider }] = useUpdateProviderMutation();

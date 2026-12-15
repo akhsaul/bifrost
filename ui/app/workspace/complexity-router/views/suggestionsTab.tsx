@@ -69,7 +69,7 @@ export default function SuggestionsTab({
 	enabled,
 	lookbackDays,
 	staged,
-	keywords,
+	keywords: _keywords,
 	tierCounts,
 	minSimilarity,
 	draftMinSimilarity,

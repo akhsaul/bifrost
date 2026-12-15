@@ -3,7 +3,7 @@ import BudgetUsageResetDialog from "@/components/ui/budgetUsageResetDialog";
 import { Button } from "@/components/ui/button";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Label } from "@/components/ui/label";
-import { ALL_MODELS_OPTION, ModelSelector } from "@/components/ui/modelSelector";
+import { ModelSelector } from "@/components/ui/modelSelector";
 import MultiBudgetLines from "@/components/ui/multibudgets";
 import NumberAndSelect from "@/components/ui/numberAndSelect";
 import { ProviderSelector } from "@/components/ui/providerSelector";

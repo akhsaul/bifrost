@@ -50,12 +50,13 @@ export function quoteTomlString(value: string): string {
 	const escaped = value
 		.replace(/\\/g, "\\\\")
 		.replace(/"/g, '\\"')
-		.replace(/\x08/g, "\\b")
+		.replaceAll("\b", "\\b")
 		.replace(/\t/g, "\\t")
 		.replace(/\n/g, "\\n")
 		.replace(/\f/g, "\\f")
 		.replace(/\r/g, "\\r")
 		// Any remaining control char (U+0000–U+001F, U+007F) must use the \uXXXX form.
+		// oxlint-disable-next-line no-control-regex
 		.replace(/[\x00-\x1f\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`);
 	return `"${escaped}"`;
 }

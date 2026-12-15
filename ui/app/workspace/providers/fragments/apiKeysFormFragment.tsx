@@ -279,11 +279,9 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 	// Reactive, so the OAuth labels stay truthful. Once a static Cline key is present
 	// the refresh token genuinely is optional, and vice versa.
 	const clineOAuthSuffix = hasClineApiToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
-	const clineKeySuffix = hasClineOAuthRefresh(form.watch("key.cline_key_config.refresh_token")) ? "(Optional)" : "";
 	const codebuddyOAuthSuffix = hasCodeBuddyAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const codebuddyKeySuffix = hasCodeBuddyOAuthRefresh(form.watch("key.codebuddy_key_config.refresh_token")) ? "(Optional)" : "";
 	const codexOAuthSuffix = hasCodexAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
-	const codexKeySuffix = hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) ? "(Optional)" : "";
 	const traycerOAuthSuffix = hasTraycerAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
 	const traycerKeySuffix = hasTraycerOAuthRefresh(form.watch("key.traycer_key_config.refresh_token")) ? "(Optional)" : "";
 	const kiroOAuthSuffix = hasKiroAccessToken(form.watch("key.value")) ? "(Optional)" : "(Required)";
@@ -929,7 +927,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 1;
 			});
-		} catch (err: any) {
+		} catch  {
 			// A single failed poll (network blip, 5xx) must not kill the flow;
 			// the next tick retries. Only expired/denied stop it, via the body above.
 			if (!clinePollActive.current) return;
@@ -1123,7 +1121,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 2;
 			});
-		} catch (err: any) {
+		} catch  {
 			if (!codebuddyPollActive.current) return;
 		}
 	};
@@ -1214,7 +1212,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 				}
 				return s - 5;
 			});
-		} catch (err: any) {
+		} catch  {
 			if (!traycerPollActive.current) return;
 		}
 	};
@@ -3575,7 +3573,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 
 					{codexAuthType === "oauth" ? (
 						<div className="bg-muted/20 space-y-4 rounded-md border p-4">
-							{Boolean(hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) || form.watch("key.value")?.value) ? (
+							{hasCodexOAuthRefresh(form.watch("key.codex_key_config.refresh_token")) || form.watch("key.value")?.value ? (
 								<div className="flex flex-col gap-3">
 									<div className="flex items-center gap-3 rounded-md border border-green-200 bg-green-50 p-3 text-green-700 dark:border-green-800/40 dark:bg-green-950/40 dark:text-green-400">
 										<CheckCircle2 className="h-5 w-5 shrink-0" />
@@ -5215,9 +5213,7 @@ export function ApiKeyFormFragment({ control, providerName, baseProviderType, fo
 
 					{antigravityAuthType === "oauth" ? (
 						<div className="bg-muted/20 space-y-4 rounded-md border p-4">
-							{Boolean(
-								hasAntigravityOAuthRefresh(form.watch("key.antigravity_key_config.refresh_token")) || form.watch("key.value")?.value,
-							) ? (
+							{hasAntigravityOAuthRefresh(form.watch("key.antigravity_key_config.refresh_token")) || form.watch("key.value")?.value ? (
 								<div className="flex flex-col gap-3">
 									<div className="flex items-center gap-3 rounded-md border border-green-200 bg-green-50 p-3 text-green-700 dark:border-green-800/40 dark:bg-green-950/40 dark:text-green-400">
 										<CheckCircle2 className="h-5 w-5 shrink-0" />

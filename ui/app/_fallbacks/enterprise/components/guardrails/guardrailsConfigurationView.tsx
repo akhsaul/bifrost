@@ -15,7 +15,6 @@ import {
 	useGetModelConfigsQuery,
 } from "@/lib/store";
 import {
-	GUARDRAILS_PLUGIN_NAME,
 	defaultGuardrailsConfig,
 	type GuardrailProvider,
 	type GuardrailRule,
@@ -44,7 +43,6 @@ import { toast } from "sonner";
 import { lazy, Suspense } from "react";
 import { RuleGroupType } from "react-querybuilder";
 import { CELBuilderMode } from "@/components/ui/custom/celBuilder";
-import { isValidRuleGroupType } from "@/lib/utils/routingRuleGroupQuery";
 
 const CELRuleBuilderLazy = lazy(() =>
 	import("./celRuleBuilderGuardrails").then((mod) => ({
@@ -323,7 +321,7 @@ function RuleSheet({ open, onOpenChange, rule, providers, onSave, isSaving }: Ru
 	const [formState, setFormState] = useState<GuardrailRule | null>(null);
 	const [query, setQuery] = useState<RuleGroupType>(defaultQuery);
 	const [conditionMode, setConditionMode] = useState<CELBuilderMode>("builder");
-	const [builderKey, setBuilderKey] = useState(0);
+	const [, setBuilderKey] = useState(0);
 	const [celError, setCelError] = useState<string | null>(null);
 
 	const { data: providersList } = useGetProvidersQuery();

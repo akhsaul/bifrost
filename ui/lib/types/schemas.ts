@@ -2071,6 +2071,7 @@ const utf8Length = (value: string) => new TextEncoder().encode(value).length;
 // as "/"), so the raw text is checked first. urlAuthority returns the authority as
 // written, or null when the value has no "scheme://" or contains a control character.
 function urlAuthority(value: string): string | null {
+	// oxlint-disable-next-line no-control-regex
 	if (/[\x00-\x1f\x7f]/.test(value)) return null;
 	const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value);
 	return match ? match[1] : null;

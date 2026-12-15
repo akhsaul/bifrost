@@ -92,7 +92,6 @@ function WebhookActionsMenu({
 	onViewDeliveries: (endpoint: WebhookEndpoint) => void;
 }) {
 	const { t } = useTranslation("governance");
-	const { t: tCommon } = useTranslation("common");
 	const [isOpen, setIsOpen] = useState(false);
 
 	return (

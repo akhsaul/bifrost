@@ -24,14 +24,12 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MultiBudgetLines from "@/components/ui/multibudgets";
-import { MultiSelect } from "@/components/ui/multiSelect";
 import NumberAndSelect from "@/components/ui/numberAndSelect";
 import { ProviderConfigsEditor } from "@/components/ui/providerConfigsEditor";
 import { HeadersTable } from "@/components/ui/headersTable";
 import { DottedSeparator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import Toggle from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -867,37 +865,6 @@ export default function VirtualKeySheet({ virtualKey, defaultOwner, onSave, onCa
 		hasAnyAlignableBudget ||
 		hasAnyAlignableRateLimit ||
 		calendarWindowDurations(providerConfigs).some((duration) => supportsCalendarAlignment(duration) || isMultiUnitDuration(duration));
-
-	// Handle adding a new MCP client configuration
-	const handleAddMCPClient = (mcpClientName: string) => {
-		const existingConfig = mcpConfigs.find((config) => config.mcp_client_name === mcpClientName);
-		if (existingConfig) {
-			toast.error(t("virtualKeys.mcpAlreadyConfigured"));
-			return;
-		}
-
-		const newConfig = {
-			mcp_client_name: mcpClientName,
-			tools_to_execute: ["*"],
-		};
-
-		form.setValue("mcpConfigs", [...mcpConfigs, newConfig], {
-			shouldDirty: true,
-		});
-	};
-
-	// Handle removing an MCP client configuration
-	const handleRemoveMCPClient = (index: number) => {
-		const updatedConfigs = mcpConfigs.filter((_, i) => i !== index);
-		form.setValue("mcpConfigs", updatedConfigs, { shouldDirty: true });
-	};
-
-	// Handle updating MCP client configuration
-	const handleUpdateMCPConfig = (index: number, field: keyof (typeof mcpConfigs)[0], value: any) => {
-		const updatedConfigs = [...mcpConfigs];
-		updatedConfigs[index] = { ...updatedConfigs[index], [field]: value };
-		form.setValue("mcpConfigs", updatedConfigs, { shouldDirty: true });
-	};
 
 	const [showCalendarAlignWarning, setShowCalendarAlignWarning] = useState(false);
 	const [showReassignTeamWarning, setShowReassignTeamWarning] = useState(false);

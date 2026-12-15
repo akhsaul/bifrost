@@ -165,7 +165,6 @@ export default function TeamsTable({
 	onDialogClose,
 }: TeamsTableProps) {
 	const { t } = useTranslation("governance");
-	const { t: tCommon } = useTranslation("common");
 	const showTeamSheet = selectedTeamId !== null && selectedTeamId !== "";
 	const editingTeam = selectedTeamId && selectedTeamId !== "new" ? (teams.find((t) => t.id === selectedTeamId) ?? null) : null;
 

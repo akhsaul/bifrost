@@ -29,13 +29,6 @@ import { ArrowDown, Clock, Database, History, Loader2, SquarePen, X } from "luci
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-const STARTERS = [
-	"What did I spend on each provider in the last 7 days?",
-	"Which model had the worst p99 latency yesterday?",
-	"Who are my top 5 users by cost this week?",
-	"Show me failed requests in the last 24 hours",
-];
-
 export default function WarpPanel() {
 	const { t } = useTranslation("shell");
 	const starters = [t("warp.starters.spend"), t("warp.starters.latency"), t("warp.starters.users"), t("warp.starters.failed")];

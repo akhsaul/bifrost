@@ -7,7 +7,6 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Switch } from "@/components/ui/switch";
 import { RelayRouteMethods, type RelayUsageConfig } from "@/lib/types/relays";
 import { relayRouteFormSchemaFor, relayUsageUnitsPathError } from "@/lib/types/schemas";
-import i18n from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { cleanUsage, routeBillableByDefault, withoutPricing } from "@/lib/utils/relayForm";
 import { zodResolver } from "@hookform/resolvers/zod";

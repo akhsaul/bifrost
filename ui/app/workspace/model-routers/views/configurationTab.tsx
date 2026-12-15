@@ -22,7 +22,7 @@ const DESCRIPTION_KEYS = {
 export function ConfigurationTab({ config }: { config: RouterConfigForm }) {
 	const { t } = useTranslation("models");
 	const { t: tcpx } = useTranslation("models", { keyPrefix: "routing.complexityUi" });
-	const { live, derived, saved, staging, canUpdate, isSaving, canSave } = config;
+	const { live, derived, saved, staging, isSaving, canSave } = config;
 	const classifier = live.classifier;
 	const savedClassifier = saved ? toFormValues(saved).classifier : classifier;
 
