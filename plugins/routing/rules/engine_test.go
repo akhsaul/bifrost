@@ -2662,6 +2662,7 @@ func TestEvaluateRoutingRules_ChainRuleUsesLastMatchedRuleFallbacks(t *testing.T
 			require.NoError(t, err)
 			require.NotNil(t, decision)
 			assert.Equal(t, "chain-fb-b", decision.MatchedRuleID)
+			assert.Equal(t, "gpt-4-turbo", decision.FallbackModel)
 			assert.Equal(t, tc.want, resolvedFallbacks(decision.Fallbacks))
 		})
 	}

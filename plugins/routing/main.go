@@ -686,9 +686,13 @@ func (p *RoutingPlugin) applyRoutingRules(ctx *schemas.BifrostContext, req *sche
 
 	schemas.AppendToContextList(ctx, schemas.BifrostContextKeyRoutingEnginesUsed, schemas.RoutingEngineRoutingRule)
 
-	// Add fallbacks if present; fill in the incoming model for fallbacks that omit it
+	// Add fallbacks if present; fill in the model entering the matched rule step for fallbacks that omit it
 	if len(decision.Fallbacks) > 0 {
-		req.SetFallbacks(resolveRuleFallbacks(ctx, schemas.RoutingEngineRoutingRule, "Rule '"+decision.MatchedRuleName+"'", decision.Fallbacks, model))
+		fallbackModel := decision.FallbackModel
+		if fallbackModel == "" {
+			fallbackModel = model
+		}
+		req.SetFallbacks(resolveRuleFallbacks(ctx, schemas.RoutingEngineRoutingRule, "Rule '"+decision.MatchedRuleName+"'", decision.Fallbacks, fallbackModel))
 	}
 
 	// Pin specific API key by ID if the routing rule specifies one. This uses a dedicated,

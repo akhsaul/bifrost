@@ -583,7 +583,9 @@ func TestProxyEngine_PriorityStrategyTargetFallbacksAndExplicitFallbacks(t *test
 		{Fallback: schemas.Fallback{Provider: "antigravity"}},
 	}, decision.Fallbacks)
 
-	// Model-less fallbacks must inherit TargetModel (e.g. from a chained rule) before clientModel.
+	// Model-less fallbacks inherit FallbackModel (the model entering the matched rule step)
+	// or fall back to TargetModel when not overridden before clientModel.
+	decision.FallbackModel = ""
 	decision.TargetModel = "gemini-4-hydrogen-low"
 	resolvedFallbacks := decision.ResolveFallbacks("gemini-4-neon-medium")
 	assert.Equal(t, []schemas.Fallback{
@@ -591,4 +593,88 @@ func TestProxyEngine_PriorityStrategyTargetFallbacksAndExplicitFallbacks(t *test
 		{Provider: "antigravity", Model: "gemini-4-hydrogen-low", KeyID: "key-3"},
 		{Provider: "antigravity", Model: "gemini-4-hydrogen-low"},
 	}, resolvedFallbacks)
+}
+
+func TestProxyEngine_ModelLessFallbacksPreserveStepModelNotTargetOverride(t *testing.T) {
+	p1, p2, p3 := 1, 2, 3
+	proxyRules := []configstoreTables.TableProxyRule{
+		{
+			ID:            "rule-chain-commit",
+			Name:          "agy-cli for git commit",
+			Enabled:       bifrost.Ptr(true),
+			Priority:      1,
+			ChainRule:     true,
+			CelExpression: `model == "gemini-4-neon-medium" && headers["x-chain"] == "commit"`,
+			Targets: []configstoreTables.TableProxyTarget{
+				{ID: "tc1", Model: bifrost.Ptr("gemini-4-hydrogen-low"), Weight: 1},
+			},
+		},
+		{
+			ID:            "rule-hydrogen",
+			Name:          "agy-cli for hydrogen",
+			Enabled:       bifrost.Ptr(true),
+			Priority:      2,
+			Strategy:      "priority",
+			CelExpression: `model.contains("gemini-4-hydrogen")`,
+			Targets: []configstoreTables.TableProxyTarget{
+				{ID: "th1", Provider: bifrost.Ptr("gemini-web"), Model: bifrost.Ptr("gemini-4-hydrogen"), KeyID: bifrost.Ptr("gw-1"), Priority: &p1, Weight: 1},
+				{ID: "th2", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("ag-1"), Priority: &p2, Weight: 1},
+			},
+			ParsedFallbacks: []configstoreTables.RoutingFallback{
+				{Fallback: schemas.Fallback{Provider: "antigravity"}},
+			},
+		},
+		{
+			ID:            "rule-neon",
+			Name:          "agy-cli for neon",
+			Enabled:       bifrost.Ptr(true),
+			Priority:      3,
+			Strategy:      "priority",
+			CelExpression: `model.contains("gemini-4-neon")`,
+			Targets: []configstoreTables.TableProxyTarget{
+				{ID: "tn1", Provider: bifrost.Ptr("gemini-web"), Model: bifrost.Ptr("gemini-4-neon"), KeyID: bifrost.Ptr("gw-1"), Priority: &p1, Weight: 1},
+				{ID: "tn2", Provider: bifrost.Ptr("gemini-web"), Model: bifrost.Ptr("gemini-4-neon"), KeyID: bifrost.Ptr("gw-2"), Priority: &p2, Weight: 1},
+				{ID: "tn3", Provider: bifrost.Ptr("antigravity"), KeyID: bifrost.Ptr("ag-1"), Priority: &p3, Weight: 1},
+			},
+			ParsedFallbacks: []configstoreTables.RoutingFallback{
+				{Fallback: schemas.Fallback{Provider: "antigravity"}},
+			},
+		},
+	}
+
+	engine, err := NewEngine(&mockRuleProvider{rules: proxyRules}, nil)
+	require.NoError(t, err)
+
+	// 1. Direct match on rule-neon: gemini-web overrides model to gemini-4-neon,
+	// while model-less antigravity fallbacks must keep clientModel (gemini-4-neon-medium).
+	decNeon, err := engine.Evaluate(context.Background(), &EvaluationContext{
+		Model: "gemini-4-neon-medium",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, decNeon)
+	assert.Equal(t, schemas.ModelProvider("gemini-web"), decNeon.TargetProvider)
+	assert.Equal(t, "gemini-4-neon", decNeon.TargetModel)
+	assert.Equal(t, "gemini-4-neon-medium", decNeon.FallbackModel)
+	assert.Equal(t, []schemas.Fallback{
+		{Provider: "gemini-web", Model: "gemini-4-neon", KeyID: "gw-2"},
+		{Provider: "antigravity", Model: "gemini-4-neon-medium", KeyID: "ag-1"},
+		{Provider: "antigravity", Model: "gemini-4-neon-medium"},
+	}, decNeon.ResolveFallbacks("gemini-4-neon-medium"))
+
+	// 2. Chained match: rule-chain-commit rewrites model to gemini-4-hydrogen-low,
+	// then rule-hydrogen picks gemini-web/gemini-4-hydrogen; model-less antigravity
+	// fallbacks must inherit gemini-4-hydrogen-low (step model), not gemini-4-hydrogen.
+	decChain, err := engine.Evaluate(context.Background(), &EvaluationContext{
+		Model:   "gemini-4-neon-medium",
+		Headers: map[string]string{"x-chain": "commit"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, decChain)
+	assert.Equal(t, schemas.ModelProvider("gemini-web"), decChain.TargetProvider)
+	assert.Equal(t, "gemini-4-hydrogen", decChain.TargetModel)
+	assert.Equal(t, "gemini-4-hydrogen-low", decChain.FallbackModel)
+	assert.Equal(t, []schemas.Fallback{
+		{Provider: "antigravity", Model: "gemini-4-hydrogen-low", KeyID: "ag-1"},
+		{Provider: "antigravity", Model: "gemini-4-hydrogen-low"},
+	}, decChain.ResolveFallbacks("gemini-4-neon-medium"))
 }

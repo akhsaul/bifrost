@@ -158,6 +158,7 @@ func (s *routingRuleSource) GetProgram(ctx context.Context, rule Rule) (cel.Prog
 type Decision struct {
 	Provider        string                              // Primary provider (e.g., "openai", "azure")
 	Model           string                              // Model to use (or empty to use original)
+	FallbackModel   string                              // Effective model entering the matched rule step (for model-less fallbacks)
 	ModelOverridden bool                                // True when any matched target in the rule/chain specified a non-empty Model
 	KeyID           string                              // Optional: pin a specific API key by UUID ("" = no pin)
 	Fallbacks       []configstoreTables.RoutingFallback // Fallback chain, each optionally pinning a provider key
@@ -591,6 +592,7 @@ func (re *Engine) EvaluateRules(ctx *schemas.BifrostContext, routingCtx *Evaluat
 				stepDecision = &Decision{
 					Provider:        provider,
 					Model:           model,
+					FallbackModel:   currentModel,
 					ModelOverridden: modelOverridden,
 					KeyID:           keyID,
 					Fallbacks:       combinedFallbacks,

@@ -24,6 +24,7 @@ type EvaluationContext struct {
 type ProxyDecision struct {
 	TargetProvider        schemas.ModelProvider               `json:"target_provider"`
 	TargetModel           string                              `json:"target_model"`
+	FallbackModel         string                              `json:"fallback_model,omitempty"`
 	TargetModelOverridden bool                                `json:"target_model_overridden"`
 	TargetKeyID           string                              `json:"target_key_id"`
 	Fallbacks             []configstoreTables.RoutingFallback `json:"fallbacks,omitempty"`
@@ -33,13 +34,18 @@ type ProxyDecision struct {
 }
 
 // ResolveFallbacks converts the decision's fallbacks into schemas.Fallback entries.
-// Any fallback that omits a model inherits TargetModel (e.g. a chained rule rewrite)
-// before falling back to the original clientModel.
+// Any fallback that omits a model inherits FallbackModel (the model entering the
+// matched rule step, preserving prior chain_rule rewrites without leaking a
+// winning target's provider-specific model override) before falling back to
+// TargetModel (when not overridden) or the original clientModel.
 func (d *ProxyDecision) ResolveFallbacks(clientModel string) []schemas.Fallback {
 	if d == nil || len(d.Fallbacks) == 0 {
 		return nil
 	}
-	defaultModel := d.TargetModel
+	defaultModel := d.FallbackModel
+	if defaultModel == "" && !d.TargetModelOverridden {
+		defaultModel = d.TargetModel
+	}
 	if defaultModel == "" {
 		defaultModel = clientModel
 	}

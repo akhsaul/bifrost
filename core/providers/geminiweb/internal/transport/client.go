@@ -49,6 +49,7 @@ type UpstreamError struct {
 	Code       string
 	Headers    map[string]string
 	Cause      error
+	PreHeader  bool
 }
 
 func (e *UpstreamError) Error() string {
@@ -74,6 +75,20 @@ func NewUpstreamError(msg string, status int, code string, headers map[string]st
 		Headers:    headers,
 		Cause:      cause,
 	}
+}
+
+// ShouldRetryFreshSocket reports whether err failed before HTTP response headers
+// arrived (first-byte timeout or pre-header transport error) and warrants a
+// single retry on a fresh socket.
+func ShouldRetryFreshSocket(err error) bool {
+	var ue *UpstreamError
+	if !errors.As(err, &ue) {
+		return false
+	}
+	if ue.Code == "upstream_connect_timeout" {
+		return true
+	}
+	return ue.PreHeader && ue.Code == "upstream_transport_error"
 }
 
 // ResolveProfile maps a profile name to a bogdanfinn/tls-client ClientProfile.
@@ -148,10 +163,11 @@ type ClientConfig struct {
 // StealthClient is an isolated, per-account HTTP/2 + uTLS client that reproduces
 // a single Chrome BrowserContext's network stack without launching a browser.
 type StealthClient struct {
-	mu      sync.Mutex
-	cfg     ClientConfig
-	client  Doer
-	dumpSeq atomic.Uint64
+	mu       sync.Mutex
+	cfg      ClientConfig
+	client   Doer
+	dumpSeq  atomic.Uint64
+	inFlight atomic.Int32
 }
 
 // NewStealthClient creates an isolated StealthClient for one Google account.
@@ -226,6 +242,16 @@ func (sc *StealthClient) getDoer() Doer {
 	return sc.client
 }
 
+// FirstByteTimeout returns the configured default first-byte deadline.
+func (sc *StealthClient) FirstByteTimeout() time.Duration {
+	if sc == nil {
+		return 0
+	}
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.cfg.FirstByteTimeout
+}
+
 // ProxyURL returns the proxy this client routes through, or "" when it dials
 // directly. It exists so callers can verify which egress an account uses.
 func (sc *StealthClient) ProxyURL() string {
@@ -286,6 +312,8 @@ func (sc *StealthClient) Do(ctx context.Context, opts RequestOptions) (*Response
 	if err := ctx.Err(); err != nil {
 		return nil, NewUpstreamError("request cancelled", 499, "client_cancelled", nil, err)
 	}
+	sc.inFlight.Add(1)
+	defer sc.inFlight.Add(-1)
 	if opts.FreshSocket {
 		sc.ResetConnections()
 	}
@@ -436,14 +464,14 @@ func (sc *StealthClient) Do(ctx context.Context, opts RequestOptions) (*Response
 				timedOutFirstByte.Store(true)
 			}
 			if received && err != nil {
-				return nil, sc.classifyErr(err, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil)
+				return nil, sc.classifyErr(err, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil, true)
 			}
-			return nil, sc.classifyErr(reqCtx.Err(), ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil)
+			return nil, sc.classifyErr(reqCtx.Err(), ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil, true)
 		}
 	}
 	if err != nil {
 		fbDisarm()
-		return nil, sc.classifyErr(err, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil)
+		return nil, sc.classifyErr(err, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil, true)
 	}
 	if fbDisarm() {
 		// The first-byte timer won the race: it fired before we observed these
@@ -452,7 +480,7 @@ func (sc *StealthClient) Do(ctx context.Context, opts RequestOptions) (*Response
 		// a generic transport error, and release the body.
 		timedOutFirstByte.Store(true)
 		_ = resp.Body.Close()
-		return nil, sc.classifyErr(reqCtx.Err(), ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil)
+		return nil, sc.classifyErr(reqCtx.Err(), ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, nil, true)
 	}
 	stopBodyCancel := context.AfterFunc(reqCtx, func() {
 		_ = resp.Body.Close()
@@ -587,7 +615,7 @@ func (sc *StealthClient) Do(ctx context.Context, opts RequestOptions) (*Response
 			if errors.Is(rerr, io.EOF) {
 				break
 			}
-			return nil, sc.classifyErr(rerr, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, respHeaders)
+			return nil, sc.classifyErr(rerr, ctx, reqCtx, &timedOutFirstByte, &stalled, stallTimeout, respHeaders, false)
 		}
 	}
 
@@ -610,14 +638,19 @@ func (sc *StealthClient) classifyErr(
 	timedOutFirstByte, stalled *atomic.Bool,
 	stallTimeout time.Duration,
 	headers map[string]string,
+	preHeader bool,
 ) error {
 	if callerCtx != nil && callerCtx.Err() != nil {
 		return NewUpstreamError("request cancelled", 499, "client_cancelled", headers, err)
 	}
-	// Deliberately no connection reset here. A cancellation, a per-request
-	// timeout, or a body stall says nothing about the shared per-account pool:
-	// peers may be streaming over it right now. Callers that want a clean socket
-	// after a same-account retry ask for it explicitly via RequestOptions.FreshSocket.
+	// Only reset connections directly here when no peer request is currently in
+	// flight on this StealthClient; otherwise leave active peer streams intact and
+	// let callers recover via RequestOptions.FreshSocket on retry.
+	resetIfSoleInFlight := func() {
+		if preHeader && sc.inFlight.Load() == 1 && sc.cfg.CustomDoer == nil {
+			sc.ResetConnections()
+		}
+	}
 	if stalled.Load() {
 		secs := int(stallTimeout.Seconds())
 		if secs <= 0 {
@@ -632,7 +665,10 @@ func (sc *StealthClient) classifyErr(
 		)
 	}
 	if timedOutFirstByte.Load() {
-		return NewUpstreamError("upstream HTTPS first-byte timeout", 504, "upstream_connect_timeout", headers, err)
+		resetIfSoleInFlight()
+		ue := NewUpstreamError("upstream HTTPS first-byte timeout", 504, "upstream_connect_timeout", headers, err)
+		ue.PreHeader = true
+		return ue
 	}
 	if reqCtx != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
 		return NewUpstreamError("upstream HTTPS timeout", 504, "upstream_timeout", headers, err)
@@ -642,9 +678,18 @@ func (sc *StealthClient) classifyErr(
 		if ue.Headers == nil {
 			ue.Headers = headers
 		}
+		if preHeader {
+			ue.PreHeader = true
+			if ue.Code == "upstream_connect_timeout" || ue.Code == "upstream_transport_error" {
+				resetIfSoleInFlight()
+			}
+		}
 		return ue
 	}
-	return NewUpstreamError(err.Error(), 502, "upstream_transport_error", headers, err)
+	resetIfSoleInFlight()
+	out := NewUpstreamError(err.Error(), 502, "upstream_transport_error", headers, err)
+	out.PreHeader = preHeader
+	return out
 }
 
 // isHeartbeatOrLengthChunk mirrors browser-transport.js's stall-timer check:

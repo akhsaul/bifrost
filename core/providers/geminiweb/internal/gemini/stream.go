@@ -132,7 +132,7 @@ func (ac *AccountClient) uploadFileLocked(ctx context.Context, sc *transport.Ste
 	body.Write(data)
 	fmt.Fprintf(&body, "\r\n--%s--\r\n", boundary)
 
-	res, err := sc.Do(ctx, transport.RequestOptions{
+	res, err := doPreHeaderRetry(ctx, sc, transport.RequestOptions{
 		Method: "POST",
 		URL:    "https://content-push.googleapis.com/upload",
 		Kind:   transport.ReqKindCORS,
@@ -147,7 +147,7 @@ func (ac *AccountClient) uploadFileLocked(ctx context.Context, sc *transport.Ste
 		},
 		Body:    body.Bytes(),
 		Timeout: 60 * time.Second,
-	})
+	}, 15*time.Second, 25*time.Second)
 	if err == nil {
 		ac.absorbAndPersistCookiesWithGen(res.SetCookies, startGen, true)
 		trimmed := strings.TrimSpace(res.Body)
@@ -176,14 +176,14 @@ func (ac *AccountClient) uploadFileLocked(ctx context.Context, sc *transport.Ste
 	if pctx != "" {
 		initHeaders["x-client-pctx"] = pctx
 	}
-	initRes, initErr := sc.Do(ctx, transport.RequestOptions{
+	initRes, initErr := doPreHeaderRetry(ctx, sc, transport.RequestOptions{
 		Method:  "POST",
 		URL:     "https://push.clients6.google.com/upload/",
 		Kind:    transport.ReqKindCORS,
 		Headers: initHeaders,
 		Body:    []byte("File name: " + safeName),
 		Timeout: 30 * time.Second,
-	})
+	}, 15*time.Second, 25*time.Second)
 	if initErr == nil {
 		ac.absorbAndPersistCookiesWithGen(initRes.SetCookies, startGen, true)
 		uploadURL := initRes.Headers["x-goog-upload-url"]
@@ -206,14 +206,14 @@ func (ac *AccountClient) uploadFileLocked(ctx context.Context, sc *transport.Ste
 			if pctx != "" {
 				putHeaders["x-client-pctx"] = pctx
 			}
-			putRes, putErr := sc.Do(ctx, transport.RequestOptions{
+			putRes, putErr := doPreHeaderRetry(ctx, sc, transport.RequestOptions{
 				Method:  "POST",
 				URL:     uploadURL,
 				Kind:    transport.ReqKindCORS,
 				Headers: putHeaders,
 				Body:    data,
 				Timeout: 60 * time.Second,
-			})
+			}, 15*time.Second, 25*time.Second)
 			if putErr == nil {
 				ac.absorbAndPersistCookiesWithGen(putRes.SetCookies, startGen, true)
 				trimmed := strings.TrimSpace(putRes.Body)
@@ -572,6 +572,14 @@ func (ac *AccountClient) streamGenerateLocked(
 		return nil
 	}
 
+	// On the initial attempt, cap FirstByteTimeout at the transport default (0 -> 25s)
+	// so a dead pooled socket fails fast and retries on a fresh socket; on the fresh-socket
+	// retry, honor opts.StallTimeout if configured for slow upstream responses.
+	streamFirstByteTimeout := time.Duration(0)
+	if opts.FreshSocket && opts.StallTimeout > 0 {
+		streamFirstByteTimeout = opts.StallTimeout
+	}
+	headersSeen := false
 	postStartedAt := time.Now()
 	res, err := sc.Do(noFrameCtx, transport.RequestOptions{
 		Method:           "POST",
@@ -580,9 +588,10 @@ func (ac *AccountClient) streamGenerateLocked(
 		Headers:          headers,
 		Body:             []byte(form.Encode()),
 		FreshSocket:      opts.FreshSocket,
-		FirstByteTimeout: opts.StallTimeout,
+		FirstByteTimeout: streamFirstByteTimeout,
 		StallTimeout:     opts.StallTimeout,
 		OnHeaders: func(status int) {
+			headersSeen = true
 			// Headers are in: the body phase starts now, so the no-frame deadline
 			// covers the body only and cannot race the transport first-byte timer.
 			// A non-200 response has no frame stream to watch; its body is an
@@ -637,6 +646,11 @@ func (ac *AccountClient) streamGenerateLocked(
 	}
 
 	if err != nil {
+		if !headersSeen && !opts.FreshSocket && ctx.Err() == nil && transport.ShouldRetryFreshSocket(err) {
+			retryOpts := opts
+			retryOpts.FreshSocket = true
+			return ac.streamGenerateLocked(ctx, sc, leasedCookie, prompt, retryOpts, onFrame)
+		}
 		// The watchdog cancels the request context, so the transport reports the
 		// failure as an ordinary cancellation. The expiry flag is what turns it
 		// into a retryable stall instead of a client_cancelled that no failover

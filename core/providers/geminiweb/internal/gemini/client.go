@@ -750,13 +750,13 @@ func (ac *AccountClient) bootstrapOnClient(ctx context.Context, sc *transport.St
 				return res, chainGen, nil
 			}
 			ac.mu.RUnlock()
-			hopRes, err := sc.Do(ctx, transport.RequestOptions{
+			hopRes, err := doPreHeaderRetry(ctx, sc, transport.RequestOptions{
 				Method:  "GET",
 				URL:     curURL,
 				Kind:    transport.ReqKindNavigate,
 				Headers: map[string]string{"cookie": cookie},
 				Timeout: 30 * time.Second,
-			})
+			}, 12*time.Second, 18*time.Second)
 			if err != nil {
 				return nil, chainGen, err
 			}
@@ -1178,19 +1178,49 @@ func (ac *AccountClient) doBatchExec(ctx context.Context, sc *transport.StealthC
 		headers["authorization"] = auth
 	}
 
-	res, err := sc.Do(ctx, transport.RequestOptions{
+	res, err := doPreHeaderRetry(ctx, sc, transport.RequestOptions{
 		Method:  "POST",
 		URL:     Origin + "/_/BardChatUi/data/batchexecute?" + q.Encode(),
 		Kind:    transport.ReqKindCORS,
 		Headers: headers,
 		Body:    []byte(form.Encode()),
 		Timeout: 30 * time.Second,
-	})
+	}, 12*time.Second, 18*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	ac.absorbAndPersistCookiesWithGen(res.SetCookies, startGen, true)
 	return res, nil
+}
+
+// doPreHeaderRetry executes sc.Do and retries once with FreshSocket=true if the
+// request fails before HTTP response headers arrive (e.g., stale pooled HTTP/2 socket).
+func doPreHeaderRetry(
+	ctx context.Context,
+	sc *transport.StealthClient,
+	opts transport.RequestOptions,
+	initialFirstByte, retryFirstByte time.Duration,
+) (*transport.Response, error) {
+	clampFirstByte := func(d time.Duration) time.Duration {
+		if cfgFB := sc.FirstByteTimeout(); cfgFB > 0 && (d <= 0 || cfgFB < d) {
+			return cfgFB
+		}
+		return d
+	}
+	if !opts.FreshSocket && initialFirstByte > 0 && opts.FirstByteTimeout == 0 {
+		opts.FirstByteTimeout = clampFirstByte(initialFirstByte)
+	}
+	res, err := sc.Do(ctx, opts)
+	if err == nil || opts.FreshSocket || (ctx != nil && ctx.Err() != nil) || !transport.ShouldRetryFreshSocket(err) {
+		return res, err
+	}
+	opts.FreshSocket = true
+	if retryFirstByte > 0 {
+		opts.FirstByteTimeout = clampFirstByte(retryFirstByte)
+	} else {
+		opts.FirstByteTimeout = 0
+	}
+	return sc.Do(ctx, opts)
 }
 
 // ParseBatch parses a batchexecute response body into BatchEntry items.

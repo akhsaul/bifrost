@@ -426,6 +426,7 @@ func (e *Engine) Evaluate(ctx context.Context, evalCtx *EvaluationContext) (*Pro
 	return &ProxyDecision{
 		TargetProvider:        schemas.ModelProvider(decision.Provider),
 		TargetModel:           decision.Model,
+		FallbackModel:         decision.FallbackModel,
 		TargetModelOverridden: decision.ModelOverridden,
 		TargetKeyID:           decision.KeyID,
 		Fallbacks:             decision.Fallbacks,
