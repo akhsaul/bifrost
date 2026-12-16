@@ -162,7 +162,6 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 									const isFiveHour = bucket.window === "5h" || bucket.bucket_id?.includes("5h");
 									const resetFormatted = formatResetTime(bucket.reset_time);
 									const usageLabel = bucket.usage_label?.trim() ?? "";
-									const bucketDescription = bucket.description?.trim() ?? "";
 									return (
 										<div key={bucket.bucket_id || `${group.display_name}-${bucket.window}`} className="flex flex-col gap-1">
 											<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
@@ -172,20 +171,15 @@ function KeyQuotaCard({ summary, keyName, validationRequired = false }: KeyQuota
 													</span>
 													{resetFormatted && <span className="text-muted-foreground text-[11px]">(Resets at {resetFormatted})</span>}
 												</div>
-												<div className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 font-mono text-xs">
-													{usageLabel && <span className="text-muted-foreground">{usageLabel}</span>}
-													<span
-														className={
-															isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
-														}
-													>
-														{(fraction * 100).toFixed(1)}% Remaining
-													</span>
-												</div>
+												{usageLabel && <span className="text-muted-foreground font-mono text-xs">{usageLabel}</span>}
+												<span
+													className={`shrink-0 font-mono text-xs ${
+														isFiveHour ? `font-semibold ${fraction < 0.2 ? "text-rose-600" : "text-amber-600"}` : "text-muted-foreground"
+													}`}
+												>
+													{(fraction * 100).toFixed(1)}% Remaining
+												</span>
 											</div>
-											{bucketDescription && (
-												<p className="text-muted-foreground text-[11px] leading-snug break-words">{bucketDescription}</p>
-											)}
 											<Progress value={fraction * 100} className="h-2" />
 										</div>
 									);
