@@ -223,3 +223,81 @@ func TestLLMStatRecords_SurviveDeletionsAndBackfillIdempotently(t *testing.T) {
 		assert.True(t, st.Completed)
 	}
 }
+
+func TestGetStats_FallsBackFromStatRecordsForGuardrailAndSafeguardFilters(t *testing.T) {
+	ctx := context.Background()
+	store := newStatsTestRDBStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	ruleID := uint(42)
+	profileID := uint(7)
+	enforced := true
+
+	require.NoError(t, store.BatchCreateIfNotExists(ctx, []*Log{
+		{
+			ID:        "g-redact",
+			Timestamp: now.Add(-5 * time.Minute),
+			Object:    string(schemas.ChatCompletionRequest),
+			Provider:  "openai",
+			Model:     "gpt-4o",
+			Status:    "success",
+			GuardrailDebugParsed: &schemas.BifrostGuardrailMetadata{
+				Detections: []schemas.BifrostGuardrailDetection{
+					{
+						Phase:     "output",
+						RuleID:    &ruleID,
+						ProfileID: &profileID,
+						Action:    schemas.GuardrailDetectionActionRedact,
+						Enforced:  &enforced,
+					},
+				},
+			},
+		},
+		{
+			ID:               "g-safeguard",
+			Timestamp:        now.Add(-4 * time.Minute),
+			Object:           string(schemas.ChatCompletionRequest),
+			Provider:         "openai",
+			Model:            "gpt-4o-mini",
+			Status:           "success",
+			SafeguardsParsed: &LogSafeguards{Stage: 1},
+		},
+		{
+			ID:        "g-plain",
+			Timestamp: now.Add(-3 * time.Minute),
+			Object:    string(schemas.ChatCompletionRequest),
+			Provider:  "openai",
+			Model:     "gpt-4o",
+			Status:    "success",
+		},
+	}))
+
+	require.True(t, store.hasLLMStatRecordsTable())
+	assert.True(t, store.useStatRecords(SearchFilters{}))
+	assert.True(t, store.useStatRecords(SearchFilters{
+		Source:           DashboardSourceProxy,
+		GuardrailActions: []string{GuardrailMatchActionRedacted},
+	}))
+
+	allStats, err := store.GetStats(ctx, SearchFilters{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), allStats.TotalRequests)
+
+	for _, tc := range []struct {
+		name    string
+		filters SearchFilters
+	}{
+		{"guardrail_actions", SearchFilters{GuardrailActions: []string{GuardrailMatchActionRedacted}}},
+		{"guardrail_rule_ids", SearchFilters{GuardrailRuleIDs: []string{"42"}}},
+		{"guardrail_profile_ids", SearchFilters{GuardrailProfileIDs: []string{"7"}}},
+		{"guardrail_phases", SearchFilters{GuardrailPhases: []string{"output"}}},
+		{"safeguard_classifier_only", SearchFilters{SafeguardClassifierOnly: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.False(t, store.useStatRecords(tc.filters))
+			stats, err := store.GetStats(ctx, tc.filters)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats.TotalRequests)
+		})
+	}
+}

@@ -43,6 +43,16 @@ func (s *RDBLogStore) useStatRecords(filters SearchFilters) bool {
 	if filters.Source == DashboardSourceProxy || filters.Source == DashboardSourceAll {
 		return true
 	}
+	// llm_stat_records does not store per-match guardrail fields (actions/rule_ids/profile_ids/phases)
+	// or safeguard classifier metadata; fall back to the logs table so /api/logs/stats and histograms
+	// stay consistent with /api/logs when any of these filters are active.
+	if len(filters.GuardrailActions) > 0 ||
+		len(filters.GuardrailRuleIDs) > 0 ||
+		len(filters.GuardrailProfileIDs) > 0 ||
+		len(filters.GuardrailPhases) > 0 ||
+		filters.SafeguardClassifierOnly {
+		return false
+	}
 	return s.hasLLMStatRecordsTable()
 }
 
