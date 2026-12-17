@@ -8,7 +8,7 @@ import { ScrollArea } from "@/components/ui/scrollArea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TruncatedLabel } from "@/components/ui/truncatedLabel";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { getRequestTypeLabel, getRoutingEngineLabel, RequestTypes, Statuses } from "@/lib/constants/logs";
+import { getRequestTypeLabel, getRoutingEngineLabel, RequestTypes, Statuses, UNASSIGNED_FILTER_ID } from "@/lib/constants/logs";
 import {
 	getMetadataFilterGroups,
 	listedOptions,
@@ -160,6 +160,7 @@ export function LogsFilterSidebar({ filters, onFiltersChange, source }: LogsSide
 					)}
 					<SessionFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<CostFilter filters={filters} onFiltersChange={onFiltersChange} />
+					<SafetyClassificationFilter filters={filters} onFiltersChange={onFiltersChange} />
 					<StopReasonFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
 					<ToolCallsFilter filters={filters} onFiltersChange={onFiltersChange} source={source} />
 					<MetadataFilters filters={filters} onFiltersChange={onFiltersChange} source={source} />
@@ -181,6 +182,20 @@ function groupByName(items: { name: string; id: string }[]) {
 		map.set(item.name, ids);
 	}
 	return map;
+}
+
+/**
+ * Adds the Unassigned option to a name-keyed dimension's options. Its key is the filter id
+ * itself, which resolves to itself, so it never merges with an entity named "unassigned".
+ */
+function withUnassigned(nameToIds: Map<string, string[]>, names: string[], label: string) {
+	const resolved = new Map(nameToIds);
+	resolved.set(UNASSIGNED_FILTER_ID, [UNASSIGNED_FILTER_ID]);
+	const items = [
+		{ key: UNASSIGNED_FILTER_ID, label },
+		...names.filter((name) => name !== UNASSIGNED_FILTER_ID).map((name) => ({ key: name, label: name })),
+	];
+	return { resolved, items };
 }
 
 function dedup(items: { name: string }[]) {
@@ -868,7 +883,11 @@ function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen, source }: Fi
 		{ skip: !opened && !hasActive },
 	);
 	const availableVirtualKeys = filterData?.virtual_keys || [];
-	const nameToIds = useMemo(() => groupByName(availableVirtualKeys), [availableVirtualKeys]);
+	const unassignedLabel = t("filters.unassigned");
+	const { resolved: nameToIds, items } = useMemo(
+		() => withUnassigned(groupByName(availableVirtualKeys), dedup(availableVirtualKeys), unassignedLabel),
+		[availableVirtualKeys, unassignedLabel],
+	);
 
 	if (!isUninitialized && !isLoading && availableVirtualKeys.length === 0 && !hasActive && !opened) return null;
 
@@ -899,7 +918,7 @@ function VirtualKeysFilter({ filters, onFiltersChange, defaultOpen, source }: Fi
 			<SearchableCheckboxList
 				inputRef={searchInputRef}
 				placeholder={t("filters.searchVirtualKeys")}
-				items={dedup(availableVirtualKeys).map((name) => ({ key: name, label: name }))}
+				items={items}
 				isSelected={isSelected}
 				onToggle={toggle}
 				onSearch={setSearchQuery}
@@ -1265,11 +1284,16 @@ function UserFilter({ filters, onFiltersChange, defaultOpen, source }: FilterCom
 		{ skip: !opened && !hasActive },
 	);
 	const availableUsers = filterData?.users || [];
+	const unassignedLabel = t("filters.unassigned");
 	const items = useMemo(() => {
-		const seen = new Set(availableUsers.map((u) => u.id));
+		const seen = new Set([UNASSIGNED_FILTER_ID, ...availableUsers.map((u) => u.id)]);
 		const extras = (filters.user_ids || []).filter((id) => !seen.has(id));
-		return [...availableUsers.map((u) => ({ key: u.id, label: u.name || u.id })), ...extras.map((id) => ({ key: id, label: id }))];
-	}, [availableUsers, filters.user_ids]);
+		return [
+			{ key: UNASSIGNED_FILTER_ID, label: unassignedLabel },
+			...availableUsers.map((u) => ({ key: u.id, label: u.name || u.id })),
+			...extras.map((id) => ({ key: id, label: id })),
+		];
+	}, [availableUsers, filters.user_ids, unassignedLabel]);
 
 	if (!isUninitialized && !isLoading && availableUsers.length === 0 && !hasActive && !opened) return null;
 
@@ -1320,7 +1344,11 @@ function TeamFilter({ filters, onFiltersChange, defaultOpen, source }: FilterCom
 		{ skip: !opened && !hasActive },
 	);
 	const availableTeams = filterData?.teams || [];
-	const nameToIds = useMemo(() => groupByName(availableTeams), [availableTeams]);
+	const unassignedLabel = t("filters.unassigned");
+	const { resolved: nameToIds, items } = useMemo(
+		() => withUnassigned(groupByName(availableTeams), dedup(availableTeams), unassignedLabel),
+		[availableTeams, unassignedLabel],
+	);
 
 	if (!isUninitialized && !isLoading && availableTeams.length === 0 && !hasActive && !opened) return null;
 
@@ -1351,7 +1379,7 @@ function TeamFilter({ filters, onFiltersChange, defaultOpen, source }: FilterCom
 			<SearchableCheckboxList
 				inputRef={searchInputRef}
 				placeholder={t("filters.searchOrAddATeam")}
-				items={dedup(availableTeams).map((name) => ({ key: name, label: name }))}
+				items={items}
 				isSelected={isSelected}
 				onToggle={toggle}
 				onSearch={setSearchQuery}
@@ -1382,7 +1410,11 @@ function CustomerFilter({ filters, onFiltersChange, defaultOpen, source }: Filte
 		{ skip: !opened && !hasActive },
 	);
 	const availableCustomers = filterData?.customers || [];
-	const nameToIds = useMemo(() => groupByName(availableCustomers), [availableCustomers]);
+	const unassignedLabel = t("filters.unassigned");
+	const { resolved: nameToIds, items } = useMemo(
+		() => withUnassigned(groupByName(availableCustomers), dedup(availableCustomers), unassignedLabel),
+		[availableCustomers, unassignedLabel],
+	);
 
 	if (!isUninitialized && !isLoading && availableCustomers.length === 0 && !hasActive && !opened) return null;
 
@@ -1413,7 +1445,7 @@ function CustomerFilter({ filters, onFiltersChange, defaultOpen, source }: Filte
 			<SearchableCheckboxList
 				inputRef={searchInputRef}
 				placeholder={t("filters.searchOrAddACustomer")}
-				items={dedup(availableCustomers).map((name) => ({ key: name, label: name }))}
+				items={items}
 				allowCustom
 				isSelected={isSelected}
 				onToggle={toggle}
@@ -1445,7 +1477,11 @@ function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen, source }: F
 		{ skip: !opened && !hasActive },
 	);
 	const availableBusinessUnits = filterData?.business_units || [];
-	const nameToIds = useMemo(() => groupByName(availableBusinessUnits), [availableBusinessUnits]);
+	const unassignedLabel = t("filters.unassigned");
+	const { resolved: nameToIds, items } = useMemo(
+		() => withUnassigned(groupByName(availableBusinessUnits), dedup(availableBusinessUnits), unassignedLabel),
+		[availableBusinessUnits, unassignedLabel],
+	);
 
 	if (!isUninitialized && !isLoading && availableBusinessUnits.length === 0 && !hasActive && !opened) return null;
 
@@ -1476,7 +1512,7 @@ function BusinessUnitFilter({ filters, onFiltersChange, defaultOpen, source }: F
 			<SearchableCheckboxList
 				inputRef={searchInputRef}
 				placeholder={t("filters.searchOrAddABusinessUnit")}
-				items={dedup(availableBusinessUnits).map((name) => ({ key: name, label: name }))}
+				items={items}
 				allowCustom
 				isSelected={isSelected}
 				onToggle={toggle}
@@ -1508,7 +1544,11 @@ function ProjectFilter({ filters, onFiltersChange, defaultOpen, source }: Filter
 		{ skip: !opened && !hasActive },
 	);
 	const availableProjects = filterData?.projects || [];
-	const nameToIds = useMemo(() => groupByName(availableProjects), [availableProjects]);
+	const unassignedLabel = t("filters.unassigned");
+	const { resolved: nameToIds, items } = useMemo(
+		() => withUnassigned(groupByName(availableProjects), dedup(availableProjects), unassignedLabel),
+		[availableProjects, unassignedLabel],
+	);
 
 	if (!isUninitialized && !isLoading && availableProjects.length === 0 && !hasActive && !opened) return null;
 
@@ -1539,7 +1579,7 @@ function ProjectFilter({ filters, onFiltersChange, defaultOpen, source }: Filter
 			<SearchableCheckboxList
 				inputRef={searchInputRef}
 				placeholder={t("filters.searchOrAddAProject")}
-				items={dedup(availableProjects).map((name) => ({ key: name, label: name }))}
+				items={items}
 				allowCustom
 				isSelected={isSelected}
 				onToggle={toggle}
@@ -1628,6 +1668,29 @@ function CostFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentPr
 				checked={!!filters.missing_cost_only}
 				onCheckedChange={(checked) => onFiltersChange({ ...filters, missing_cost_only: !!checked })}
 				testId="cost-filter-missing-only-checkbox"
+			/>
+		</FilterSection>
+	);
+}
+
+// ---------------------------------------------------------------------------
+// SafetyClassificationFilter – only the gateway's safeguard classifier calls
+// ---------------------------------------------------------------------------
+
+function SafetyClassificationFilter({ filters, onFiltersChange, defaultOpen }: FilterComponentProps) {
+	const { t } = useTranslation("observability");
+	const hasActive = !!filters.safeguard_classifier_only;
+	return (
+		<FilterSection
+			title={t("filters.safetyClassification")}
+			defaultOpen={defaultOpen || hasActive}
+			testId="safety-classification-filter-toggle"
+		>
+			<CheckboxFilterItem
+				label={t("filters.showSafetyClassificationOnly")}
+				checked={!!filters.safeguard_classifier_only}
+				onCheckedChange={(checked) => onFiltersChange({ ...filters, safeguard_classifier_only: !!checked })}
+				testId="safety-classification-filter-only-checkbox"
 			/>
 		</FilterSection>
 	);
